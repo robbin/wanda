@@ -22,7 +22,7 @@ function setup(t: TestContext) {
   const session = new McpSession(options), call = (frame: Frame) => session.handle(wire(frame)) as Frame | undefined;
   return { root, cwd, env, options, call };
 }
-test("MCP version negotiation, lifecycle, ping, one readonly tool and structured errors", t => {
+test("MCP version negotiation, lifecycle, ping, three compact tools and structured errors", t => {
   const h = setup(t);
   assert.equal(h.call({ id: "early", method: "tools/list" })!.error.code, -32000);
   assert.deepEqual(h.call({ id: 0, method: "ping" })!.result, {});
@@ -30,9 +30,9 @@ test("MCP version negotiation, lifecycle, ping, one readonly tool and structured
   assert.equal(h.call({ id: 2, method: "tools/list" })!.error.code, -32000);
   assert.equal(h.call(initialized), undefined);
   const tools = h.call({ id: 3, method: "tools/list" })!.result.tools;
-  assert.equal(tools.length, 1); assert.equal(tools[0].name, "session_search"); assert.equal(tools[0].annotations.readOnlyHint, true);
+  assert.equal(tools.length, 3); assert.deepEqual(tools.map((t: Frame) => t.name), ["session_search", "memory_read", "memory_write"]); assert.equal(tools[0].name, "session_search"); assert.equal(tools[0].annotations.readOnlyHint, true);
   assert.equal(tools[0].inputSchema.additionalProperties, false); assert.equal(tools[0].inputSchema.properties.path, undefined);
-  assert.ok(Buffer.byteLength(JSON.stringify(tools)) < 2000);
+  assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < 3500);
   assert.equal(h.call(initialize())!.error.code, -32600);
   assert.equal(h.call({ id: 4, method: "resources/list" })!.error.code, -32601);
   assert.equal(h.call({ id: 5, method: "tools/call", params: { name: "memory" } })!.error.code, -32602);

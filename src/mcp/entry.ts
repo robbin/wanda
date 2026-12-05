@@ -13,7 +13,7 @@ export async function startMcp(env: NodeJS.ProcessEnv): Promise<void> {
     // Explicit configuration only: never fall back to an unrelated default home brain.
     if (!clean.DEFAULT_CWD || !clean.STATE_FILE || !clean.ALLOWED_CWD_ROOTS) throw new Error();
     const config = loadBrainConfig(clean, undefined, { readOnly: true });
-    if (config.mcpEnabled) options = { ...config, allowedRoots: config.allowedCwdRoots };
+    options = { ...config, allowedRoots: config.allowedCwdRoots };
   } catch { /* Keep the protocol usable; tool calls report unavailable, without leaking paths. */ }
   await runMcp(process.stdin, process.stdout, options);
 }

@@ -8,7 +8,7 @@ export type BrainMcpOptions = Pick<BrainConfig, "defaultCwd" | "stateFile" | "al
   Partial<Pick<BrainConfig, "mcpEnabled" | "historyArchiveEnabled">>;
 export interface StdioMcpServer { name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }
 export function buildBrainMcp(config: BrainMcpOptions): StdioMcpServer | undefined {
-  if (config.mcpEnabled === false || config.historyArchiveEnabled === false) return;
+  if (config.mcpEnabled === false) return;
   try {
     let entry = fileURLToPath(new URL("../mcp/entry.js", import.meta.url)), args: string[] = [];
     if (!existsSync(entry) && import.meta.url.endsWith(".ts")) {
@@ -19,7 +19,7 @@ export function buildBrainMcp(config: BrainMcpOptions): StdioMcpServer | undefin
     entry = realpathSync(entry);
     return { name: "wanda-brain", command: realpathSync(process.execPath), args: [...args, entry], env: [
       { name: "DEFAULT_CWD", value: config.defaultCwd }, { name: "ALLOWED_CWD_ROOTS", value: config.allowedCwdRoots.join(",") },
-      { name: "STATE_FILE", value: config.stateFile }, { name: "HISTORY_ARCHIVE_ENABLED", value: "true" },
+      { name: "STATE_FILE", value: config.stateFile }, { name: "HISTORY_ARCHIVE_ENABLED", value: String(config.historyArchiveEnabled !== false) },
       { name: "WANDA_MCP_ENABLED", value: "true" },
     ] };
   } catch { log("mcp_mount_unavailable"); return; }

@@ -5,6 +5,7 @@ import { dirname, resolve } from "node:path";
 import { canonicalPath, within } from "../config.js";
 import { log } from "../logger.js";
 import { isSensitivePath } from "./outbound-files.js";
+import { protectedStatePaths, isProtectedStatePath } from "./file-safety.js";
 
 export interface HistoryOptions {
   defaultCwd: string; allowedRoots: string[]; stateFile: string; historyArchiveEnabled?: boolean; now?: Date;
@@ -69,14 +70,14 @@ function location(options: HistoryOptions, create: boolean): Location {
   const rawCwd = resolve(options.defaultCwd), cwd = realpathSync(rawCwd);
   const roots = options.allowedRoots.map(root => canonicalPath(root));
   const lexicalRoots = [...options.allowedRoots.map(root => resolve(root)), ...roots];
-  const states = [resolve(options.stateFile), canonicalPath(options.stateFile)];
+  const states = protectedStatePaths(options.stateFile);
   const check = (path: string) => {
     const canonical = canonicalPath(path);
     if (!roots.some(root => within(canonical, root)) || !lexicalRoots.some(root => within(resolve(path), root))) fail();
     // Check every lexical and canonical ancestor: a sensitive directory can have an innocuous child name.
     for (const name of [resolve(path), canonical]) {
       for (let part = name;; part = dirname(part)) {
-        if (isSensitivePath(part) || states.some(state => part === state || part.startsWith(state + "."))) fail();
+        if (isSensitivePath(part) || isProtectedStatePath(part, states)) fail();
         if (dirname(part) === part) break;
       }
     }

@@ -4,7 +4,7 @@ import { canonicalPath, within } from "../config.js";
 import { log } from "../logger.js";
 import { cleanMemoryText, type MemoryOptions } from "./memory.js";
 import { isSensitivePath } from "./outbound-files.js";
-import { protectedStatePaths, readFdBounded } from "./file-safety.js";
+import { protectedStatePaths, isProtectedStatePath, readFdBounded } from "./file-safety.js";
 
 export const SKILL_FILENAME = "SKILL.md";
 export const SKILL_MANAGER_NAME = "skill-manager";
@@ -44,8 +44,7 @@ function checkPath(options: SkillOptions, path: string): string {
   const canonical = canonicalPath(path), roots = options.allowedRoots.map(canonicalPath);
   const lexicalRoots = [...options.allowedRoots.map(root => resolve(root)), ...roots];
   const states = protectedStatePaths(options.stateFile);
-  const blocked = (p: string) => isSensitivePath(p) || states.some(state =>
-    p === state || within(state, p) || p.startsWith(state + "."));
+  const blocked = (p: string) => isSensitivePath(p) || isProtectedStatePath(p, states) || states.some(state => within(state, p));
   if (!lexicalRoots.some(root => within(path, root)) || !roots.some(root => within(canonical, root)) ||
     blocked(path) || blocked(canonical)) throw new Error("unsafe skill path");
   return canonical;

@@ -50,9 +50,11 @@ test("malformed requests remain byte-identical; other methods never mount and ov
   const frame = head.replace('"large":""', '"large":"' + "x".repeat(MAX_FRAME_BYTES - Buffer.byteLength(head) - 8) + '"');
   assert.equal(h.proxy.upstream(frame), frame);
 });
-for (const flag of ["WANDA_MCP_ENABLED", "HISTORY_ARCHIVE_ENABLED"]) test(flag + " disables mounts without disabling chat", t => {
+for (const flag of ["WANDA_MCP_ENABLED", "HISTORY_ARCHIVE_ENABLED"]) test(flag + " has orthogonal mounting semantics without disabling chat", t => {
   const h = setup(t, { [flag]: "false" }), frame = h.wire({ jsonrpc: "2.0", id: 1, method: "session/new", params: { cwd: h.cwd, mcpServers: [] } });
-  assert.equal(h.proxy.upstream(frame), frame); assert.equal(buildBrainMcp(h.config), undefined);
+  if (flag === "WANDA_MCP_ENABLED") { assert.equal(h.proxy.upstream(frame), frame); assert.equal(buildBrainMcp(h.config), undefined); }
+  else { const server = buildBrainMcp(h.config)!; assert.ok(server); assert.equal(server.env.find(e => e.name === flag)!.value, "false");
+    assert.equal(JSON.parse(h.proxy.upstream(frame)).params.mcpServers[0].name, "wanda-brain"); }
 });
 test("both config paths default MCP on, reject invalid switch, accept explicit off without Telegram dependency in brain", t => {
   const h = setup(t); assert.equal(h.config.mcpEnabled, true);

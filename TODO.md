@@ -76,7 +76,7 @@
 - [ ] 记忆管理与历史检索升级（详见 [docs/memory-design.md](docs/memory-design.md)）
   - [x] Phase 1：Prompt 纪律升级（陈述句事实、三层保质期路由、临时故障断言边界、主动先查历史）、`AcpProxy` 补齐 `session/resume` 跟踪，以及 `history/YYYY-MM.jsonl` schema v2（稳定事件 ID、受信 `origin` 分类、协作式追加与残缺尾部诊断边界）。
   - [x] Phase 2：共用只读历史检索核心（四形态查询、稳定锚点滚动、消息时间窗、分桶 `scheduled` 降权）、`wanda history` CLI 与极薄只读 `wanda mcp`（含 `agy` 实机挂载门槛验证）。
-  - [ ] Phase 3：单一自由格式 `MEMORY.md` 协作式写入保护（`version` hash 乐观并发检查、精确唯一修改、16 KiB UTF-8 字节预算、原子替换、辅助安全扫描与单会话失败熔断）。
+  - [x] Phase 3：单一自由格式 `MEMORY.md` 协作式写入保护（`version` hash 乐观并发检查、精确唯一修改、16 KiB UTF-8 字节预算、原子替换、辅助安全扫描与单会话失败熔断）。
   - [ ] Phase 4：通道无关的一次性人工复盘执行器（`wanda review` / Telegram 触发）与待审提案（Pending Proposal）审阅落盘闭环。
   - [ ] Phase 5（按实测数据可选）：派生 SQLite trigram 搜索缓存，以及在验证工具隔离后的自动定时复盘触发。
 - [ ] 多实例与多人格配置（Multi-profile）

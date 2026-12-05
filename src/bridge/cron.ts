@@ -5,7 +5,7 @@ import { z } from "zod";
 import { canonicalPath, validateCwd, within, type Config } from "../config.js";
 import { log } from "../logger.js";
 import { isSensitivePath } from "./outbound-files.js";
-import { protectedStatePaths, readFdBounded } from "./file-safety.js";
+import { protectedStatePaths, isProtectedStatePath, readFdBounded } from "./file-safety.js";
 import { isValidTimeZone, matchesCron, nextCronRun, parseCronExpression, slotKeyAt } from "./cron-expr.js";
 import type { IsolatedTaskOptions, IsolatedTaskResult } from "./session-manager.js";
 
@@ -88,7 +88,7 @@ function checkSchedulePath(options: CronOptions, path: string): void {
   if (!lexical.some(r => within(path, r)) || !roots.some(r => within(canonical, r))) fail();
   const states = protectedStatePaths(options.stateFile);
   for (const name of [path, canonical]) for (let p = name;; p = dirname(p)) {
-    if (isSensitivePath(p) || states.some(s => p === s || p.startsWith(s + "."))) fail();
+    if (isSensitivePath(p) || isProtectedStatePath(p, states)) fail();
     if (dirname(p) === p) break;
   }
 }

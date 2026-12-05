@@ -2,7 +2,7 @@ import { constants, closeSync, fstatSync, lstatSync, openSync, realpathSync } fr
 import { basename, extname, resolve } from "node:path";
 import { canonicalPath, expandPath, within } from "../config.js";
 import { redact } from "../logger.js";
-import { protectedStatePaths, readFdBounded, FileReadLimitError } from "./file-safety.js";
+import { protectedStatePaths, isProtectedStatePath, readFdBounded, FileReadLimitError } from "./file-safety.js";
 
 export const MAX_OUTBOUND_FILE_BYTES = 50 * 1024 * 1024;
 export const MAX_OUTBOUND_PHOTO_BYTES = 10 * 1024 * 1024;
@@ -106,7 +106,7 @@ export function prepareOutboundFile(rawPath: string, options: {
     try { canonical = realpathSync(path); } catch { return fail("notFound"); }
     if (!options.allowedRoots.some(root => within(canonical, canonicalPath(root)))) fail("notAllowed");
     const states = protectedStatePaths(options.stateFile);
-    const blocked = (p: string) => states.some(s => p === s || p.startsWith(s + ".")) || isSensitivePath(p);
+    const blocked = (p: string) => isProtectedStatePath(p, states) || isSensitivePath(p);
     // Check both names so a harmless-looking symlink cannot bypass a sensitive target (or vice versa).
     if (blocked(canonical) || blocked(path)) fail("blocked");
     const before = lstatSync(canonical);

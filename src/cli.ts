@@ -68,7 +68,8 @@ Setup & Runtime:
   acp-proxy [args...]          Run the shared-brain ACP proxy (passes args to agy)
   history search|scroll|sessions [options]
                                Read archived history (--json, --env-file supported)
-  mcp                          Read-only stdio MCP; explicit brain environment only (no .env)
+  memory read|write [options]   Cooperative MEMORY.md maintenance (--json, --env-file supported)
+  mcp                          Brain stdio MCP; explicit brain environment only (no .env)
   update [--version <tag>] [--from-source] [--local <dir>] [--no-restart]
                                Update ~/.wanda/app in place (keeps .env, state, workspace)
 
@@ -327,6 +328,26 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
       ctx.stdout(parsed.json ? JSON.stringify(result) : formatHistoryResult(result));
       return result.kind === "error" ? 1 : 0;
     } catch { ctx.stderr("History configuration/read failed (details omitted)."); return 1; }
+  }
+
+  if (command === "memory") {
+    const { parseMemoryArgs, formatMemoryResult, MEMORY_USAGE } = await import("./bridge/memory-cli.js");
+    if (args.includes("--help")) { ctx.stdout(MEMORY_USAGE); return 0; }
+    let parsed;
+    try { parsed = parseMemoryArgs(args); }
+    catch { ctx.stderr(MEMORY_USAGE); return 1; }
+    try {
+      const env = { ...ctx.env };
+      const file = resolveEnvFile(parsed.envFile, ctx.appRoot, env, ctx.home, ctx.cwd);
+      if (parsed.envFile && !fs.existsSync(file)) throw new Error();
+      loadEnvIntoProcess(file, env);
+      const config = loadBrainConfig(env, ctx.home, { readOnly: true });
+      const { memoryRead, memoryWrite } = await import("./bridge/memory-store.js");
+      const options = { ...config, allowedRoots: config.allowedCwdRoots };
+      const result = parsed.action === "read" ? memoryRead(options) : memoryWrite(options, parsed.input);
+      ctx.stdout(parsed.json ? JSON.stringify(result) : formatMemoryResult(result));
+      return result.kind === "error" ? 1 : 0;
+    } catch { ctx.stderr("Memory configuration/read/write failed (details omitted)."); return 1; }
   }
 
   if (command === "mcp") {
