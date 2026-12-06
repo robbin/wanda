@@ -19,6 +19,8 @@ export type SkillOptions = MemoryOptions;
 export const LEGACY_BUILTIN_SKILL_MANAGER_HASHES = new Set([
   // SHA-256 of normalized v1 BUILTIN_SKILL_MANAGER_MD (before in-place correction & dedup rules).
   "6ab2d95a1c692e0a0cddd8eb73329b1fb99224dc068e163c5c55fc1ba908a47d",
+  // SHA-256 of normalized v2 BUILTIN_SKILL_MANAGER_MD (before proactive closing-line check-in rules).
+  "57d361511a3024a5632554f9bfa06a9c73ceaf636c28e22488d722ba0b100e97",
 ]);
 export const BUILTIN_SKILL_MANAGER_MD = `---
 name: skill-manager
@@ -32,7 +34,8 @@ description: Guides creation, review and maintenance of Bot-specific reusable wo
 - BOT.md controls identity, style and boundaries. MEMORY.md stores stable facts, preferences and project background. .agents/skills/ stores verified, reusable multi-step procedures.
 
 ## Admission, priority and editing
-- Propose a skill change only when a complex multi-step task yields a verified method, the user corrects how a recurring task should be done, or the user asks to package a workflow. Nothing worth saving is a normal, valid outcome; do not create skills for one-off questions, temporary scripts or ordinary preferences.
+- Propose a skill change when a skill used in the current task needed fixes or uncovered new pitfalls, a complex multi-step task yields a verified reusable method, the user corrects how a recurring task should be done, or the user asks to package a workflow. Nothing worth saving is a normal, valid outcome; do not create skills for one-off questions, temporary scripts, transient errors or ordinary preferences.
+- Proactive check-in: at the end of a turn matching the triggers above, add one brief closing sentence offering to update that skill (or draft a new one) rather than waiting to be asked. Do not dump a full draft unprompted or write anything to disk; stay silent on routine turns, and expand into a full draft for confirmation only if the user accepts.
 - Priority order: first update the skill used in the current task, next update an existing related skill, and create a new skill only when none fits.
 - Route recurring task-procedure corrections to the corresponding skill (after verifying the correction applies beyond the current turn), rather than appending vague rules to MEMORY.md.
 - Deduplicate before writing so each lesson is stated once. When an existing step is wrong or outdated, edit the original sentence in place instead of appending "update/correction" patches below it.

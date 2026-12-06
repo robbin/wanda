@@ -35,6 +35,8 @@ test("Telegram and ACP builtin session instructions stay within byte budgets and
       "History archive:",
       "Skill responsibilities:",
       "prefer patching the relevant skill in place",
+      "add one brief closing line offering to update that skill or draft a new one",
+      "stay silent on routine/one-off tasks and never write without confirmation",
       "Scheduled tasks:",
     ]) assert.ok(telegram.includes(phrase), `missing Telegram phrase: ${phrase}`);
 
@@ -47,6 +49,8 @@ test("Telegram and ACP builtin session instructions stay within byte budgets and
       "History archive:",
       "Skill responsibilities:",
       "prefer patching the relevant skill in place",
+      "add one brief closing line offering to update that skill or draft a new one",
+      "stay silent on routine/one-off tasks and never write without confirmation",
     ]) assert.ok(acp.includes(phrase), `missing ACP phrase: ${phrase}`);
     assert.equal(acp.includes("[[send-file:"), false);
     assert.equal(acp.includes("Scheduled tasks:"), false);
@@ -83,6 +87,9 @@ test("built-in skill-manager template stays concise and includes in-place correc
   assert.equal(fm.valid, true);
   assert.equal(fm.name, SKILL_MANAGER_NAME);
   for (const phrase of [
+    "skill used in the current task needed fixes or uncovered new pitfalls",
+    "Proactive check-in:",
+    "Do not dump a full draft unprompted or write anything to disk",
     "first update the skill used in the current task",
     "Route recurring task-procedure corrections",
     "edit the original sentence in place",
