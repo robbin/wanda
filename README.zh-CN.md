@@ -124,6 +124,7 @@ pnpm start
 | `/skills` | `[name]` | 本地只读列出或查看 Bot 专属技能，不启动 ACP、不消耗 token |
 | `/memory` | | 本地只读查看共享 `MEMORY.md`，不启动 ACP、不消耗 token |
 | `/history` | `[YYYY-MM] <关键词或 /regex/i>` | 检索本地月度归档，附邻域对话预览 |
+| `/review` | `[list/run/show/approve/reject] [id] [digest]` | 人工复盘增量历史并审阅、批准或拒绝待审 `MEMORY.md` 提案 |
 | `/help` | | 查看全部命令与使用说明 |
 
 补充说明：
@@ -190,9 +191,35 @@ pnpm start
 
 注入预算为清洗后 UTF-8 文本的 16 KiB。超预算时按字符边界温和截断，优先回退到最后一个换行；显示的占比按完整清洗后文本计算，请先合并或淘汰过期条目再新增。超过 256 KiB、符号链接、非常规/二进制文件或不安全路径会跳过。自动清理 BOM、统一换行及过滤不可见欺骗控制字符，保留复合 emoji 的 ZWJ。只记录 `memory_skipped`、`memory_truncated`，不记录路径与内容。`/memory` 随时只读查看最新文件，不启动 ACP、不消耗 token，也不打断任务或静默恢复。
 
-默认将脱敏对话追加到 `<DEFAULT_CWD>/history/YYYY-MM.jsonl`，按宿主机本地月份分档，目录 `0700`、文件 `0600`。每行包含 `ts`、`role`、`chatKey`、可选 `threadId`、`sessionId`、`cwd`、`kind`（`message`、`async`、`partial`、`scheduled`）、`text` 和可选 `truncated`。用户侧记录原始文本及图片/文件标记，不写首轮注入、上传模板、原生命令或自动恢复提示；助手侧记录完成、中断部分回复与异步正文，剥离文件回传指令行。脱敏后单条最多 16,000 个 Unicode 字符；普通网址保留，URL 凭据、敏感参数、常见 Token/API Key 和 PEM 私钥会隐藏。脱敏是尽力防护而非绝对保证，请勿在聊天中发送密钥，并妥善保护归档。写入失败只记 `history_write_failed`，不影响对话。`HISTORY_ARCHIVE_ENABLED=false` 仅停止新增，既有归档仍可检索；`/topic delete` 同样保留归档。
+默认将脱敏对话追加到 `<DEFAULT_CWD>/history/YYYY-MM.jsonl`，按宿主机本地月份分档，目录 `0700`、文件 `0600`。新记录采用 `v: 2` 格式，包含稳定 UUID `id` 与调用方指定的 `origin`（`interactive`、`scheduled`、`memory_consolidation`、`review`），同时保留 `ts`、`role`、`chatKey`、可选 `threadId`、`sessionId`、`cwd`、`kind`（`message`、`async`、`partial`、`scheduled`）、`text` 和可选 `truncated`，并向后兼容旧 v1 记录。用户侧记录原始文本及图片/文件标记，不写首轮注入、上传模板、原生命令或自动恢复提示；助手侧记录完成、中断部分回复与异步正文，剥离文件回传指令行。脱敏后单条最多 16,000 个 Unicode 字符；普通网址保留，URL 凭据、敏感参数、常见 Token/API Key 和 PEM 私钥会隐藏。脱敏是尽力防护而非绝对保证，请勿在聊天中发送密钥，并妥善保护归档。写入失败只记 `history_write_failed`，不影响对话。`HISTORY_ARCHIVE_ENABLED=false` 会停止新增归档并关闭 CLI/MCP 历史检索，同时保留 Telegram 本地 `/history` 只读搜索以及 `memory_read`/`memory_write` 工具；`/topic delete` 同样保留归档。
 
-用 `/history 设计决策`、`/history release`、`/history 2026-01 项目` 或 `/history /发布|release/i` 本地检索，不启动 ACP、不消耗 token、不失效静默恢复。按月份与行号倒序扫描，返回最近 8 条命中，展示主聊天/话题来源、会话短 ID、角色与紧邻对方角色的上下文。单次最多扫描 24 个月度文件、累计读取 20 MiB，结果未完整时提示更多命中或预算上限。正则最长 120 字符，并保守限制重复量词、反向引用及环视。Agent 查询过往时应先按关键词定位月份与行号，再读取附近上下文，不能整份加载归档。
+用 `/history 设计决策`、`/history release`、`/history 2026-01 项目` 或 `/history /发布|release/i` 本地检索，不启动 ACP、不消耗 token、不失效静默恢复。按月份与行号倒序扫描，返回最近 8 条命中，展示主聊天/话题来源、会话短 ID、角色与紧邻对方角色的上下文。单次最多扫描 24 个月度文件、累计读取 20 MiB，结果未完整时提示更多命中或预算上限。正则最长 120 字符，并保守限制重复量词、反向引用及环视。
+
+为在 Telegram 与 Paseo 双通道统一提供结构化跨会话召回、协作式 `MEMORY.md` 写入保护及人工增量复盘，Wanda 提供共用 CLI 与极薄本地 stdio MCP 服务（保留名 `wanda-brain`，默认自动挂载到 `session/new`、`session/load`、`session/resume`，可通过 `WANDA_MCP_ENABLED=false` 关闭）：
+
+```sh
+# 结构化有界历史检索、稳定锚点滚动与近期会话摘要
+wanda history search '设计 决策' --after 7d --json
+wanda history scroll --session-id <sessionId> --anchor <anchor> --window 5
+wanda history sessions --limit 8
+
+# 协作式版本化 MEMORY.md 读写（要求精确唯一 oldText 与 16 KiB UTF-8 字节预算）
+wanda memory read --json
+wanda memory write '{"expectedVersion":"<sha256或missing>","op":"add","text":"用户偏好简洁回复。\n"}' --json
+
+# 通道无关的一次性人工复盘 -> 待审提案 -> 完整摘要批准落盘
+wanda review run [--dry-run]
+wanda review list [--all]
+wanda review show <proposalId>
+wanda review approve <proposalId> <64位SHA-256摘要>
+wanda review reject <proposalId>
+
+# 极薄本地 stdio MCP（仅接受显式 brain 环境变量，绝不自动加载 .env）
+wanda mcp
+```
+
+- 内置 MCP 工具（`session_search`、`memory_read`、`memory_write`）：三工具 schema 合计约 2.4 KiB，绑定启动配置的大脑目录并采用 5 字段最小环境白名单（绝不传递 Telegram 凭据）。`session_search` 支持多词 AND 子串搜索、有界正则、消息时间窗（`after`/`before`）、分桶 `scheduled` 降权、v1/v2 稳定锚点滚动与近期会话浏览。`memory_read` / `memory_write` 使用协作锁（`dirname(STATE_FILE)/memory.lock`，不按 TTL 抢锁）、原始字节 SHA-256 `expectedVersion` 乐观校验、同目录临时文件 + `fsync` + 原子 `rename` 替换、凭据/注入辅助扫描以及单会话连续 3 次写入失败熔断。它不构成 OS 层原生编辑器锁，人工手改仍受支持并在下次写入时通过版本冲突检出。
+- 人工增量复盘（`wanda review` 与 Telegram `/review`）：独立拉起 `agy acp --process-per-session --sandbox` 的一次性 `plan` 模式会话，不挂载 MCP 且拒绝全部权限请求，仅消费新增交互 `message`（跳过 `scheduled`、`partial`、`memory_consolidation`、`review`），附带最近 2 条只读前置背景。复盘绝不直接修改 `MEMORY.md`（连 `add` 也只生成待审提案），状态与提案隔离保存在 `dirname(STATE_FILE)/review-state.json` 与 `review-proposals.json`。批准须核对完整 64 位 SHA-256 摘要（或在 `/review show <id>` 后使用 10 分钟一次性聊天/消息/摘要绑定按钮），校验 `baseMemoryHash` 不自动 rebase 后经由 `memory_write` 落盘；暂不启用自动定时复盘。
 
 完成回复后，上下文达到 `CONTEXT_WARN_PERCENT`（默认 75）会提醒先整理长期事实再 `/compact` 或 `/new`；首档低于 90 时，90% 再给一次强提醒。每档只提醒一次，使用率回落到首档减 10 个百分点或切换会话后重置；设为 `0` 完全关闭。内联「整理本次记忆」按钮有效期 30 分钟，绑定当前聊天/话题、会话与消息；仅在空闲时发起正常消耗 token 的 Agent 整理请求，不自动压缩或新建会话。`/status` 保持原样。
 
@@ -255,10 +282,10 @@ Bot 专属技能固定放在 `<DEFAULT_CWD>/.agents/skills/<name>/SKILL.md`，�
 
 ```sh
 # 独立安装后可直接调用（自动读取 ~/.wanda/.env）
-wanda acp-proxy acp --disable-telemetry
+wanda acp-proxy acp --disable-telemetry --process-per-session
 # 或显式指定独立的 brain.env
-wanda acp-proxy --env-file /absolute/path/to/brain.env acp --disable-telemetry
-# 源码目录直接运行：node dist/acp-proxy.js --env-file /absolute/path/to/brain.env acp --disable-telemetry
+wanda acp-proxy --env-file /absolute/path/to/brain.env acp --disable-telemetry --process-per-session
+# 源码目录直接运行：node dist/acp-proxy.js --env-file /absolute/path/to/brain.env acp --disable-telemetry --process-per-session
 ```
 
 `brain.env` 示例（无需 Telegram 凭据）：
@@ -269,11 +296,12 @@ ALLOWED_CWD_ROOTS=/absolute/path/to
 STATE_FILE=/absolute/path/to/isolated-config/state.json
 AGY_BINARY=/absolute/path/to/agy
 HISTORY_ARCHIVE_ENABLED=true
+WANDA_MCP_ENABLED=true
 AUTO_SEED_SKILL_MANAGER=true
 ACP_PROXY_SOURCE=paseo
 ```
 
-默认值与 Bot 一致：大脑目录 `~/.wanda/workspace`，状态路径 `~/.wanda/state/state.json`，允许根目录 `[home]`，二进制 `agy`，归档与技能种子均开启。`STATE_FILE` 只作隔离校验，必须位于大脑目录之外。`ACP_PROXY_SOURCE` 默认为 `paseo`，作为归档的 `chatKey`，限 1–32 个字母、数字、点、下划线或短横线。`--env-file` 优先于 `WANDA_ENV_FILE`（并向后兼容 `AGY_BOT_ENV_FILE`）；显式环境变量（含空字符串）优先于文件值。启动子进程前始终删除两个 Telegram 环境变量。
+默认值与 Bot 一致：大脑目录 `~/.wanda/workspace`，状态路径 `~/.wanda/state/state.json`，允许根目录 `[home]`，二进制 `agy`，归档、`wanda-brain` MCP 挂载与技能种子均开启。`STATE_FILE` 只作隔离校验，必须位于大脑目录之外。`ACP_PROXY_SOURCE` 默认为 `paseo`，作为归档的 `chatKey`，限 1–32 个字母、数字、点、下划线或短横线。`--env-file` 优先于 `WANDA_ENV_FILE`（并向后兼容 `AGY_BOT_ENV_FILE`）；显式环境变量（含空字符串）优先于文件值。启动子进程前始终删除两个 Telegram 环境变量。
 
 使用已注册 `better-paseo-antigravity-custom` 的插件版本时，可手动把以下示例合并到 Paseo 配置，替换为自己的绝对路径：
 
@@ -286,7 +314,7 @@ ACP_PROXY_SOURCE=paseo
         "command": [
           "/Users/YOUR_USER/.local/bin/wanda",
           "acp-proxy",
-          "acp", "--disable-telemetry"
+          "acp", "--disable-telemetry", "--process-per-session"
         ]
       }
     }
@@ -294,9 +322,9 @@ ACP_PROXY_SOURCE=paseo
 }
 ```
 
-如需指定独立环境文件，可在 `acp` 前追加 `"--env-file", "/absolute/path/to/brain.env"`，或继续直接指向 `["/absolute/path/to/node", "/Users/YOUR_USER/.wanda/app/dist/acp-proxy.js", ...]`。不要为该插件 Provider 覆写添加 `extends: "acp"`。手动配置后重载 Paseo；其他 ACP 宿主使用同一可执行文件和参数数组。宿主不要通过 `pnpm` 启动，以免脚本横幅污染协议 stdout。`--env-file` 放在 `acp` 前，插件探测 `--version` 和 `-p /usage --output-format json` 时会保留此前缀。非 ACP 调用原样透传参数、退出码与信号，不校验或创建大脑目录。`AGY_BINARY` 必须指向真正的官方 CLI，不能指回代理自身。
+如需指定独立环境文件，可在 `acp` 前追加 `"--env-file", "/absolute/path/to/brain.env"`，或继续直接指向 `["/absolute/path/to/node", "/Users/YOUR_USER/.wanda/app/dist/acp-proxy.js", ...]`。强烈建议保留 `--process-per-session`，以便 `session/close` 后通过 EOF 立即回收 `wanda-brain` MCP 子进程并让 ACP 挂载配置优先于同名全局配置。不要为该插件 Provider 覆写添加 `extends: "acp"`。手动配置后重载 Paseo；其他 ACP 宿主使用同一可执行文件和参数数组。宿主不要通过 `pnpm` 启动，以免脚本横幅污染协议 stdout。`--env-file` 放在 `acp` 前，插件探测 `--version` 和 `-p /usage --output-format json` 时会保留此前缀。非 ACP 调用原样透传参数、退出码与信号，不校验或创建大脑目录。`AGY_BINARY` 必须指向真正的官方 CLI，不能指回代理自身。
 
-仅新会话的首条普通消息注入共享大脑指令；`session/load` 恢复、斜杠命令和 `[System Auto-Recovery]` 不注入。命令／恢复提示与历史回放不归档；普通用户原文和实时助手正文带会话 cwd 归档并复用已有脱敏，取消／错误回复标为 `partial`。设 `HISTORY_ARCHIVE_ENABLED=false` 可关闭写入。代理内置指令不含 Telegram 文件回传或定时任务说明，但自定义 `BOT.md` 内容仍原样包含。
+仅新会话的首条普通消息注入共享大脑指令；`session/load`、`session/resume` 恢复、斜杠命令和 `[System Auto-Recovery]` 不注入。`session/load` 与 `session/resume` 均保持跟踪以支持实时归档和 `wanda-brain` MCP 挂载，但绝不重复注入冻结记忆。命令／恢复提示与历史回放不归档；普通用户原文和实时助手正文带会话 cwd 归档并复用已有脱敏，取消／错误回复标为 `partial`。设 `HISTORY_ARCHIVE_ENABLED=false` 可关闭归档写入与历史检索，设 `WANDA_MCP_ENABLED=false` 可关闭 MCP 挂载。代理内置指令不含 Telegram 文件回传或定时任务说明，但自定义 `BOT.md` 内容仍原样包含。
 
 单帧上限 16 MiB，跟踪表上限 512 条，助手归档沿用 16,000 字符上限。权限、工具和未知协议扩展原样透传，不改变官方 CLI 登录态，也不把新会话变成历史恢复。日志与子进程原始诊断只走 stderr（诊断可能含登录链接）；stdin 关闭或终止信号触发 POSIX 进程组清理。共享文件不是自动合并服务：多个 Agent 同时编辑记忆或技能时仍需协调。
 
@@ -311,7 +339,8 @@ ACP_PROXY_SOURCE=paseo
 | `BOT_LOCALE` | `auto` | `auto` 按 Telegram `language_code` 自动切换（中文 `zh*` 用中文，其余用英文）；可设 `zh` 或 `en` 强制锁定 |
 | `MESSAGE_BATCH_MS` | `1200` | 普通消息去抖毫秒数，整数 0–10000；`0` 关闭短消息合批，但相册仍合批 |
 | `ALBUM_DEBOUNCE_MS` | `800` | 相册去抖毫秒数，整数 100–5000；相册实际使用它与 `MESSAGE_BATCH_MS` 中的较大值 |
-| `HISTORY_ARCHIVE_ENABLED` | `true` | 开启脱敏月度归档，只允许 `true` / `false`；关闭后仍可检索旧归档 |
+| `HISTORY_ARCHIVE_ENABLED` | `true` | 开启脱敏月度归档（`true` / `false`）；关闭后停止新增归档并禁用 CLI/MCP 历史检索，Telegram 本地 `/history` 与 `memory_*` 工具仍可用 |
+| `WANDA_MCP_ENABLED` | `true` | 自动向 ACP 会话挂载本地 `wanda-brain` stdio MCP（`session_search`、`memory_read`、`memory_write`），支持 `true` / `false` |
 | `CRON_ENABLED` | `true` | 自动调度开关（`true` / `false`），关闭后手动管理仍可用 |
 | `CRON_MAX_CONCURRENCY` | `1` | 隔离任务并发上限，整数 1–3；超出 FIFO 排队 |
 | `AUTO_SEED_SKILL_MANAGER` | `true` | 启动时仅在缺失时种下 Bot 元技能，只允许 `true` / `false`，绝不覆盖 |

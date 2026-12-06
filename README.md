@@ -126,6 +126,7 @@ For local development without building first, use `pnpm dev`.
 | `/skills` | `[name]` | List or read Bot-specific skills locally, without ACP or token usage |
 | `/memory` | | Read shared `MEMORY.md` locally, without an ACP session or token usage |
 | `/history` | `[YYYY-MM] <keywords or /regex/i>` | Search local monthly archives with nearby conversation previews |
+| `/review` | `[list/run/show/approve/reject] [id] [digest]` | Manually review incremental history and approve/reject pending `MEMORY.md` proposals |
 | `/help` | | Show command help and usage tips |
 
 Additional notes:
@@ -192,9 +193,35 @@ Manual, turn-completion and background async deliveries all enforce `ALLOWED_CWD
 
 The injection budget is 16 KiB of cleaned UTF-8 text. Larger memories are gently truncated at a safe character boundary, preferably the last newline; the displayed percentage measures the full cleaned text. Condense stale entries before adding more. Files over 256 KiB, symlinks, nonregular/binary files and unsafe paths are skipped. BOM, line endings and deceptive invisible controls are normalized, preserving emoji ZWJ. Failures only log `memory_skipped` or `memory_truncated`, never content or paths. `/memory` reads the latest file without starting ACP, spending tokens or interrupting a task/recovery.
 
-By default, redacted conversation text is appended to `<DEFAULT_CWD>/history/YYYY-MM.jsonl` using the host's local month (`0700` directory, `0600` files). Each line contains `ts`, `role`, `chatKey`, optional `threadId`, `sessionId`, `cwd`, `kind` (`message`, `async`, `partial`, `scheduled`), `text` and optional `truncated`. User records contain original text and image/file markers, never session instruction injection, upload templates, native slash commands or automatic recovery prompts. Assistant completed, interrupted and async text is archived without file-delivery directive lines. Text is capped at 16,000 Unicode characters after redaction. Ordinary URLs remain searchable; URL credentials, sensitive parameters, token/key patterns and PEM private keys are hidden. Redaction is best effort, not a guarantee: keep secrets out of chat and protect sensitive archives yourself. Write failures only log `history_write_failed` and never stop conversation. Disabling `HISTORY_ARCHIVE_ENABLED` stops new writes, not searches or deletion of existing files; `/topic delete` also preserves archives.
+By default, redacted conversation text is appended to `<DEFAULT_CWD>/history/YYYY-MM.jsonl` using the host's local month (`0700` directory, `0600` files). New records use schema `v: 2` with a stable UUID `id` and caller-assigned `origin` (`interactive`, `scheduled`, `memory_consolidation`, `review`) alongside `ts`, `role`, `chatKey`, optional `threadId`, `sessionId`, `cwd`, `kind` (`message`, `async`, `partial`, `scheduled`), `text` and optional `truncated`, remaining backward-compatible with legacy v1 lines. User records contain original text and image/file markers, never session instruction injection, upload templates, native slash commands or automatic recovery prompts. Assistant completed, interrupted and async text is archived without file-delivery directive lines. Text is capped at 16,000 Unicode characters after redaction. Ordinary URLs remain searchable; URL credentials, sensitive parameters, token/key patterns and PEM private keys are hidden. Redaction is best effort, not a guarantee: keep secrets out of chat and protect sensitive archives yourself. Write failures only log `history_write_failed` and never stop conversation. Disabling `HISTORY_ARCHIVE_ENABLED` stops new writes and disables CLI/MCP history retrieval while keeping Telegram's local `/history` read-only search and `memory_read`/`memory_write` available; `/topic delete` also preserves archives.
 
-`/history design decision`, `/history 中文关键词`, `/history 2026-01 project` and `/history /release|发布/i` search locally without ACP/token usage or recovery invalidation. Search returns up to eight recent matches across topics, with source, short session ID and nearby opposite-role context. Newest months/lines are scanned first, up to 24 monthly files and 20 MiB per query; additional-result and budget notices explain incomplete results. Regex patterns are limited to 120 characters with conservative repetition/backreference/lookaround restrictions. For agent-driven retrieval, search keywords to locate month and line number, then read nearby lines—never inject an entire archive.
+`/history design decision`, `/history 中文关键词`, `/history 2026-01 project` and `/history /release|发布/i` search locally without ACP/token usage or recovery invalidation. Search returns up to eight recent matches across topics, with source, short session ID and nearby opposite-role context. Newest months/lines are scanned first, up to 24 monthly files and 20 MiB per query; additional-result and budget notices explain incomplete results. Regex patterns are limited to 120 characters with conservative repetition/backreference/lookaround restrictions.
+
+For structured cross-session recall, cooperative `MEMORY.md` edits and manual incremental review across both Telegram and Paseo, Wanda also provides a shared CLI and an ultra-thin stdio MCP server (`wanda-brain`, mounted automatically on `session/new`, `session/load` and `session/resume` unless `WANDA_MCP_ENABLED=false`):
+
+```sh
+# Structured bounded history search, anchor scroll and recent sessions
+wanda history search 'design decision' --after 7d --json
+wanda history scroll --session-id <sessionId> --anchor <anchor> --window 5
+wanda history sessions --limit 8
+
+# Cooperative versioned MEMORY.md read/write (exact unique oldText, 16 KiB UTF-8 budget)
+wanda memory read --json
+wanda memory write '{"expectedVersion":"<sha256-or-missing>","op":"add","text":"User prefers concise replies.\n"}' --json
+
+# Manual one-shot incremental review -> Pending Proposals -> explicit digest approval
+wanda review run [--dry-run]
+wanda review list [--all]
+wanda review show <proposalId>
+wanda review approve <proposalId> <64-char-sha256-digest>
+wanda review reject <proposalId>
+
+# Read-only/cooperative stdio MCP server (explicit brain env only; never auto-loads .env)
+wanda mcp
+```
+
+- Built-in MCP tools (`session_search`, `memory_read`, `memory_write`): compact tool definitions (~2.4 KiB total) bound strictly to the configured brain directory with a minimal 5-variable environment allowlist (never forwarding Telegram credentials). `session_search` supports multi-term AND substring search, bounded regex, message time bounds (`after`/`before`), bucketed `scheduled` demotion, stable v1/v2 anchor scrolling and recent session summaries. `memory_read` / `memory_write` use a cooperative lock (`dirname(STATE_FILE)/memory.lock`, no TTL takeover), raw SHA-256 `expectedVersion` checks, atomic temp-file + `fsync` + `rename` replacement, auxiliary credential/injection scanning and a per-session 3-failure circuit breaker. Native file editors are not OS-locked; manual edits remain supported and are detected via version mismatch.
+- Manual incremental review (`wanda review` and Telegram `/review`): runs an isolated one-shot `agy acp --process-per-session --sandbox` `plan`-mode session with `mcpServers: []` and all permission requests denied, reading only new interactive `message` records (skipping `scheduled`, `partial`, `memory_consolidation` and `review`) with up to 2 prior read-only background messages. Review never mutates `MEMORY.md` directly—even `add` produces a pending proposal stored in isolated `dirname(STATE_FILE)/review-proposals.json` with cursor state in `review-state.json`. Approval requires the complete 64-character SHA-256 digest (or a 10-minute chat/message/digest-bound button via `/review show <id>`), verifies `baseMemoryHash` without automatic rebasing, and commits via `memory_write`. Automatic scheduled review is intentionally not enabled.
 
 After completed replies, context usage crossing `CONTEXT_WARN_PERCENT` (default 75) prompts you to save durable facts before `/compact` or `/new`; a stronger reminder appears at 90% when the first threshold is below 90. Each tier fires once until usage falls at least 10 percentage points below the first threshold or the session changes. `0` disables reminders. The “Save to MEMORY.md” button is bound to that chat/topic, session and message for 30 minutes; it starts a normal, token-consuming agent request only while idle, never auto-compacts or starts a new session. `/status` is unchanged.
 
@@ -257,10 +284,10 @@ Use `wanda acp-proxy` (or `dist/acp-proxy.js` directly) as an official-CLI-compa
 
 ```sh
 # Standalone install (auto-loads ~/.wanda/.env when present)
-wanda acp-proxy acp --disable-telemetry
+wanda acp-proxy acp --disable-telemetry --process-per-session
 # Or point to a dedicated brain.env
-wanda acp-proxy --env-file /absolute/path/to/brain.env acp --disable-telemetry
-# Direct from source checkout: node dist/acp-proxy.js --env-file /absolute/path/to/brain.env acp --disable-telemetry
+wanda acp-proxy --env-file /absolute/path/to/brain.env acp --disable-telemetry --process-per-session
+# Direct from source checkout: node dist/acp-proxy.js --env-file /absolute/path/to/brain.env acp --disable-telemetry --process-per-session
 ```
 
 Example `brain.env` (no Telegram credentials needed):
@@ -271,11 +298,12 @@ ALLOWED_CWD_ROOTS=/absolute/path/to
 STATE_FILE=/absolute/path/to/isolated-config/state.json
 AGY_BINARY=/absolute/path/to/agy
 HISTORY_ARCHIVE_ENABLED=true
+WANDA_MCP_ENABLED=true
 AUTO_SEED_SKILL_MANAGER=true
 ACP_PROXY_SOURCE=paseo
 ```
 
-Defaults match the bot: `~/.wanda/workspace`, `~/.wanda/state/state.json`, allowed roots `[home]`, binary `agy`, history and skill seeding enabled. `STATE_FILE` is only an isolation guard and must be outside the brain directory. `ACP_PROXY_SOURCE` defaults to `paseo`; use 1–32 letters, digits, dots, underscores or hyphens for the archive's `chatKey`. `--env-file` overrides `WANDA_ENV_FILE` (with backward compatibility for `AGY_BOT_ENV_FILE`); explicitly defined environment variables (including empty strings) win over file values. Both Telegram environment keys are always removed before spawning the CLI.
+Defaults match the bot: `~/.wanda/workspace`, `~/.wanda/state/state.json`, allowed roots `[home]`, binary `agy`, history, `wanda-brain` MCP mounting and skill seeding enabled. `STATE_FILE` is only an isolation guard and must be outside the brain directory. `ACP_PROXY_SOURCE` defaults to `paseo`; use 1–32 letters, digits, dots, underscores or hyphens for the archive's `chatKey`. `--env-file` overrides `WANDA_ENV_FILE` (with backward compatibility for `AGY_BOT_ENV_FILE`); explicitly defined environment variables (including empty strings) win over file values. Both Telegram environment keys are always removed before spawning the CLI.
 
 With a plugin version registering `better-paseo-antigravity-custom`, manually merge this example into your Paseo configuration, replacing absolute paths:
 
@@ -288,7 +316,7 @@ With a plugin version registering `better-paseo-antigravity-custom`, manually me
         "command": [
           "/Users/YOUR_USER/.local/bin/wanda",
           "acp-proxy",
-          "acp", "--disable-telemetry"
+          "acp", "--disable-telemetry", "--process-per-session"
         ]
       }
     }
@@ -296,9 +324,9 @@ With a plugin version registering `better-paseo-antigravity-custom`, manually me
 }
 ```
 
-Pass `"--env-file", "/absolute/path/to/brain.env"` before `"acp"` if you want a separate env file, or invoke `["/absolute/path/to/node", "/Users/YOUR_USER/.wanda/app/dist/acp-proxy.js", ...]` directly. Do not add `extends: "acp"` to this plugin provider override. Reload Paseo after manually configuring it. For other ACP hosts, use the same executable and argument array. Do not launch through `pnpm`, whose script banners can contaminate protocol stdout. Keep `--env-file` before `acp`: the plugin retains that prefix for `--version` and `-p /usage --output-format json` probes. Non-ACP calls pass through without validating or creating the brain directory; exit codes/signals are preserved. Point `AGY_BINARY` to the real official CLI, never back to this proxy.
+Pass `"--env-file", "/absolute/path/to/brain.env"` before `"acp"` if you want a separate env file, or invoke `["/absolute/path/to/node", "/Users/YOUR_USER/.wanda/app/dist/acp-proxy.js", ...]` directly. Including `--process-per-session` is strongly recommended so `session/close` immediately reclaims the `wanda-brain` MCP subprocess via EOF and ACP-mounted server config takes precedence over global same-name entries. Do not add `extends: "acp"` to this plugin provider override. Reload Paseo after manually configuring it. For other ACP hosts, use the same executable and argument array. Do not launch through `pnpm`, whose script banners can contaminate protocol stdout. Keep `--env-file` before `acp`: the plugin retains that prefix for `--version` and `-p /usage --output-format json` probes. Non-ACP calls pass through without validating or creating the brain directory; exit codes/signals are preserved. Point `AGY_BINARY` to the real official CLI, never back to this proxy.
 
-Only a new session's first ordinary prompt receives shared-brain instructions; `session/load`, slash commands and `[System Auto-Recovery]` prompts are not injected. Commands/recovery inputs and history replay are not archived. User originals and live assistant text are archived with session cwd and existing secret redaction; cancelled/error replies are marked `partial`. Set `HISTORY_ARCHIVE_ENABLED=false` to disable writes. The proxy adds no Telegram file directives or scheduling instructions; custom `BOT.md` content is still included unchanged.
+Only a new session's first ordinary prompt receives shared-brain instructions; `session/load`, `session/resume`, slash commands and `[System Auto-Recovery]` prompts are not injected. Both `session/load` and `session/resume` stay tracked for live archiving and `wanda-brain` MCP mounting without reinjecting frozen memory. Commands/recovery inputs and history replay are not archived. User originals and live assistant text are archived with session cwd and existing secret redaction; cancelled/error replies are marked `partial`. Set `HISTORY_ARCHIVE_ENABLED=false` to disable writes and history search, or `WANDA_MCP_ENABLED=false` to disable MCP mounting. The proxy adds no Telegram file directives or scheduling instructions; custom `BOT.md` content is still included unchanged.
 
 Frames are limited to 16 MiB; tracking is bounded to 512 entries and assistant archives use the existing 16,000-character limit. Permissions, tools and unknown protocol extensions pass through unchanged. The proxy does not change official CLI authentication or turn a new session into a restored conversation. Logs and raw child diagnostics go to stderr (diagnostics may contain sign-in URLs). POSIX process-group cleanup is used on stdin closure and termination signals. Shared files are not a synchronization/merge service: concurrent agents should coordinate edits to memory and skills.
 
@@ -313,7 +341,8 @@ All environment variables are documented in [`.env.example`](./.env.example):
 | `BOT_LOCALE` | `auto` | `auto` follows Telegram `language_code` (`zh*` -> Chinese, others -> English); set `en` or `zh` to force a language |
 | `MESSAGE_BATCH_MS` | `1200` | Ordinary-message debounce in ms, integer 0–10000; `0` disables short-message batching, not albums |
 | `ALBUM_DEBOUNCE_MS` | `800` | Album debounce in ms, integer 100–5000; albums use the larger of this and `MESSAGE_BATCH_MS` |
-| `HISTORY_ARCHIVE_ENABLED` | `true` | Append redacted monthly local history (`true` / `false`); existing archives remain searchable |
+| `HISTORY_ARCHIVE_ENABLED` | `true` | Append redacted monthly local history (`true` / `false`); disables new writes and CLI/MCP history search while keeping Telegram `/history` and `memory_*` tools available |
+| `WANDA_MCP_ENABLED` | `true` | Automatically attach the local `wanda-brain` stdio MCP (`session_search`, `memory_read`, `memory_write`) to ACP sessions (`true` / `false`) |
 | `CRON_ENABLED` | `true` | Automatic scheduling (`true` / `false`); manual controls remain available |
 | `CRON_MAX_CONCURRENCY` | `1` | Simultaneous isolated tasks, integer 1–3; excess work queues FIFO |
 | `AUTO_SEED_SKILL_MANAGER` | `true` | Seed the built-in Bot skill manager at startup if absent; only `true` / `false`, never overwrite |
