@@ -6,6 +6,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
 import { canonicalPath, loadConfig, type Config } from "../config.js";
+import { checkBuiltinSkillManager, type BuiltinSkillManagerStatus } from "../bridge/skills.js";
 import { checkAgyVersion } from "../index.js";
 
 const commands = ["doctor", "install", "uninstall", "start", "stop", "restart", "status", "logs"] as const;
@@ -64,6 +65,7 @@ export interface Dependencies {
   env: NodeJS.ProcessEnv;
   fs: Pick<typeof fs, "existsSync" | "readFileSync" | "statSync" | "realpathSync" | "mkdirSync" | "writeFileSync" | "chmodSync" | "rmSync" | "lstatSync" | "openSync" | "closeSync" | "fstatSync" | "fsyncSync" | "fchmodSync" | "renameSync" | "unlinkSync">;
   run: Runner;
+  checkSkillManager?: (options: { defaultCwd: string; allowedRoots: string[]; stateFile: string }) => BuiltinSkillManagerStatus;
 }
 // Create/check one component at a time; never traverse a symlink parent, even during mkdir.
 function serviceDirectories(io: Dependencies["fs"], directory: string) {
@@ -349,6 +351,15 @@ export async function runService(args: string[], deps = createDependencies()): P
         if (!deps.fs.existsSync(c.defaultCwd)) report("WARN", "DEFAULT_CWD will be created when the bot starts");
         if (deps.fs.existsSync(c.stateFile)) report((deps.fs.statSync(c.stateFile).mode & 0o077) ? "WARN" : "OK", "state.json permissions; recommended chmod 600");
         else report("OK", "state.json not yet created");
+        const usingNativeFs = deps.fs.existsSync === fs.existsSync && deps.fs.lstatSync === fs.lstatSync &&
+          deps.fs.openSync === fs.openSync && deps.fs.realpathSync === fs.realpathSync &&
+          deps.fs.fstatSync === fs.fstatSync && deps.fs.readFileSync === fs.readFileSync;
+        const inspectSkillManager = deps.checkSkillManager ?? (usingNativeFs ? checkBuiltinSkillManager : undefined);
+        if (inspectSkillManager && c.autoSeedSkillManager !== false && deps.fs.existsSync(c.defaultCwd)) {
+          const skillStatus = inspectSkillManager({ defaultCwd: c.defaultCwd, allowedRoots: c.allowedCwdRoots, stateFile: c.stateFile });
+          if (skillStatus.kind === "outdated") report("WARN", "skill-manager/SKILL.md matches an older built-in template; review or remove it to re-seed updated rules on restart");
+          else if (skillStatus.kind === "unsafe") report("WARN", "skill-manager/SKILL.md could not be safely inspected");
+        }
       }
       if (o.dryRun) output.push("Check: agy --version (deferred in doctor dry-run)");
       else {
