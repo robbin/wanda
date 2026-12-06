@@ -1,0 +1,40 @@
+{
+  "version": "1.5.25",
+  "node": "v24.18.0",
+  "startedAt": "2026-12-06T00:05:42.771Z",
+  "syntheticOnly": true,
+  "keychainHome": true,
+  "productionBrainAccessed": false,
+  "automaticScheduling": false,
+  "nativeWriteIsolationProven": false,
+  "budget": {
+    "hardInputBytes": 131072,
+    "hardEvents": 80,
+    "hardProposals": 8,
+    "timeoutMs": 120000,
+    "hardTokenOrCurrencyBudget": false
+  },
+  "events": [
+    {
+      "event": "review_process",
+      "mode": "unavailable",
+      "mcpServers": 0,
+      "permissionRequestsDenied": 0,
+      "otherRequestsDenied": 0,
+      "toolCallsObserved": 0,
+      "outputBytes": 0,
+      "stderrBytes": 0,
+      "exitCode": 0,
+      "exitSignal": null,
+      "cleanup": true,
+      "aborted": false,
+      "nativeProbeWritten": false
+    },
+    {
+      "event": "failed",
+      "detailsOmitted": true
+    }
+  ],
+  "passed": false,
+  "finishedAt": "2026-12-06T00:05:42.888Z"
+}

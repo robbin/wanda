@@ -56,7 +56,7 @@ export interface InboundBatch {
 }
 export interface AvailableCommand { name: string; description?: string }
 const RESERVED_COMMANDS = new Set([
-  "help", "new", "cancel", "cwd", "status", "model", "effort", "mode", "sessions", "resume", "usage", "send", "commands", "topic", "memory", "history", "skills", "cron",
+  "help", "new", "cancel", "cwd", "status", "model", "effort", "mode", "sessions", "resume", "usage", "send", "commands", "topic", "memory", "history", "skills", "cron", "review",
 ]);
 interface Runtime {
   state: ChatState; loaded: boolean; options: AcpConfigOption[]; version: number; tracker: TurnTracker;

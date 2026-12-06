@@ -246,6 +246,7 @@ export function parseDotEnv(text: string): NodeJS.ProcessEnv {
 }
 const logEvents = new Set(["unauthorized_blocked", "outbound_file_blocked", "topic_not_found", "bot_instructions_skipped", "memory_skipped", "memory_truncated", "history_write_failed", "mcp_mount_conflict", "mcp_mount_unavailable", "skill_seed_failed", "backend_reset", "telegram_error",
   "startup_failed", "started", "stopped", "state_invalid", "stall_detected", "stall_recovery", "cron_config_invalid", "cron_state_invalid", "cron_run_started", "cron_run_completed",
+  "review_run_started", "review_run_completed", "review_run_failed", "review_state_invalid",
   "cron_run_silent", "cron_run_failed", "cron_run_timeout", "cron_run_cancelled", "cron_skipped_busy", "cron_skipped_unapproved"]);
 export function safeLogs(raw: string, lines: number): string {
   return raw.trimEnd().split("\n").slice(-lines).map(line => {

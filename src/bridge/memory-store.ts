@@ -91,6 +91,26 @@ function acquireLock(options: MemoryOptions): { release(): void; verify(): void 
     } };
   }
 }
+/** Pure preview shared by manual review and the cooperative writer. No disk side effects. */
+export function previewMemoryWrite(original: string, input: MemoryWriteInput): { kind: "ok"; text: string } | MemoryFailure {
+  let text = original;
+  for (const op of input.op === "batch" ? input.operations : [input]) {
+    if (op.op === "add") text += op.text;
+    else {
+      const at = text.indexOf(op.oldText);
+      if (at < 0 || text.indexOf(op.oldText, at + 1) >= 0)
+        return failure(at < 0 ? "no_match" : "multiple_matches", "oldText must match exactly once. Candidates are read-only references, not replacements.", { candidates: candidates(text) });
+      text = text.slice(0, at) + (op.op === "patch" ? op.text : "") + text.slice(at + op.oldText.length);
+    }
+    if (Buffer.byteLength(text) > MAX_MEMORY_FILE_BYTES * 2) return failure("budget", "Intermediate batch exceeds the safety budget.");
+  }
+  if (!text.isWellFormed()) return failure("invalid_text", "An operation would split a Unicode character.");
+  const warnings = scanMemory(text), bytes = Buffer.byteLength(text), originalBytes = Buffer.byteLength(original);
+  if (warnings.length) return failure("unsafe_content", "Memory safety scan rejected the result; sensitive content is not echoed.", { warnings });
+  if (bytes > MAX_MEMORY_BYTES && (originalBytes <= MAX_MEMORY_BYTES || bytes >= originalBytes))
+    return failure("budget", "Memory must fit 16 KiB; an already oversized file must strictly shrink.");
+  return { kind: "ok", text };
+}
 function unchanged(a: RawMemory, b: RawMemory): boolean {
   return a.version === b.version && a.exists === b.exists && (!a.stat || !!b.stat && sameMemoryFile(a.stat, b.stat));
 }
@@ -105,22 +125,9 @@ export function memoryWrite(options: MemoryOptions, input: unknown): MemoryWrite
     const lock = acquireLock(options); release = lock.release;
     const raw = readMemoryFile(loc);
     if (raw.version !== input.expectedVersion) return failure("conflict", "Memory changed. Read again and review before retrying.", { version: raw.version });
-    let text = raw.text;
-    for (const op of input.op === "batch" ? input.operations : [input]) {
-      if (op.op === "add") text += op.text; // Literal append: no implicit newline/whitespace.
-      else {
-        const at = text.indexOf(op.oldText);
-        if (at < 0 || text.indexOf(op.oldText, at + 1) >= 0)
-          return failure(at < 0 ? "no_match" : "multiple_matches", "oldText must match exactly once. Candidates are read-only references, not replacements.", { version: raw.version, candidates: candidates(text) });
-        text = text.slice(0, at) + (op.op === "patch" ? op.text : "") + text.slice(at + op.oldText.length);
-      }
-      if (Buffer.byteLength(text) > MAX_MEMORY_FILE_BYTES * 2) return failure("budget", "Intermediate batch exceeds the safety budget.");
-    }
-    if (!text.isWellFormed()) return failure("invalid_text", "An operation would split a Unicode character.");
-    const data = Buffer.from(text), warnings = scanMemory(text);
-    if (warnings.length) return failure("unsafe_content", "Memory safety scan rejected the result; sensitive content is not echoed.", { warnings });
-    if (data.length > MAX_MEMORY_BYTES && (raw.data.length <= MAX_MEMORY_BYTES || data.length >= raw.data.length))
-      return failure("budget", "Memory must fit 16 KiB; an already oversized file must strictly shrink.");
+    const preview = previewMemoryWrite(raw.text, input);
+    if (preview.kind === "error") return { ...preview, version: raw.version };
+    const data = Buffer.from(preview.text);
     loc.verify();
     temp = loc.path + ".tmp-" + randomUUID();
     tempFd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);

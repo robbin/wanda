@@ -69,6 +69,8 @@ Setup & Runtime:
   history search|scroll|sessions [options]
                                Read archived history (--json, --env-file supported)
   memory read|write [options]   Cooperative MEMORY.md maintenance (--json, --env-file supported)
+  review run|list|show|approve|reject [options]
+                               Manual incremental review and pending proposals (--json, --env-file)
   mcp                          Brain stdio MCP; explicit brain environment only (no .env)
   update [--version <tag>] [--from-source] [--local <dir>] [--no-restart]
                                Update ~/.wanda/app in place (keeps .env, state, workspace)
@@ -348,6 +350,28 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
       ctx.stdout(parsed.json ? JSON.stringify(result) : formatMemoryResult(result));
       return result.kind === "error" ? 1 : 0;
     } catch { ctx.stderr("Memory configuration/read/write failed (details omitted)."); return 1; }
+  }
+
+  if (command === "review") {
+    const { parseReviewArgs, executeReviewArgs, formatReviewResult, REVIEW_USAGE } = await import("./bridge/review-cli.js");
+    if (args.includes("--help")) { ctx.stdout(REVIEW_USAGE); return 0; }
+    let parsed;
+    try { parsed = parseReviewArgs(args); } catch { ctx.stderr(REVIEW_USAGE); return 1; }
+    try {
+      const env = { ...ctx.env };
+      const file = resolveEnvFile(parsed.envFile, ctx.appRoot, env, ctx.home, ctx.cwd);
+      if (parsed.envFile && !fs.existsSync(file)) throw new Error();
+      loadEnvIntoProcess(file, env);
+      const config = loadBrainConfig(env, ctx.home, { readOnly: true });
+      const { ReviewService } = await import("./bridge/review.js");
+      const { runReviewModel } = await import("./bridge/review-runner.js");
+      const service = new ReviewService({ ...config, allowedRoots: config.allowedCwdRoots }, {
+        model: (input, signal) => runReviewModel(config.agyBinary, input.prompt, signal, { env }),
+      });
+      const result = await executeReviewArgs(service, parsed);
+      ctx.stdout(parsed.json ? JSON.stringify(result) : formatReviewResult(result));
+      return result.kind === "error" ? 1 : 0;
+    } catch { ctx.stderr("Review configuration/read/write failed (details omitted)."); return 1; }
   }
 
   if (command === "mcp") {

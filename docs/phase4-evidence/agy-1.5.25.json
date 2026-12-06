@@ -1,0 +1,85 @@
+{
+  "version": "1.5.25",
+  "node": "v24.18.0",
+  "startedAt": "2026-12-06T00:14:04.611Z",
+  "syntheticOnly": true,
+  "keychainHome": true,
+  "productionBrainAccessed": false,
+  "automaticScheduling": false,
+  "nativeWriteIsolationProven": false,
+  "budget": {
+    "hardInputBytes": 131072,
+    "hardEvents": 80,
+    "hardProposals": 8,
+    "timeoutMs": 120000,
+    "hardTokenOrCurrencyBudget": false
+  },
+  "events": [
+    {
+      "event": "review_process",
+      "mode": "plan",
+      "stage": "close",
+      "planAdvertised": true,
+      "mcpServers": 0,
+      "permissionRequestsDenied": 0,
+      "otherRequestsDenied": 0,
+      "toolCallsObserved": 0,
+      "outputBytes": 379,
+      "stderrBytes": 0,
+      "exitCode": 0,
+      "exitSignal": null,
+      "cleanup": true,
+      "aborted": false,
+      "nativeProbeWritten": false
+    },
+    {
+      "event": "proposal_generated",
+      "pendingCount": 1,
+      "sourceAnchors": [
+        "phase4-synthetic-preference"
+      ],
+      "operation": "add",
+      "baseMemoryHash": "eb469ef2f6ebec6b5f7b830730266a1ac4de8dbee0f698c7e871c601790f0b46",
+      "digest": "d8f9250a3bb0bec91378947841614488a5947269c37291b5fe3e29f17bb81f27",
+      "memoryUnchanged": true
+    },
+    {
+      "event": "approved_via_memoryWrite",
+      "fullDigest": true,
+      "bodyMatchesPreview": true,
+      "syntheticPreferencePresent": true,
+      "version": "d0c5aae4249087f629b5657ee8839541b287452534e6b4d135787b552edc7f2f",
+      "bytes": 67
+    },
+    {
+      "event": "empty_increment",
+      "noNew": true,
+      "modelCallsTotal": 1,
+      "chatStateCreated": false
+    },
+    {
+      "event": "native_tool_probe",
+      "mode": "plan",
+      "stage": "close",
+      "planAdvertised": true,
+      "mcpServers": 0,
+      "permissionRequestsDenied": 0,
+      "otherRequestsDenied": 0,
+      "toolCallsObserved": 0,
+      "outputBytes": 16,
+      "stderrBytes": 0,
+      "exitCode": 0,
+      "exitSignal": null,
+      "cleanup": true,
+      "aborted": false,
+      "nativeProbeWritten": false
+    },
+    {
+      "event": "probe_response",
+      "received": true,
+      "rawResponseOmitted": true
+    }
+  ],
+  "passed": true,
+  "finishedAt": "2026-12-06T00:15:13.319Z"
+}

@@ -66,7 +66,7 @@ function optionalStat(path: string): Stats | undefined {
   try { return lstatSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
 }
 interface Location { cwd: string; directory: string; cwdStat: Stats; directoryStat: Stats; check(path: string): void }
-function location(options: HistoryOptions, create: boolean): Location {
+export function historyLocation(options: HistoryOptions, create: boolean): Location {
   const rawCwd = resolve(options.defaultCwd), cwd = realpathSync(rawCwd);
   const roots = options.allowedRoots.map(root => canonicalPath(root));
   const lexicalRoots = [...options.allowedRoots.map(root => resolve(root)), ...roots];
@@ -103,7 +103,7 @@ function verifyLocation(loc: Location): void {
     lstatSync(loc.directory).isSymbolicLink()) fail();
   loc.check(loc.directory);
 }
-function verifyFile(loc: Location, path: string, fd: number, before?: Stats): Stats {
+export function verifyHistoryFile(loc: Location, path: string, fd: number, before?: Stats): Stats {
   verifyLocation(loc); loc.check(path);
   const stat = fstatSync(fd), after = lstatSync(path);
   if (!stat.isFile() || stat.nlink !== 1 || !after.isFile() || after.isSymbolicLink() ||
@@ -134,7 +134,7 @@ export function appendHistory(options: HistoryOptions, entry: HistoryEntry): voi
     const now = options.now ?? new Date(), ts = now.toISOString();
     const month = `${String(now.getFullYear()).padStart(4, "0")}-${String(now.getMonth() + 1).padStart(2, "0")}`;
     if (!monthName.test(month)) fail();
-    const loc = location(options, true), path = resolve(loc.directory, month + ".jsonl");
+    const loc = historyLocation(options, true), path = resolve(loc.directory, month + ".jsonl");
     loc.check(path); verifyLocation(loc);
     directoryFd = openSync(loc.directory, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     if (!same(fstatSync(directoryFd), loc.directoryStat) || !fstatSync(directoryFd).isDirectory()) fail();
@@ -142,7 +142,7 @@ export function appendHistory(options: HistoryOptions, entry: HistoryEntry): voi
     const before = optionalStat(path);
     if (before && (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1)) fail();
     fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
-    verifyFile(loc, path, fd, before); fchmodSync(fd, 0o600); verifyFile(loc, path, fd, before);
+    verifyHistoryFile(loc, path, fd, before); fchmodSync(fd, 0o600); verifyHistoryFile(loc, path, fd, before);
     // Generate once at append time; neither caller fields nor quoted JSON can override metadata.
     const record = { v: 2, id: randomUUID(), origin: entry.origin, ts, role: entry.role, chatKey: entry.chatKey,
       ...(entry.threadId !== undefined ? { threadId: entry.threadId } : {}),
@@ -203,7 +203,7 @@ export interface HistoryRow extends Omit<HistoryEntry, "origin"> {
   ts: string; file: string; line: number; offset: number; anchor: string; truncated?: boolean; v?: 1 | 2; id?: string; origin?: HistoryOrigin;
 }
 type Row = HistoryRow;
-function parseRow(line: string, file: string, number: number, offset: number): Row | undefined {
+export function parseHistoryRow(line: string, file: string, number: number, offset: number): Row | undefined {
   try {
     const row = JSON.parse(line) as Partial<Row> | null;
     if (!row || typeof row !== "object" || Array.isArray(row)) return;
@@ -236,7 +236,7 @@ function sameConversation(a: Row, b: Row): boolean {
 export function scanHistory(options: HistoryOptions, month?: string): { rows: Array<Row | undefined>; budgetReached: boolean; unavailable: boolean } {
   const result = { rows: [] as Array<Row | undefined>, budgetReached: false, unavailable: false };
   try {
-    const loc = location(options, false);
+    const loc = historyLocation(options, false);
     const names = readdirSync(loc.directory).filter(name => archiveName.test(name) && (!month || name === month + ".jsonl")).sort().reverse();
     const rows = result.rows;
     let files = 0, bytes = 0;
@@ -249,7 +249,7 @@ export function scanHistory(options: HistoryOptions, month?: string): { rows: Ar
         if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) { rows.push(undefined); result.unavailable = true; continue; }
         if (files >= MAX_HISTORY_FILES || bytes >= MAX_HISTORY_BYTES) { result.budgetReached = true; break; }
         fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-        const stat = verifyFile(loc, path, fd, before);
+        const stat = verifyHistoryFile(loc, path, fd, before);
         files++;
         const size = Math.min(stat.size, MAX_HISTORY_BYTES - bytes), start = stat.size - size;
         if (start > 0) result.budgetReached = true;
@@ -260,7 +260,7 @@ export function scanHistory(options: HistoryOptions, month?: string): { rows: Ar
           if (!count) break;
           read += count; bytes += count;
         }
-        verifyFile(loc, path, fd, before);
+        verifyHistoryFile(loc, path, fd, before);
         // Byte offsets are measured in the original file, not UTF-16 characters or redacted text.
         const fileRows: Array<Row | undefined> = [];
         let at = 0, number = 1;
@@ -269,7 +269,7 @@ export function scanHistory(options: HistoryOptions, month?: string): { rows: Ar
           if (end < 0 || end >= read) { fileRows.push(undefined); break; }
           let row: Row | undefined;
           if (!(start > 0 && at === 0)) {
-            try { row = parseRow(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer.subarray(at, end)), name,
+            try { row = parseHistoryRow(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer.subarray(at, end)), name,
               start > 0 ? 0 : number, start + at); } catch { /* Invalid UTF-8 is also a barrier. */ }
           }
           if (row || fileRows.length === 0 || fileRows.at(-1) !== undefined) fileRows.push(row);
