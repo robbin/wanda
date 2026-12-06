@@ -5,7 +5,7 @@ import { canonicalPath } from "../config.js";
 // One shared set for runtime/coordination files, including reserved future state names.
 // Reserving names does not implement proposals, review or a cache.
 export function protectedStatePaths(stateFile: string): string[] {
-  const files = [resolve(stateFile), ...["cron-state.json", "memory.lock", "review.lock", "review-state.json", "review-proposals.json", "cache"]
+  const files = [resolve(stateFile), ...["cron-state.json", "cron-deliveries.json", "memory.lock", "review.lock", "review-state.json", "review-proposals.json", "cache"]
     .map(name => resolve(dirname(stateFile), name))];
   return [...new Set(files.flatMap(path => [path, canonicalPath(path)]))];
 }

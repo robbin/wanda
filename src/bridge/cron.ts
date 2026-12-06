@@ -1,24 +1,30 @@
-import { constants, closeSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+import { lstatSync, type Stats } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import { canonicalPath, validateCwd, within, type Config } from "../config.js";
 import { log } from "../logger.js";
 import { isSensitivePath } from "./outbound-files.js";
-import { protectedStatePaths, isProtectedStatePath, readFdBounded } from "./file-safety.js";
+import { protectedStatePaths, isProtectedStatePath } from "./file-safety.js";
+import { fail, optionalStat, directories, verifyDirectories, readSafe, atomicWrite, writePrivateJson } from "./secure-json-file.js";
 import { isValidTimeZone, matchesCron, nextCronRun, parseCronExpression, slotKeyAt } from "./cron-expr.js";
+import { CronDeliveryStore, createPendingDelivery, deliverySummary, MAX_CRON_JOBS, MAX_AUTO_DELIVERY_RETRIES, AUTO_DELIVERY_RETRY_BACKOFF_MS, type PendingCronDelivery, type PendingCronDeliverySummary } from "./cron-delivery.js";
+import type { OutboundFileRequest } from "./outbound-files.js";
 import type { IsolatedTaskOptions, IsolatedTaskResult } from "./session-manager.js";
 
 export const SCHEDULES_FILENAME = "schedules.json";
 export const MAX_SCHEDULES_BYTES = 128 * 1024;
-export const MAX_CRON_JOBS = 50;
+export { MAX_CRON_JOBS } from "./cron-delivery.js";
 export const MAX_CRON_STATE_BYTES = 512 * 1024;
 export const MAX_RECENT_SLOTS = 240;
 const SLOT_PROTECTION_MS = 180 * 60000;
 export const AT_MISFIRE_GRACE_MS = 5 * 60 * 1000;
 export const CRON_STATE_FILENAME = "cron-state.json";
+export type CronExecStatus = "ok" | "silent" | "error" | "timeout" | "cancelled";
+export type CronDeliveryStatus = "pending" | "delivering" | "delivered" | "silent" | "failed" | "uncertain" | "topic_not_found" | "cancelled";
 export type CronRunStatus = "ok" | "silent" | "error" | "timeout" | "cancelled" | "topic_not_found";
 export interface CronJobState {
+  lastRunId?: string; lastExecStatus?: CronExecStatus; lastDeliveryStatus?: CronDeliveryStatus; lastDeliveryAt?: string;
   lastRunAt?: string; lastFinishedAt?: string; lastDurationMs?: number; lastStatus?: CronRunStatus;
   lastTriggeredSlot?: string; atCompletedAt?: string; atCompletedValue?: string;
   approvedDigest?: string; recentSlots?: string[];
@@ -62,26 +68,6 @@ function protectedSlots(state: CronJobState, nowMs: number): string[] {
   }).filter(value => Number(value.slice(0, value.indexOf(":"))) * 60000 >= Math.floor(nowMs / 60000) * 60000 - SLOT_PROTECTION_MS);
 }
 export type SchedulesResult = { kind: "invalid" } | { kind: "ok"; config: { version: 1; jobs: CronJob[] }; exists: boolean };
-const missing = (e: unknown) => (e as NodeJS.ErrnoException).code === "ENOENT";
-const same = (a: Stats, b: Stats) => a.dev === b.dev && a.ino === b.ino;
-function fail(): never { throw new Error("unsafe_cron_file"); }
-function close(fd?: number): void { if (fd !== undefined) { try { closeSync(fd); } catch { /* No native diagnostics. */ } } }
-function optionalStat(path: string): Stats | undefined { try { return lstatSync(path); } catch (e) { if (missing(e)) return; throw e; } }
-// Snapshot the entire parent chain, including lexical symlink ancestors (e.g. macOS /var).
-function directories(path: string) {
-  const snapshots: Array<{ path: string; canonical: string; stat: Stats }> = [];
-  for (let p = dirname(path);; p = dirname(p)) {
-    const canonical = realpathSync(p), stat = lstatSync(p);
-    if (!stat.isDirectory() && !stat.isSymbolicLink()) fail();
-    snapshots.push({ path: p, canonical, stat });
-    if (dirname(p) === p) break;
-  }
-  if (snapshots[0]!.stat.isSymbolicLink()) fail();
-  return snapshots;
-}
-function verifyDirectories(dirs: ReturnType<typeof directories>): void {
-  for (const d of dirs) if (!same(lstatSync(d.path), d.stat) || realpathSync(d.path) !== d.canonical) fail();
-}
 function checkSchedulePath(options: CronOptions, path: string): void {
   const canonical = canonicalPath(path), roots = options.allowedRoots.map(canonicalPath);
   const lexical = [...options.allowedRoots.map(p => resolve(p)), ...roots];
@@ -90,46 +76,6 @@ function checkSchedulePath(options: CronOptions, path: string): void {
   for (const name of [path, canonical]) for (let p = name;; p = dirname(p)) {
     if (isSensitivePath(p) || isProtectedStatePath(p, states)) fail();
     if (dirname(p) === p) break;
-  }
-}
-function readSafe(path: string, limit: number): { data: Buffer; stat: Stats } {
-  const dirs = directories(path), before = lstatSync(path);
-  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size > limit) fail();
-  let fd: number | undefined;
-  try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > limit || !same(stat, before)) fail();
-    const data = readFdBounded(fd, limit), length = data.length;
-    verifyDirectories(dirs);
-    const after = lstatSync(path), end = fstatSync(fd);
-    if (!same(after, stat) || !after.isFile() || after.isSymbolicLink() || after.nlink !== 1 || end.nlink !== 1 || end.size !== stat.size || end.mtimeMs !== stat.mtimeMs ||
-      length > limit || data.subarray(0, length).includes(0)) fail();
-    // Reject malformed UTF-8 rather than silently repairing JSON/prompt contents.
-    new TextDecoder("utf-8", { fatal: true }).decode(data.subarray(0, length));
-    return { data: data.subarray(0, length), stat };
-  } finally { close(fd); }
-}
-function atomicWrite(path: string, data: string, dirs: ReturnType<typeof directories>, before?: Stats): void {
-  const temp = path + ".tmp." + randomBytes(8).toString("hex");
-  let fd: number | undefined, dir: number | undefined, created = false;
-  const verify = () => {
-    verifyDirectories(dirs);
-    const current = optionalStat(path);
-    if (before ? !current || !same(current, before) || !current.isFile() || current.isSymbolicLink() || current.mtimeMs !== before.mtimeMs || current.size !== before.size : current !== undefined) fail();
-  };
-  try {
-    verify();
-    dir = openSync(dirname(path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    if (!same(fstatSync(dir), dirs[0]!.stat)) fail();
-    fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); created = true;
-    verify(); writeFileSync(fd, data); fsyncSync(fd);
-    const tempStat = lstatSync(temp);
-    if (!same(tempStat, fstatSync(fd)) || !tempStat.isFile() || tempStat.nlink !== 1) fail();
-    verify(); renameSync(temp, path); created = false; fsyncSync(dir);
-  } finally {
-    close(fd); close(dir);
-    if (created) { try { verifyDirectories(dirs); unlinkSync(temp); } catch { /* Never follow a changed parent to clean up. */ } }
   }
 }
 export class SchedulesStore {
@@ -192,6 +138,10 @@ export class SchedulesStore {
   }
 }
 const jobStateSchema = z.object({
+  lastRunId: z.string().regex(/^[a-f0-9]{16}$/).optional(),
+  lastExecStatus: z.enum(["ok", "silent", "error", "timeout", "cancelled"]).optional(),
+  lastDeliveryStatus: z.enum(["pending", "delivering", "delivered", "silent", "failed", "uncertain", "topic_not_found", "cancelled"]).optional(),
+  lastDeliveryAt: timestamp.optional(),
   lastRunAt: timestamp.optional(), lastFinishedAt: timestamp.optional(), lastDurationMs: z.number().nonnegative().finite().optional(),
   lastStatus: z.enum(["ok", "silent", "error", "timeout", "cancelled", "topic_not_found"]).optional(),
   lastTriggeredSlot: z.string().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d$/).optional(), atCompletedAt: timestamp.optional(),
@@ -249,7 +199,6 @@ export class CronStateStore {
   }
   private persist(): boolean {
     if (!this.writable) return false;
-    let dir: number | undefined;
     try {
       // Prune first; never write bytes that a fresh process would refuse to read.
       if (this.activeIds) for (const id of Object.keys(this.jobs)) if (!this.activeIds.has(id)) delete this.jobs[id];
@@ -257,25 +206,27 @@ export class CronStateStore {
       const data = JSON.stringify({ version: 1, jobs: this.jobs }, null, 2) + "\n";
       // Protected slots are authorization-adjacent safety state: fail closed, never trim to fit.
       if (Buffer.byteLength(data) > MAX_CRON_STATE_BYTES) fail();
-      mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-      const dirs = directories(this.file);
-      dir = openSync(dirname(this.file), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-      if (!same(fstatSync(dir), dirs[0]!.stat)) fail();
-      verifyDirectories(dirs); fchmodSync(dir, 0o700);
-      const before = optionalStat(this.file);
-      if (before && (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1)) fail();
-      atomicWrite(this.file, data, dirs, before);
+      writePrivateJson(this.file, data);
       return true;
     } catch { this.writable = false; log("cron_state_invalid"); return false; }
-    finally { close(dir); }
   }
 }
-export interface CronJobView extends CronJob, CronJobState { approved: boolean; pendingApproval: boolean; running: boolean; queued: boolean; nextRunAt?: string; expired: boolean; completed: boolean }
-export type CronDelivery = (job: CronJob, result: IsolatedTaskResult, context: { source: "manual" | "scheduled"; sourceChatKey?: string; signal: AbortSignal }) => Promise<CronRunStatus>;
+export interface CronJobView extends CronJob, CronJobState { pendingDelivery?: PendingCronDeliverySummary; approved: boolean; pendingApproval: boolean; running: boolean; queued: boolean; nextRunAt?: string; expired: boolean; completed: boolean }
+export interface CronDeliveryOutcome { delivered: boolean; mayDuplicate: boolean; archived: boolean; topicNotFound?: boolean; cancelled?: boolean }
+export interface CronDeliveryContext {
+  source: "manual" | "scheduled" | "resend"; sourceChatKey?: string; signal: AbortSignal;
+  recoveryNotice?: "interrupted"; textTruncated?: boolean; alreadyArchived?: boolean;
+  preExtracted?: { text: string; requests: OutboundFileRequest[]; truncated: number };
+  onAttemptStart?: () => void; onOutcome?: (outcome: CronDeliveryOutcome) => void;
+}
+export type CronDelivery = (job: CronJob, result: IsolatedTaskResult, context: CronDeliveryContext) => Promise<CronRunStatus>;
 interface PendingRun { job: CronJob; source: "manual" | "scheduled"; sourceChatKey?: string; controller: AbortController }
 export class CronScheduler {
   private schedules: SchedulesStore;
   private state: CronStateStore;
+  private deliveries: CronDeliveryStore;
+  private resending = new Map<string, { controller: AbortController; done: Promise<void> }>();
+  private explicitlyCancelled = new WeakSet<AbortController>();
   private now: () => Date;
   private startedAt: number;
   private timer?: ReturnType<typeof setInterval>;
@@ -288,6 +239,8 @@ export class CronScheduler {
     private options: { now?: () => Date; tickIntervalMs?: number } = {}) {
     this.now = options.now ?? (() => new Date()); this.startedAt = this.now().getTime();
     this.schedules = new SchedulesStore({ ...config, allowedRoots: config.allowedCwdRoots }); this.state = new CronStateStore(config.stateFile);
+    this.deliveries = new CronDeliveryStore(config.stateFile, () => this.now().getTime());
+    this.readSchedules();
   }
   start(): void {
     if (this.timer || this.stopped) return;
@@ -298,14 +251,30 @@ export class CronScheduler {
     if (current.kind === "ok") {
       const ids = new Set(current.config.jobs.map(job => job.id));
       this.state.prune(ids, this.now().getTime());
+      this.deliveries.prune(ids);
+      for (const record of this.deliveries.list()) {
+        const state = this.state.get(record.jobId);
+        if (this.state.isWritable() && state.lastRunId === record.runId &&
+          (state.lastDeliveryStatus === "delivering" || state.lastDeliveryStatus === "pending") && record.deliveryStatus === "uncertain")
+          this.state.set(record.jobId, { lastDeliveryStatus: "uncertain", lastStatus: "error" });
+      }
       for (const id of this.unapproved.keys()) if (!ids.has(id)) this.unapproved.delete(id);
     }
     return current;
   }
   tick(): void {
+    this.deliveries.prune();
     if (this.stopped || !this.config.cronEnabled) return;
     const current = this.readSchedules(); if (current.kind !== "ok") return;
     const now = this.now(), ms = now.getTime();
+    if (this.deliveries.isWritable()) for (const record of this.deliveries.list()) {
+      if (!record.mayDuplicate && (record.deliveryStatus === "pending" || record.deliveryStatus === "failed") &&
+        record.autoRetries < MAX_AUTO_DELIVERY_RETRIES && (!record.nextRetryAt || ms >= Date.parse(record.nextRetryAt)) &&
+        !this.busy(record.jobId) && this.validDelivery(record)) {
+        const job = current.config.jobs.find(j => j.id === record.jobId);
+        if (job) this.startResend(job, record, true);
+      }
+    }
     for (const job of current.config.jobs) {
       if (!job.enabled) continue;
       const state = this.state.get(job.id), digest = jobDigest(job);
@@ -324,7 +293,7 @@ export class CronScheduler {
       this.enqueue(job, "scheduled", undefined, slot);
     }
   }
-  private busy(id: string): boolean { return this.running.has(id) || this.queue.some(r => r.job.id === id); }
+  private busy(id: string): boolean { return this.running.has(id) || this.resending.has(id) || this.queue.some(r => r.job.id === id); }
   listJobs(): { enabled: boolean; configStatus: "ok" | "invalid"; jobs: CronJobView[] } {
     const current = this.readSchedules();
     return { enabled: this.config.cronEnabled, configStatus: current.kind, jobs: current.kind === "ok" ? current.config.jobs.map(j => this.view(j)) : [] };
@@ -339,7 +308,8 @@ export class CronScheduler {
         ? new Date(Math.max(now.getTime(), (state.lastRunAt ? Date.parse(state.lastRunAt) : this.startedAt) + job.everyMinutes * 60000))
         : new Date(Math.max(now.getTime(), Date.parse(job.at!)));
     }
-    return { ...job, ...state, approved, pendingApproval: job.enabled && !approved, running: this.running.has(job.id), queued: this.queue.some(r => r.job.id === job.id), completed, expired, nextRunAt: next?.toISOString() };
+    const pending = this.deliveries.get(job.id);
+    return { ...job, ...state, pendingDelivery: pending ? deliverySummary(pending) : undefined, approved, pendingApproval: job.enabled && !approved, running: this.running.has(job.id) || this.resending.has(job.id), queued: this.queue.some(r => r.job.id === job.id), completed, expired, nextRunAt: next?.toISOString() };
   }
   getJob(id: string): { kind: "ok"; job: CronJobView } | { kind: "missing" | "invalid" } {
     const current = this.readSchedules(); if (current.kind !== "ok") return current;
@@ -386,33 +356,151 @@ export class CronScheduler {
   }
   private async execute(run: PendingRun): Promise<void> {
     const { job, controller } = run; log("cron_run_started");
-    const start = this.now().getTime(); let status: CronRunStatus = "error", durationMs = 0;
+    const start = this.now().getTime(), runId = randomBytes(8).toString("hex");
+    let result: IsolatedTaskResult;
+    try { result = await this.manager.runIsolatedTask({ ...job, source: run.source, now: this.now(), signal: controller.signal }); }
+    catch { result = { status: controller.signal.aborted ? "cancelled" : "error", text: "", cwd: job.cwd, durationMs: Math.max(0, this.now().getTime() - start) }; }
+    const execStatus = controller.signal.aborted ? "cancelled" : result.status;
+    this.state.set(job.id, { lastRunId: runId, lastFinishedAt: this.now().toISOString(), lastDurationMs: result.durationMs,
+      lastExecStatus: execStatus, lastDeliveryStatus: execStatus === "silent" ? "silent" : execStatus === "cancelled" ? "cancelled" : "pending",
+      lastStatus: execStatus, lastDeliveryAt: undefined });
+    if (execStatus === "cancelled") { log("cron_run_cancelled"); return; }
+    if (execStatus === "silent") {
+      // Retain any older undelivered result; a silent heartbeat is not a replacement.
+      try { await this.deliver(job, result, { source: run.source, sourceChatKey: run.sourceChatKey, signal: controller.signal }); } catch { /* Best effort manual acknowledgement. */ }
+      if (controller.signal.aborted) this.setDeliveryState(job.id, runId, { lastStatus: "cancelled" });
+      log("cron_run_silent"); return;
+    }
+    const record = createPendingDelivery(job, result, runId, run.source, this.now().getTime());
+    await this.attemptDelivery(job, result, record, controller, run.source, run.sourceChatKey);
+    const status = this.state.get(job.id).lastStatus;
+    log(status === "ok" ? "cron_run_completed" : status === "timeout" ? "cron_run_timeout" : status === "cancelled" ? "cron_run_cancelled" : "cron_run_failed");
+  }
+  private setDeliveryState(id: string, runId: string, patch: CronJobState): void {
+    if (this.state.get(id).lastRunId === runId) this.state.set(id, patch);
+  }
+  private validDelivery(record: PendingCronDelivery): boolean {
+    if (!this.config.allowedIds.has(record.chatId)) return false;
+    try { validateCwd(record.cwd, this.config.allowedCwdRoots, this.config.stateFile); return true; } catch { return false; }
+  }
+  private async attemptDelivery(job: CronJob, result: IsolatedTaskResult, record: PendingCronDelivery,
+    controller: AbortController, source: CronDeliveryContext["source"], sourceChatKey?: string, preFenced = false): Promise<void> {
+    const save = () => {
+      // Never resurrect a deleted, expired, evicted or newer record.
+      return this.deliveries.get(record.jobId)?.runId === record.runId && this.deliveries.set(record);
+    };
+    if (!preFenced) {
+      record = { ...record, attempts: Math.min(100, record.attempts + 1), lastAttemptAt: this.now().toISOString(),
+        deliveryStatus: "delivering", nextRetryAt: undefined };
+      // First persistence is already crash-fenced: never leave a replayable pending record on
+      // disk if a subsequent write fails but immediate delivery must still proceed.
+      // Resends require a durable fence; otherwise a crash could replay an attempted send.
+      if (source === "resend") { if (!save()) return; }
+      else this.deliveries.set(record);
+    }
+    this.setDeliveryState(job.id, record.runId, { lastDeliveryStatus: "delivering" });
+    let outcome: CronDeliveryOutcome | undefined, attempted = false, returned: CronRunStatus | undefined;
     try {
-      const result = await this.manager.runIsolatedTask({ ...job, source: run.source, now: this.now(), signal: controller.signal });
-      durationMs = result.durationMs;
-      status = controller.signal.aborted ? "cancelled" : await this.deliver(job, result,
-        { source: run.source, sourceChatKey: run.sourceChatKey, signal: controller.signal });
-      if (controller.signal.aborted) status = "cancelled";
-    } catch { status = controller.signal.aborted ? "cancelled" : "error"; durationMs = Math.max(0, this.now().getTime() - start); }
-    this.state.set(job.id, { lastFinishedAt: this.now().toISOString(), lastStatus: status, lastDurationMs: durationMs });
-    log(status === "ok" ? "cron_run_completed" : status === "silent" ? "cron_run_silent" : status === "timeout" ? "cron_run_timeout" : status === "cancelled" ? "cron_run_cancelled" : "cron_run_failed");
+      returned = await this.deliver(job, result, {
+        source, sourceChatKey, signal: controller.signal,
+        ...(source === "resend" ? { recoveryNotice: record.mayDuplicate ? "interrupted" as const : undefined,
+          alreadyArchived: record.archived, textTruncated: record.textTruncated,
+          preExtracted: { text: record.text, requests: record.files ?? [], truncated: record.filesTruncated ?? 0 } } : {}),
+        onAttemptStart: () => { attempted = true; },
+        onOutcome: value => { outcome = value; },
+      });
+    } catch { /* Native errors and output never enter logs. */ }
+    // Compatibility with injected legacy delivery callbacks, which do not report outcomes.
+    outcome ??= { delivered: returned === result.status && !controller.signal.aborted,
+      topicNotFound: returned === "topic_not_found", cancelled: returned === "cancelled" || controller.signal.aborted,
+      mayDuplicate: attempted || returned !== "topic_not_found", archived: record.archived };
+    record.archived ||= outcome.archived;
+    record.mayDuplicate ||= outcome.mayDuplicate;
+    const cancelled = outcome.cancelled || controller.signal.aborted;
+    if (outcome.topicNotFound) {
+      this.deliveries.delete(job.id, record.runId);
+      this.setDeliveryState(job.id, record.runId, { lastDeliveryStatus: "topic_not_found", lastStatus: "topic_not_found" });
+      log("cron_delivery_failed"); return;
+    }
+    if (cancelled) {
+      // Only explicit cancelJob() marks user cancellation; shutdown aborts (including telegram.abortPendingOperations()
+      // invoked before scheduler.stop()) must preserve restart recovery semantics.
+      record.deliveryStatus = this.explicitlyCancelled.has(controller) ? "cancelled" : record.mayDuplicate ? "uncertain" : "pending";
+      record.nextRetryAt = record.deliveryStatus === "pending" ? this.now().toISOString() : undefined;
+      save(); this.setDeliveryState(job.id, record.runId, { lastDeliveryStatus: record.deliveryStatus, lastStatus: "cancelled" }); return;
+    }
+    if (outcome.delivered) {
+      this.deliveries.delete(job.id, record.runId);
+      this.setDeliveryState(job.id, record.runId, { lastDeliveryStatus: "delivered", lastDeliveryAt: this.now().toISOString(), lastStatus: record.execStatus });
+      if (source === "resend") log("cron_delivery_resent");
+      return;
+    }
+    record.deliveryStatus = record.mayDuplicate ? "uncertain" : "failed";
+    record.nextRetryAt = !record.mayDuplicate && record.autoRetries < MAX_AUTO_DELIVERY_RETRIES
+      ? new Date(this.now().getTime() + AUTO_DELIVERY_RETRY_BACKOFF_MS[record.autoRetries]!).toISOString() : undefined;
+    save();
+    this.setDeliveryState(job.id, record.runId, { lastDeliveryStatus: record.deliveryStatus, lastStatus: "error" });
+    log(record.mayDuplicate ? "cron_delivery_uncertain" : "cron_delivery_failed");
+  }
+  private startResend(job: CronJob, record: PendingCronDelivery, automatic = false): boolean {
+    const fenced: PendingCronDelivery = {
+      ...record, attempts: Math.min(100, record.attempts + 1),
+      autoRetries: automatic ? record.autoRetries + 1 : record.autoRetries,
+      lastAttemptAt: this.now().toISOString(), deliveryStatus: "delivering", nextRetryAt: undefined,
+    };
+    // Persist the durable delivering fence synchronously before reporting "started" or consuming autoRetries.
+    if (this.deliveries.get(fenced.jobId)?.runId !== fenced.runId || !this.deliveries.set(fenced)) return false;
+    const controller = new AbortController();
+    const target = { ...job, name: fenced.jobName, chatId: fenced.chatId, threadId: fenced.threadId, cwd: fenced.cwd };
+    const result: IsolatedTaskResult = { status: fenced.execStatus, text: fenced.text, cwd: fenced.cwd, sessionId: fenced.sessionId, durationMs: 0 };
+    const done = Promise.resolve().then(() => this.attemptDelivery(target, result, fenced, controller, "resend", undefined, true))
+      .finally(() => { this.resending.delete(job.id); });
+    this.resending.set(job.id, { controller, done });
+    return true;
+  }
+  resendDelivery(id: string, expectedRunId?: string): "started" | "busy" | "missing" | "no_pending" | "stale" | "invalid" | "state_invalid" | "stopped" {
+    if (this.stopped) return "stopped";
+    if (!this.deliveries.isWritable()) return "state_invalid";
+    const found = this.getJob(id); if (found.kind !== "ok") return found.kind;
+    id = found.job.id;
+    if (this.busy(id)) return "busy";
+    const record = this.deliveries.get(id);
+    if (!this.deliveries.isWritable()) return "state_invalid";
+    if (!record) return "no_pending";
+    if (expectedRunId !== undefined && expectedRunId !== record.runId) return "stale";
+    if (!this.validDelivery(record)) return "invalid";
+    return this.startResend(found.job, record) ? "started" : "state_invalid";
+  }
+  discardDelivery(id: string, expectedRunId?: string): "ok" | "busy" | "missing" | "no_pending" | "stale" | "invalid" | "state_invalid" {
+    if (!this.deliveries.isWritable()) return "state_invalid";
+    const found = this.getJob(id); if (found.kind !== "ok") return found.kind;
+    id = found.job.id;
+    if (this.busy(id)) return "busy";
+    const record = this.deliveries.get(id);
+    if (!this.deliveries.isWritable()) return "state_invalid";
+    if (!record) return "no_pending";
+    if (expectedRunId !== undefined && expectedRunId !== record.runId) return "stale";
+    if (!this.deliveries.delete(id, record.runId)) return "state_invalid";
+    log("cron_delivery_discarded"); return "ok";
   }
   cancelJob(id: string): boolean {
     id = id.toLowerCase(); const index = this.queue.findIndex(r => r.job.id === id);
     if (index >= 0) {
-      this.queue.splice(index, 1); this.state.set(id, { lastFinishedAt: this.now().toISOString(), lastStatus: "cancelled", lastDurationMs: 0 });
+      this.queue.splice(index, 1); this.state.set(id, { lastRunId: randomBytes(8).toString("hex"), lastFinishedAt: this.now().toISOString(), lastExecStatus: "cancelled", lastDeliveryStatus: "cancelled", lastStatus: "cancelled", lastDurationMs: 0 });
       log("cron_run_cancelled"); return true;
     }
-    const active = this.running.get(id); if (!active) return false;
-    active.run.controller.abort(); return true;
+    const controller = this.running.get(id)?.run.controller ?? this.resending.get(id)?.controller;
+    if (!controller) return false;
+    this.explicitlyCancelled.add(controller); controller.abort(); return true;
   }
   async stop(timeoutMs = 5000): Promise<void> {
     this.stopped = true; clearInterval(this.timer); this.timer = undefined;
     for (const run of [...this.queue]) this.cancelJob(run.job.id);
     for (const { run } of this.running.values()) run.controller.abort();
+    for (const { controller } of this.resending.values()) controller.abort();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([Promise.allSettled([...this.running.values()].map(r => r.done)), new Promise<void>(resolve => {
+      await Promise.race([Promise.allSettled([...this.running.values(), ...this.resending.values()].map(r => r.done)), new Promise<void>(resolve => {
         timer = setTimeout(resolve, timeoutMs); timer.unref();
       })]);
     } finally { clearTimeout(timer); }

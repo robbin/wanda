@@ -83,8 +83,10 @@
   - [x] Step 1：纠错优先原位修订既有技能（优先更新本次用过的技能 → 已有同类技能 → 最后才新建；任务做法纠正原位改旧句，不堆叠补充补丁、不重复写入 `MEMORY.md`；写入前查重；老安装内置 `skill-manager` 模板差异只读提示），并补齐双通道提示词与 MCP 工具定义的增长预算基线测试。
   - [x] Step 2：会话内技能沉淀入口（保留当前 `agy` 真实工具执行上下文，避免离线纯文字复盘编造步骤）、Telegram 显式指定技能调用（如 `/skills use`），以及技能目录变更后的单次轻量提示（不破坏平时 prompt cache、不必每次 `/new`）。
   - 说明：暂不把技能提案塞进离线纯文字 `/review`，也不向 MCP 新增 `skills_list` / `skill_view` 工具，以守住工具 schema 体积预算。
-- [ ] 定时任务执行与投递解耦（按需候选）
-  - 区分任务执行状态与 Telegram 投递状态，有限期持久化待补送的最终结果，支持只补发已有结果而不重跑有副作用的 Agent 任务。
+- [x] 定时任务执行与投递解耦
+  - 在 `cron-state.json`（version 1 向后兼容）中区分执行状态（`lastExecStatus`）与投递状态（`lastDeliveryStatus`），以 `lastRunId` 做状态 fencing，防止旧补发覆盖新一次执行状态。
+  - 新增独立有界、受保护的 `cron-deliveries.json`（`0600`／`0700`、整文件 512 KiB FIFO 淘汰、单条清洗正文 64 KiB 上限、截断前保留 `[[send-file: ...]]` 列表、24 小时 TTL、损坏只读降级不覆写且不阻断实时执行与首次投递）。
+  - 区分未发请求的 `pending`／`failed`（支持 60s／300s 最多 2 次受控自动重试，无重复提示）与已发起请求或重启中断的 `uncertain`（绝不静默自动重放）；新增 `/cron resend <id>`、`/cron discard <id>` 及绑定 `runId` 的一次性双语按钮，补发仅发送已保存结果、带可能重复提示、重校白名单与附件安全且绝不重跑 Agent 或重复归档。
 - [ ] 多实例与多人格配置（Multi-profile）
   - 支持通过独立配置目录运行多个分工不同的 Bot 实例（各自隔离 `.env`、`BOT.md`、`MEMORY.md`、`state.json` 与默认工作目录）。
 - [ ] 复杂表单交互支持

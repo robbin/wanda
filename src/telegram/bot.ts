@@ -36,6 +36,7 @@ const MENU_TTL = 10 * 60 * 1000;
 const MEMORY_TTL = 30 * 60 * 1000;
 export const MAX_OUTPUT_QUEUE_PER_CHAT = 64;
 export const MAX_PENDING_DELIVERIES = 512;
+interface CronDeliveryAction { chatKey: string; messageId: number; jobId: string; runId: string; kind: "resend" | "discard"; expires: number }
 interface CronApproveAction { chatKey: string; messageId: number; jobId: string; digest: string; expires: number }
 interface ReviewAction { chatKey: string; messageId: number; proposalId: string; digest: string; expires: number }
 interface ReviewShowAction { chatKey: string; messageId: number; proposalId: string; expires: number }
@@ -78,8 +79,27 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   const sessionMenus = new Map<string, SessionMenu>();
   const memoryActions = new Map<string, MemoryAction>();
   const cronApproveActions = new Map<string, CronApproveAction>();
+  const cronDeliveryActions = new Map<string, CronDeliveryAction>();
+  const cronShows = new Set<{ chatKey: string; invalidated: boolean }>();
+  const invalidateCronShows = (chatKey?: string) => {
+    for (const flight of cronShows) if (!chatKey || flight.chatKey === chatKey) flight.invalidated = true;
+  };
+  const cronDeliveryReply = (ctx: Context, result: string, id: string) => ct(ctx,
+    result === "started" ? "cronResendStarted" : result === "ok" ? "cronDeliveryDiscarded" :
+    result === "busy" ? "cronBusy" : result === "missing" ? "cronMissing" : result === "state_invalid" ? "cronDeliveryStateInvalid" :
+    result === "invalid" || result === "stopped" ? "cronDeliveryInvalid" : "cronDeliveryUnavailable", { id });
+  const cronKeyboard = (ctx: Context, messageId: number) => {
+    const keyboard = new InlineKeyboard();
+    for (const [token, action] of cronApproveActions)
+      if (action.chatKey === key(ctx) && action.messageId === messageId) keyboard.text(ct(ctx, "cronApproveButton"), "ca:" + token).row();
+    for (const [token, action] of cronDeliveryActions)
+      if (action.chatKey === key(ctx) && action.messageId === messageId)
+        keyboard.text(ct(ctx, action.kind === "resend" ? "cronResendButton" : "cronDiscardButton"), "cr:" + (action.kind === "resend" ? "r:" : "d:") + token);
+    return keyboard;
+  };
   const pruneCronActions = () => {
     for (const [token, action] of cronApproveActions) if (action.expires <= Date.now()) cronApproveActions.delete(token);
+    for (const [token, action] of cronDeliveryActions) if (action.expires <= Date.now()) cronDeliveryActions.delete(token);
   };
   const cronActionTimer = setInterval(() => { pruneCronActions(); pruneReviewActions(); }, 60000); cronActionTimer.unref();
   const finalJobs = new Map<string, Promise<void>>();
@@ -169,6 +189,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     checkAbort(signal);
     if (deletedTopics.has(chatKey)) return;
     baseCwd ??= manager.outboundBaseCwd(chatKey);
+    let failed = false;
     // Check each API attempt, including retries/fallbacks after an in-flight upload.
     const api = {
       sendPhoto: (...args: Parameters<typeof bot.api.sendPhoto>) => { assertTopicOpen(chatKey); return bot.api.sendPhoto(...args); },
@@ -186,6 +207,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
         if (deletedTopics.has(chatKey)) return;
         if (isThreadNotFoundError(error)) { if (strictTopic) throw error; log("topic_not_found"); return; }
         const blocked = error instanceof OutboundFileError;
+        if (!blocked) failed = true;
         log(blocked ? "outbound_file_blocked" : "telegram_error");
         const reason = blocked && Object.hasOwn(outboundReasons, error.code) ? outboundReasons[error.code] : "outboundSendFailed";
         try {
@@ -196,50 +218,65 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
           checkAbort(signal);
           if (deletedTopics.has(chatKey)) return;
           if (isThreadNotFoundError(error)) { if (strictTopic) throw error; log("topic_not_found"); return; }
-          log("telegram_error");
+          failed = true; log("telegram_error");
         } // Other failed notices must not stop the remaining files.
       }
     }
     checkAbort(signal);
     if (truncated > 0 && !deletedTopics.has(chatKey)) await send(chatKey, tr(chatKey, "outboundTruncated", { count: truncated }), undefined, signal);
+    if (strictTopic && failed) throw new Error("cron_file_delivery_failed");
   });
   const cronSafe = (value: string) => redact(redactHistory(value)).replace(/(^|[\s"'(\[=:])(?:~\/|\/|[A-Za-z]:\\)[^\s"'<>)\]]+/g, "$1[path hidden]")
     .replace(/[\p{Cc}\p{Cf}]/gu, ch => ch === "\n" || ch === "\t" ? ch : "");
   const deliverScheduledResult: CronDelivery = (job, result, context) => withShutdownSignal(context.signal, async signal => {
-    if (signal.aborted) return "cancelled";
+    let attempted = false, archived = !!context.alreadyArchived;
+    const outcome = (status: Awaited<ReturnType<CronDelivery>>, delivered = false) => {
+      context.onOutcome?.({ delivered, mayDuplicate: attempted, archived,
+        topicNotFound: status === "topic_not_found", cancelled: status === "cancelled" });
+      return status;
+    };
+    if (signal.aborted) return outcome("cancelled");
     const chatKey = encodeChatKey(job.chatId, job.threadId), name = cronSafe(job.name);
-    if (deletedTopics.has(chatKey)) { log("topic_not_found"); return "topic_not_found"; }
+    if (deletedTopics.has(chatKey)) { log("topic_not_found"); return outcome("topic_not_found"); }
     try {
       if (result.status === "silent") {
         if (context.source === "manual" && context.sourceChatKey) {
           try { await ordered(context.sourceChatKey, () => send(context.sourceChatKey!, tr(context.sourceChatKey!, "cronSilent", { name }), undefined, signal), { signal }); }
-          catch (error) { checkAbort(signal); deliveryError(error); } // A deleted source topic must never tombstone the job destination.
+          catch (error) { checkAbort(signal); deliveryError(error); }
         }
-        return "silent";
+        return outcome("silent");
       }
-      if (result.status === "cancelled") return "cancelled";
+      if (result.status === "cancelled") return outcome("cancelled");
       await ordered(chatKey, async () => {
+        checkAbort(signal); assertTopicOpen(chatKey);
+        const recovery = context.recoveryNotice ? tr(chatKey, "cronRecoveryNotice") + "\n\n" : "";
+        const truncation = context.textTruncated ? "\n\n" + tr(chatKey, "cronDeliveryTruncated") : "";
+        // Runs only after queue admission and cancellation/topic checks, before the first request.
+        context.onAttemptStart?.(); attempted = true;
         if (result.status === "ok") {
-          const { text: cleanText, requests, truncated } = extractOutboundFiles(result.text);
-          const body = "⏰ " + name + "\n\n" + (cleanText.trim() ? cleanText : requests.length > 0
-            ? tr(chatKey, "outboundCompleted", { count: requests.length }) : tr(chatKey, "cronEmptyOutput"));
+          const { text: cleanText, requests, truncated } = context.preExtracted ?? extractOutboundFiles(result.text);
+          const body = recovery + "⏰ " + name + "\n\n" + (cleanText.trim() ? cleanText : requests.length > 0
+            ? tr(chatKey, "outboundCompleted", { count: requests.length }) : tr(chatKey, "cronEmptyOutput")) + truncation;
           for (const chunk of splitText(renderTables(body)))
             await sendFormatted(chunk, (text, mode) => sendText(chatKey, text, { parse_mode: mode }, signal), undefined, signal);
           await sendFiles(chatKey, requests, truncated, result.cwd, true, signal);
           checkAbort(signal); assertTopicOpen(chatKey);
-          if (cleanText.trim()) appendHistory({ ...manager.memoryOptions(), historyArchiveEnabled: config.historyArchiveEnabled }, {
-            role: "assistant", kind: "scheduled", origin: "scheduled", chatKey, threadId: job.threadId, sessionId: result.sessionId, cwd: result.cwd,
-            text: "[cron: " + job.id + "]\n" + cleanText,
-          });
-        } else await send(chatKey, tr(chatKey, result.status === "timeout" ? "cronTimeout" : "cronError", { name }), undefined, signal);
+          if (cleanText.trim() && !archived) {
+            appendHistory({ ...manager.memoryOptions(), historyArchiveEnabled: config.historyArchiveEnabled }, {
+              role: "assistant", kind: "scheduled", origin: "scheduled", chatKey, threadId: job.threadId, sessionId: result.sessionId, cwd: result.cwd,
+              text: "[cron: " + job.id + "]\n" + cleanText,
+            });
+            archived = true;
+          }
+        } else await send(chatKey, recovery + tr(chatKey, result.status === "timeout" ? "cronTimeout" : "cronError", { name }) + truncation, undefined, signal);
       }, { signal });
-      checkAbort(signal); return result.status;
+      checkAbort(signal); return outcome(result.status, true);
     } catch (error) {
-      if (signal.aborted) return "cancelled";
+      if (signal.aborted) return outcome("cancelled");
       if (error instanceof DeletedTopicError || isThreadNotFoundError(error)) {
-        deletedTopics.add(chatKey); log("topic_not_found"); return "topic_not_found";
+        deletedTopics.add(chatKey); log("topic_not_found"); return outcome("topic_not_found");
       }
-      log("telegram_error"); return "error";
+      log("telegram_error"); return outcome("error");
     }
   });
   const updateApproval = async (approval: PendingApproval) => {
@@ -293,6 +330,8 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     if (e.kind === "chat-deleted") {
       for (const [token, action] of memoryActions) if (action.chatKey === e.chatKey) memoryActions.delete(token);
       for (const [token, action] of cronApproveActions) if (action.chatKey === e.chatKey) cronApproveActions.delete(token);
+      for (const [token, action] of cronDeliveryActions) if (action.chatKey === e.chatKey) cronDeliveryActions.delete(token);
+      invalidateCronShows(e.chatKey);
       clearReviewChat(e.chatKey);
       finalJobs.delete(e.chatKey); return;
     }
@@ -380,7 +419,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       /^delete(?:\s|$)/i.test(argument(ctx));
     await safe(async () => {
       // Active /skills draft and /skills use persist locale only after validation succeeds.
-      const localRead = /^rv:[ars]:[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") ||
+      const localRead = /^cr:[rd]:[a-f0-9]{8}$/.test(ctx.callbackQuery?.data ?? "") || /^rv:[ars]:[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") ||
         !hasForwardOrigin(ctx.message ?? {}) && (ctx.hasCommand("memory") || ctx.hasCommand("history") || ctx.hasCommand("skills") || ctx.hasCommand("cron") || ctx.hasCommand("review"));
       if (!deleting && !localRead) manager.setLocale(key(ctx), resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx))));
       // Forwarded slash text bypasses registered commands, even when Telegram supplies command entities.
@@ -656,7 +695,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   }));
   bot.command("help", safe(ctx => reply(ctx, help(manager.locale(key(ctx))))));
   bot.command("cron", safe(async ctx => {
-    const arg = argument(ctx), match = /^(show|approve|on|off|run|cancel)\s+([a-z0-9_-]+)(?:\s+(\S+))?$/i.exec(arg);
+    const arg = argument(ctx), match = /^(show|approve|on|off|run|cancel|resend|discard)\s+([a-z0-9_-]+)(?:\s+(\S+))?$/i.exec(arg);
     if (arg && (!match || (match[3] && match[1]!.toLowerCase() !== "approve"))) { await reply(ctx, ct(ctx, "cronUsage")); return; }
     if (!scheduler) { await reply(ctx, ct(ctx, "cronInvalid")); return; }
     const entry = (job: CronJobView) => ct(ctx, "cronEntry", {
@@ -666,7 +705,11 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       thread: job.threadId === undefined ? ct(ctx, "mainChat") : ct(ctx, "topicThread", { id: job.threadId }),
       last: job.lastRunAt ?? ct(ctx, "none"), status: job.lastStatus ?? ct(ctx, "none"),
       next: job.completed ? ct(ctx, "cronCompleted") : job.expired ? ct(ctx, "cronExpired") : job.nextRunAt ?? ct(ctx, "none"),
-    }) + (job.approved ? "" : "\n" + ct(ctx, "cronApprovalHint", { id: job.id }));
+    }) + "\n" + ct(ctx, "cronExecDelivery", { exec: job.lastExecStatus ?? job.lastStatus ?? ct(ctx, "none"),
+      delivery: job.lastDeliveryStatus ?? job.lastStatus ?? ct(ctx, "none") }) +
+      (job.approved ? "" : "\n" + ct(ctx, "cronApprovalHint", { id: job.id })) +
+      (job.pendingDelivery ? "\n" + ct(ctx, "cronPendingDelivery", { id: job.id,
+        duplicate: ct(ctx, job.pendingDelivery.mayDuplicate ? "cronMayDuplicate" : "cronNoDuplicate") }) : "");
     if (!arg) {
       const list = scheduler.listJobs();
       await reply(ctx, [ct(ctx, list.enabled ? "cronTitle" : "cronPaused"),
@@ -680,17 +723,44 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       const digest = jobDigest(job);
       const fields = ["id", "name", "enabled", "cron", "everyMinutes", "at", "timezone", "chatId", "threadId", "cwd", "mode", "model", "effort", "timeoutSeconds", "heartbeat", "prompt"] as const;
       const definition = Object.fromEntries(fields.map(field => [field, typeof job[field] === "string" ? cronSafe(job[field] as string) : job[field] ?? null]));
-      const details = entry(job) + "\n\n" + JSON.stringify(definition, null, 2) + "\n\nSHA-256: " + digest +
+      const pending = job.pendingDelivery;
+      const details = entry(job) + (pending ? "\n\n" + ct(ctx, "cronDeliveryDetails", {
+        created: pending.createdAt, expires: pending.expiresAt, exec: pending.execStatus, delivery: pending.deliveryStatus,
+        attempts: pending.attempts, files: pending.fileCount, preview: cronSafe(pending.preview),
+      }) + (pending.textTruncated ? "\n" + ct(ctx, "cronDeliveryTruncated") : "") : "") + "\n\n" + JSON.stringify(definition, null, 2) + "\n\nSHA-256: " + digest +
         "\n/cron approve " + job.id + " " + digest;
       pruneCronActions();
       let token: string;
       do { token = randomBytes(4).toString("hex"); } while (cronApproveActions.has(token));
-      const messageId = await reply(ctx, details, job.approved ? undefined : new InlineKeyboard().text(ct(ctx, "cronApproveButton"), "ca:" + token));
-      if (!job.approved && !usageAbort.signal.aborted && !deletedTopics.has(key(ctx))) {
+      const keyboard = new InlineKeyboard();
+      if (!job.approved) keyboard.text(ct(ctx, "cronApproveButton"), "ca:" + token).row();
+      const actions: Array<{ token: string; kind: "resend" | "discard" }> = [];
+      if (pending) for (const kind of ["resend", "discard"] as const) {
+        let actionToken: string;
+        do { actionToken = randomBytes(4).toString("hex"); } while (cronDeliveryActions.has(actionToken) || actions.some(a => a.token === actionToken));
+        actions.push({ token: actionToken, kind });
+        keyboard.text(ct(ctx, kind === "resend" ? "cronResendButton" : "cronDiscardButton"), "cr:" + (kind === "resend" ? "r:" : "d:") + actionToken);
+      }
+      const flight = { chatKey: key(ctx), invalidated: false }; cronShows.add(flight);
+      let messageId: number;
+      try { messageId = await reply(ctx, details, !job.approved || pending ? keyboard : undefined); }
+      finally { cronShows.delete(flight); }
+      const live = !flight.invalidated && !usageAbort.signal.aborted && !deletedTopics.has(key(ctx));
+      if (pending && live) {
+        pruneCronActions();
+        for (const action of actions) {
+          if (cronDeliveryActions.size >= 128) cronDeliveryActions.delete(cronDeliveryActions.keys().next().value!);
+          cronDeliveryActions.set(action.token, { chatKey: key(ctx), messageId, jobId: job.id, runId: pending.runId, kind: action.kind, expires: Date.now() + MENU_TTL });
+        }
+      }
+      if (!job.approved && live) {
         pruneCronActions();
         if (cronApproveActions.size >= 128) cronApproveActions.delete(cronApproveActions.keys().next().value!);
         cronApproveActions.set(token, { chatKey: key(ctx), messageId, jobId: job.id, digest, expires: Date.now() + MENU_TTL });
       }
+    } else if (command === "resend" || command === "discard") {
+      const result = command === "resend" ? scheduler.resendDelivery(id) : scheduler.discardDelivery(id);
+      await reply(ctx, cronDeliveryReply(ctx, result, id));
     } else if (command === "approve") {
       const expectedDigest = match![3] ?? "";
       if (!/^[a-f0-9]{64}$/i.test(expectedDigest)) { await reply(ctx, ct(ctx, "cronFingerprintRequired", { id })); return; }
@@ -860,6 +930,8 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       batcher.clearChat(chatKey); menus.delete(chatKey); sessionMenus.delete(chatKey);
       for (const [token, action] of memoryActions) if (action.chatKey === chatKey) memoryActions.delete(token);
       for (const [token, action] of cronApproveActions) if (action.chatKey === chatKey) cronApproveActions.delete(token);
+      for (const [token, action] of cronDeliveryActions) if (action.chatKey === chatKey) cronDeliveryActions.delete(token);
+      invalidateCronShows(chatKey);
       clearReviewChat(chatKey);
       finalJobs.delete(chatKey);
       for (const [id, entry] of renderers) {
@@ -966,6 +1038,23 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       await ack(ct(ctx, result.kind === "ok" ? "approvalSubmitted" : "reviewExpired"));
       await reply(ctx, ct(ctx, result.kind === "error" ? reviewErrorKey(result) : reviewApproval[1] === "a" ? "reviewApproved" : "reviewRejected")); return;
     }
+    const cronDeliveryAction = /^cr:([rd]):([a-f0-9]{8})$/.exec(data);
+    if (cronDeliveryAction) {
+      pruneCronActions();
+      const token = cronDeliveryAction[2]!, action = cronDeliveryActions.get(token);
+      if (!action || !scheduler || action.chatKey !== chatKey || action.messageId !== ctx.callbackQuery!.message?.message_id ||
+        action.kind !== (cronDeliveryAction[1] === "r" ? "resend" : "discard")) {
+        await ack(ct(ctx, "cronDeliveryUnavailable")); return;
+      }
+      // Consume both delivery choices synchronously, but retain any live approval button.
+      for (const [key, other] of cronDeliveryActions)
+        if (other.chatKey === chatKey && other.messageId === action.messageId) cronDeliveryActions.delete(key);
+      const result = action.kind === "resend" ? scheduler.resendDelivery(action.jobId, action.runId) : scheduler.discardDelivery(action.jobId, action.runId);
+      try { await bot.api.editMessageReplyMarkup(parseChatKey(chatKey).chatId, action.messageId, { reply_markup: cronKeyboard(ctx, action.messageId) }); }
+      catch (error) { deliveryError(error); }
+      await ack(cronDeliveryReply(ctx, result, action.jobId));
+      await reply(ctx, cronDeliveryReply(ctx, result, action.jobId)); return;
+    }
     const cronApproval = /^ca:([a-f0-9]{8})$/.exec(data);
     if (cronApproval) {
       pruneCronActions();
@@ -981,7 +1070,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
         (!result.job.enabled ? "\n" + ct(ctx, "cronEnableHint", { id: action.jobId }) : "")
         : ct(ctx, result.kind === "digest_mismatch" ? "cronDigestMismatch" : result.kind === "state_invalid" ? "cronStateInvalid" :
           result.kind === "missing" ? "cronMissing" : "cronInvalid", { id: action.jobId });
-      try { await bot.api.editMessageReplyMarkup(parseChatKey(chatKey).chatId, action.messageId, { reply_markup: { inline_keyboard: [] } }); }
+      try { await bot.api.editMessageReplyMarkup(parseChatKey(chatKey).chatId, action.messageId, { reply_markup: cronKeyboard(ctx, action.messageId) }); }
       catch (error) { deliveryError(error); }
       await ack(ct(ctx, result.kind === "ok" ? "approvalSubmitted" : "cronApprovalExpired"));
       await reply(ctx, status); return;
@@ -1077,7 +1166,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     abortPendingOperations: () => { stopping = true; batcher.dispose(); usageAbort.abort(); },
     outputQueueStats: () => ({ depths: new Map(outputQueueDepth), pending: pendingOutputCount, deliveries: deliveries.size }),
     dispose: async (timeoutMs = 5000) => {
-      stopping = true; batcher.dispose(); usageAbort.abort(); memoryActions.clear(); cronApproveActions.clear(); reviewActions.clear(); reviewShowActions.clear(); reviewMenus.clear(); for (const entry of inFlightReviewSends) entry.invalidated = true; inFlightReviewSends.clear();
+      stopping = true; batcher.dispose(); usageAbort.abort(); memoryActions.clear(); cronApproveActions.clear(); cronDeliveryActions.clear(); invalidateCronShows(); cronShows.clear(); reviewActions.clear(); reviewShowActions.clear(); reviewMenus.clear(); for (const entry of inFlightReviewSends) entry.invalidated = true; inFlightReviewSends.clear();
       clearInterval(cronActionTimer); unsubscribe();
       const cleanup = Promise.allSettled([...inboundJobs.values(), ...(usageJob ? [usageJob] : []), ...(reviewJob ? [reviewJob] : []),
         ...[...renderers.values()].map(({ renderer }) => renderer.dispose()), ...deliveries, ...outputJobs.values(), ...finalJobs.values()]);
