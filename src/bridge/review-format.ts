@@ -34,7 +34,15 @@ export function formatProposalOpBadge(operation: ProposalOperation, locale: Loca
 export function formatProposalSummary(proposal: ReviewProposal, index: number, locale: Locale): string {
   const badge = formatProposalOpBadge(proposal.operation, locale);
   const shortId = proposal.proposalId.slice(0, 8);
-  return `${index + 1}. [${badge}] #${shortId}\n${escapeUnsafeDisplayText(proposal.rationale)}`;
+  const compact = (text: string, limit: number) => {
+    const chars = Array.from(escapeUnsafeDisplayText(text).replace(/\s+/gu, " ").trim());
+    return chars.length > limit ? chars.slice(0, limit - 1).join("") + "…" : chars.join("");
+  };
+  const operations = proposal.operation.op === "batch" ? proposal.operation.operations : [proposal.operation];
+  const heading = operations.flatMap(op => op.op === "patch" ? [op.text, op.oldText] : [op.op === "remove" ? op.oldText : op.text])
+    .map(text => /^ {0,3}#{1,3}[\t ]+([^\n]+)$/m.exec(text)?.[1]).find(Boolean);
+  const section = heading ? compact(heading.replace(/[\t ]+#+[\t ]*$/, ""), 24) : "";
+  return `${index + 1}. [${badge}] MEMORY.md${section ? ` · ${section}` : ""} · #${shortId}\n${compact(proposal.rationale, 140)}`;
 }
 
 function formatSingleOperation(op: MemoryOperation, locale: Locale): string {
@@ -72,7 +80,9 @@ export function formatProposalDetails(
   const commandPrefix = options.commandPrefix ?? "/review";
   const unsafe = proposalHasUnsafeControl(proposal);
   const actionable = (options.actionable ?? proposal.status === "pending") && !unsafe;
-  const telegramHint = (options.telegramHint ?? commandPrefix === "/review") && actionable;
+  const telegramCard = options.telegramHint ?? commandPrefix === "/review";
+  const telegramHint = telegramCard && actionable;
+  const foldInputAnchors = telegramCard && proposal.inputAnchors.length > 3;
   const status = statusLabels[locale][proposal.status];
   const opLabel = proposal.operation.op === "batch"
     ? (locale === "zh" ? `批量修改 · ${proposal.operation.operations.length} 项（batch）` : `Batch · ${proposal.operation.operations.length} ops (batch)`)
@@ -92,7 +102,8 @@ export function formatProposalDetails(
     const sourceLines = proposal.sourceAnchors.map(a => `- ${escapeUnsafeDisplayText(a)}`).join("\n");
     sections.push(`依据（${proposal.sourceAnchors.length} 条对话 · sourceAnchors）：\n${sourceLines}`);
     const inputLines = proposal.inputAnchors.map(a => `- ${escapeUnsafeDisplayText(a)}`).join("\n");
-    sections.push(`复盘批次范围（${proposal.inputAnchors.length} 条事件 · inputAnchors）：\n${inputLines}`);
+    sections.push(foldInputAnchors ? `复盘批次范围：${proposal.inputAnchors.length} 条事件（inputAnchors）`
+      : `复盘批次范围（${proposal.inputAnchors.length} 条事件 · inputAnchors）：\n${inputLines}`);
     if (proposal.contextSummary.trim()) sections.push(`上下文摘要：\n${escapeUnsafeDisplayText(proposal.contextSummary)}`);
     const auditHeader = telegramHint
       ? "核对信息（一般直接点下方按钮即可，无需复制）："
@@ -115,7 +126,8 @@ export function formatProposalDetails(
     const sourceLines = proposal.sourceAnchors.map(a => `- ${escapeUnsafeDisplayText(a)}`).join("\n");
     sections.push(`Sources (${proposal.sourceAnchors.length} events · sourceAnchors):\n${sourceLines}`);
     const inputLines = proposal.inputAnchors.map(a => `- ${escapeUnsafeDisplayText(a)}`).join("\n");
-    sections.push(`Reviewed batch scope (${proposal.inputAnchors.length} events · inputAnchors):\n${inputLines}`);
+    sections.push(foldInputAnchors ? `Reviewed batch scope: ${proposal.inputAnchors.length} events (inputAnchors)`
+      : `Reviewed batch scope (${proposal.inputAnchors.length} events · inputAnchors):\n${inputLines}`);
     if (proposal.contextSummary.trim()) sections.push(`Context summary:\n${escapeUnsafeDisplayText(proposal.contextSummary)}`);
     const auditHeader = telegramHint
       ? "Verification details (tap a button below; no need to copy):"

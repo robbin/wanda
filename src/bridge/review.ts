@@ -41,7 +41,9 @@ type Store = z.infer<typeof storeSchema>;
 export interface ReviewOptions extends MemoryOptions { historyArchiveEnabled?: boolean; agyBinary?: string }
 export interface ReviewModelInput { prompt: string; events: ReviewEvent[]; context: ReviewEvent[] }
 export type ReviewModel = (input: ReviewModelInput, signal: AbortSignal) => Promise<unknown>;
-export type ReviewResult = { kind: "error"; error: string; message: string; readOnly?: boolean } | {
+export type ReviewBatchItem = { proposalId: string; digest: string };
+export type ReviewResult = { kind: "error"; error: string; message: string; readOnly?: boolean;
+  failedIndex?: number; failedProposalId?: string; batchError?: string } | {
   kind: "ok"; proposals?: ReviewProposal[]; proposal?: ReviewProposal; consumed?: number; noNew?: boolean;
   dryRun?: boolean; recovered?: boolean; budgetReached?: boolean; readOnly?: boolean;
 };
@@ -56,6 +58,10 @@ const errors: Record<string, string> = {
   not_pending: "Proposal is no longer pending.", expired: "Proposal expired; it cannot be approved.",
   conflict: "MEMORY.md changed since proposal generation. Approval refused; review again. No automatic rebase.",
   unsafe_proposal: "Proposal format, anchors, safety scan or byte budget rejected. Sensitive text is not echoed.",
+  batch_limit: "Batch exceeds the maximum of 32 memory operations.",
+  no_match: "A proposal's original text no longer matches.", multiple_matches: "A proposal's original text matches more than once.",
+  budget: "A proposal exceeds the 16 KiB memory budget.", unsafe_content: "Memory safety scan rejected a proposal's result.",
+  invalid_text: "A proposal would split a Unicode character.",
   memory_unavailable: "MEMORY.md could not be safely read or written.", timeout: "Manual review timed out; no cursor was advanced.",
   cancelled: "Manual review cancelled; no cursor was advanced.", model_failed: "Manual review model failed; no cursor was advanced.",
   approval_uncertain: "Memory write succeeded but approval status could not be persisted. Do not retry blindly; inspect memory and proposal locally.",
@@ -69,6 +75,10 @@ export function canonicalReview(value: unknown): string {
   if (Array.isArray(value)) return "[" + value.map(canonicalReview).join(",") + "]";
   if (value && typeof value === "object") return "{" + Object.keys(value).sort().map(k => JSON.stringify(k) + ":" + canonicalReview((value as Record<string, unknown>)[k])).join(",") + "}";
   return JSON.stringify(value);
+}
+/** Ordered consent fingerprint; casing of hex identifiers is not consent material. */
+export function batchProposalDigest(items: ReviewBatchItem[]): string {
+  return hash(canonicalReview(items.map(({ proposalId, digest }) => ({ proposalId: proposalId.toLowerCase(), digest: digest.toLowerCase() }))));
 }
 export function proposalId(inputAnchors: string[], operation: ProposalOperation): string { return hash(canonicalReview({ inputAnchors, operation })); }
 /** Status is mutable lifecycle metadata, not consent content; all other fields are bound. */
@@ -216,6 +226,71 @@ export class ReviewService {
   }
   approve(id: string, digest: string): ReviewResult { return this.decide(id, digest, true); }
   reject(id: string, digest?: string): ReviewResult { return this.decide(id, digest, false); }
+  approveBatch(items: ReviewBatchItem[], expectedBatchDigest: string): ReviewResult { return this.decideBatch(items, expectedBatchDigest, true); }
+  rejectBatch(items: ReviewBatchItem[], expectedBatchDigest: string): ReviewResult { return this.decideBatch(items, expectedBatchDigest, false); }
+  private decideBatch(items: ReviewBatchItem[], expectedBatchDigest: string, approve: boolean): ReviewResult {
+    let active: ReturnType<ReviewService["open"]> | undefined, written = false;
+    let failedIndex: number | undefined, failedProposalId: string | undefined, batchError: string | undefined;
+    try {
+      const isHex = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/i.test(value);
+      if (!Array.isArray(items) || items.length < 1 || items.length > 20 ||
+        items.some(item => !item || !isHex(item.proposalId) || !isHex(item.digest)) ||
+        new Set(items.map(item => item.proposalId.toLowerCase())).size !== items.length ||
+        !isHex(expectedBatchDigest) || expectedBatchDigest.toLowerCase() !== batchProposalDigest(items)) reviewFail("digest_mismatch");
+      active = this.open(); const { files, lock, store } = active;
+      const now = this.now().getTime();
+      const proposals = items.map((item, index) => {
+        failedIndex = index; failedProposalId = item.proposalId.toLowerCase();
+        const p = store.proposals.find(p => p.proposalId === failedProposalId);
+        if (!p) reviewFail("missing");
+        if (p.digest !== item.digest.toLowerCase() || p.digest !== proposalDigest(p)) reviewFail("digest_mismatch");
+        if (proposalHasUnsafeControl(p)) reviewFail("unsafe_proposal");
+        if (p.status !== "pending") reviewFail(p.status === "expired" ? "expired" : "not_pending");
+        if (Date.parse(p.expiresAt) <= now) reviewFail("expired");
+        return p;
+      });
+      failedIndex = undefined; failedProposalId = undefined;
+      if (approve) {
+        const baseHash = proposals[0]!.baseMemoryHash;
+        const operations: MemoryOperation[] = [];
+        for (const [index, p] of proposals.entries()) {
+          failedIndex = index; failedProposalId = p.proposalId;
+          if (p.baseMemoryHash !== baseHash) reviewFail("conflict");
+        }
+        for (const [index, p] of proposals.entries()) {
+          failedIndex = index; failedProposalId = p.proposalId;
+          operations.push(...(p.operation.op === "batch" ? p.operation.operations : [p.operation]));
+          if (operations.length > 32) reviewFail("batch_limit");
+        }
+        failedIndex = undefined; failedProposalId = undefined;
+        let raw;
+        try { raw = readMemoryFile(memoryLocation(this.options)); } catch { reviewFail("memory_unavailable"); }
+        if (raw.version !== baseHash) reviewFail("conflict");
+        let text = raw.text;
+        for (const [index, p] of proposals.entries()) {
+          failedIndex = index; failedProposalId = p.proposalId;
+          const preview = previewMemoryWrite(text, { ...p.operation, expectedVersion: baseHash });
+          if (preview.kind === "error") { batchError = preview.error; reviewFail(preview.error); }
+          text = preview.text;
+        }
+        failedIndex = undefined; failedProposalId = undefined;
+        lock.verify();
+        // Exactly one cooperative, version-checked atomic replacement, never N individual writes.
+        const result = memoryWrite(this.options, { expectedVersion: baseHash, op: "batch", operations });
+        if (result.kind === "error") {
+          batchError = result.error;
+          reviewFail(result.error === "conflict" ? "conflict" : result.error === "lock_timeout" ? "busy" : "memory_unavailable");
+        }
+        written = true;
+      }
+      for (const p of proposals) p.status = approve ? "approved" : "rejected";
+      lock.verify(); files.save("review-proposals.json", store);
+      return { kind: "ok", proposals };
+    } catch (e) {
+      return { ...this.failure(written ? new ReviewError("approval_uncertain") : e),
+        ...(failedIndex === undefined ? {} : { failedIndex, failedProposalId }), ...(batchError ? { batchError } : {}) };
+    } finally { active?.lock.release(); }
+  }
   private decide(id: string, digest: string | undefined, approve: boolean): ReviewResult {
     let active: ReturnType<ReviewService["open"]> | undefined, written = false;
     try {
