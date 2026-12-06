@@ -1,4 +1,5 @@
 import { ReviewService, type ReviewResult } from "./review.js";
+import { formatProposalDetails, formatProposalSummary } from "./review-format.js";
 export const REVIEW_USAGE = `wanda review run [--dry-run] [--json] [--env-file <path>]
 wanda review list [--all] [--json] [--env-file <path>]
 wanda review show <id> [--json] [--env-file <path>]
@@ -26,11 +27,15 @@ export function parseReviewArgs(args: string[]) {
 }
 export function formatReviewResult(result: ReviewResult): string {
   if (result.kind === "error") return result.message;
-  if (result.proposal) return JSON.stringify(result.proposal, null, 2);
+  if (result.proposal) return formatProposalDetails(result.proposal, "en", {
+    commandPrefix: "wanda review",
+    telegramHint: false,
+    actionable: result.proposal.status === "pending" && !result.readOnly,
+  });
   return [result.readOnly ? "Read-only degradation: inspect protected review state locally." : "",
     result.noNew ? "No new interactive events; model not called." : result.consumed !== undefined ? `Reviewed ${result.consumed} events${result.recovered ? " (recovered durable receipt; model not called)" : ""}.` : "Pending proposals",
     result.dryRun ? "Dry run: no proposal/cursor changes." : "",
-    ...(result.proposals ?? []).map(p => `${p.proposalId} ${p.status}\n${p.rationale}\nSHA-256: ${p.digest}`),
+    ...(result.proposals ?? []).map((p, i) => `${formatProposalSummary(p, i, "en")} (${p.status})\nID: ${p.proposalId}\nSHA-256: ${p.digest}`),
     result.budgetReached ? "Input/scan budget reached; run manually again for the remainder." : ""].filter(Boolean).join("\n\n");
 }
 export function executeReviewArgs(service: ReviewService, args: ReturnType<typeof parseReviewArgs>): ReviewResult | Promise<ReviewResult> {

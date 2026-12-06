@@ -73,6 +73,27 @@ export function splitText(text: string, limit = TELEGRAM_LIMIT): string[] {
   }
   return chunks;
 }
+/** Lossless plain-text splitter: never rewrites Markdown fences, trims, or splits surrogate pairs. */
+export function splitPlainText(text: string, limit = TELEGRAM_LIMIT): string[] {
+  if (!Number.isInteger(limit) || limit < 32) throw new Error("segment_limit_too_small");
+  if (!text) return [];
+  const chunks: string[] = [];
+  let offset = 0;
+  while (offset < text.length) {
+    let end = Math.min(text.length, offset + limit);
+    if (end < text.length) {
+      const paragraph = text.lastIndexOf("\n\n", end - 2);
+      const line = text.lastIndexOf("\n", end - 1);
+      const candidate = paragraph > offset ? paragraph + 2 : line > offset ? line + 1 : end;
+      if (candidate > offset && text.slice(offset, candidate).trim().length > 0 && text.slice(candidate).trim().length > 0) end = candidate;
+      if (end > offset && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
+    }
+    if (end <= offset) end = Math.min(text.length, offset + limit);
+    chunks.push(text.slice(offset, end));
+    offset = end;
+  }
+  return chunks;
+}
 export function toSafeHtml(text: string): string { return markdownToHtml(text); }
 export interface TelegramErrorShape { error_code?: number; description?: string; parameters?: { retry_after?: number } }
 export function telegramError(error: unknown): TelegramErrorShape {

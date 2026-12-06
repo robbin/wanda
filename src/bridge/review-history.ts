@@ -8,7 +8,8 @@ import { hash, reviewFail } from "./review-files.js";
 export const REVIEW_LIMITS = Object.freeze({ events: 80, inputBytes: 128 * 1024, proposals: 8, timeoutMs: 120_000,
   scanBytes: 4 * 1024 * 1024, files: 240, outputBytes: 64 * 1024, contextBytes: 2048 });
 const hex = z.string().regex(/^[a-f0-9]{64}$/);
-export const anchorSchema = z.string().min(1).max(256).refine(s => !/[\p{Cc}\p{Cf}]/u.test(s) && redactHistory(s) === s);
+export const UNSAFE_DISPLAY_CONTROL_RE = /(?![\n\t\u200D])[\p{Cc}\p{Cf}\u034F\u2028\u2029]/u;
+export const anchorSchema = z.string().min(1).max(256).refine(s => !/[\p{Cc}\p{Cf}\u034F\u2028\u2029]/u.test(s) && redactHistory(s) === s);
 export const referenceSchema = z.object({ anchor: anchorSchema, ts: z.string().max(64), role: z.enum(["user", "assistant"]),
   chatKey: z.string().max(128), sessionId: z.string().max(256).optional(), text: z.string().max(16000) }).strict();
 export type ReviewEvent = z.infer<typeof referenceSchema>;
@@ -20,7 +21,7 @@ export const reviewStateSchema = z.object({ version: z.literal(1), files: z.reco
 export type ReviewState = z.infer<typeof reviewStateSchema>;
 export const emptyReviewState = (): ReviewState => ({ version: 1, files: {}, context: [] });
 export function reviewClean(text: string, bytes: number): string {
-  const clean = redactHistory(text).replace(/[\p{Cc}\p{Cf}]/gu, c => c === "\n" || c === "\t" ? c : "");
+  const clean = redactHistory(text).replace(/(?![\n\t\u200D])[\p{Cc}\p{Cf}\u034F\u2028\u2029]/gu, c => c === "\u2028" || c === "\u2029" ? "\n" : "");
   let result = "", length = 0;
   for (const c of clean) { length += Buffer.byteLength(c); if (length > bytes) break; result += c; }
   return result;

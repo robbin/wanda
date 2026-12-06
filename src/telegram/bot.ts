@@ -3,7 +3,8 @@ import { basename, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { loadLongTermMemory, MEMORY_FILENAME, MAX_MEMORY_BYTES } from "../bridge/memory.js";
 import { jobDigest, type CronScheduler, type CronJobView, type CronDelivery } from "../bridge/cron.js";
-import { ReviewService, type ReviewResult } from "../bridge/review.js";
+import { ReviewService, proposalHasUnsafeControl, type ReviewProposal, type ReviewResult } from "../bridge/review.js";
+import { formatProposalDetails, formatProposalSummary } from "../bridge/review-format.js";
 import { appendHistory, redactHistory, searchHistory } from "../bridge/history.js";
 import { listBotSkills, readBotSkill, skillDescription } from "../bridge/skills.js";
 import { chatKeyFromContext, encodeChatKey, isThreadNotFoundError, isServiceMessage, parseChatKey, sanitizeTopicName, threadOption } from "./topics.js";
@@ -14,13 +15,13 @@ import { log, redact } from "../logger.js";
 import { ProgressRenderer } from "./progress-renderer.js";
 import { OutboundFileError, extractOutboundFiles, parseOutboundRequest, safeOutboundFilename, type OutboundFileRequest, type OutboundFileErrorCode } from "../bridge/outbound-files.js";
 import { sendOutboundFile } from "./outbound.js";
-import { bridgeAbortSignal, type AbortSignalLike, abortable, checkAbort, telegramRetry as retry, sendFormatted as formatted, splitText, renderTables, formatContextUsage } from "./formatter.js";
+import { bridgeAbortSignal, type AbortSignalLike, abortable, checkAbort, telegramRetry as retry, sendFormatted as formatted, splitText, splitPlainText, renderTables, formatContextUsage } from "./formatter.js";
 import { queryUsage, formatUsageResult, type UsageResult } from "../acp/usage.js";
 import { AttachmentError, downloadAttachment, imagePrompt, IMAGE_MIME_TYPES, MAX_INLINE_IMAGE_BYTES, type AttachmentSource } from "./attachments.js";
 import { InboundBatcher, type InboundEntry } from "./inbound-batcher.js";
 import { applyMessageContext, extractMessageContext, hasForwardOrigin } from "./context.js";
 import type { InboundBatch } from "../bridge/session-manager.js";
-import { commands, help, t, resolveLocale, UiError, formatUiError, formatCardStatus, memoryConsolidationPrompt, type MessageKey } from "../i18n.js";
+import { commands, help, t, resolveLocale, UiError, formatUiError, formatCardStatus, memoryConsolidationPrompt, type Locale, type MessageKey } from "../i18n.js";
 
 export function isAuthorized(chat: { type: string } | undefined, from: { id: number } | undefined, allowedIds: Set<number>): boolean {
   return chat?.type === "private" && !!from && allowedIds.has(from.id);
@@ -37,6 +38,8 @@ export const MAX_OUTPUT_QUEUE_PER_CHAT = 64;
 export const MAX_PENDING_DELIVERIES = 512;
 interface CronApproveAction { chatKey: string; messageId: number; jobId: string; digest: string; expires: number }
 interface ReviewAction { chatKey: string; messageId: number; proposalId: string; digest: string; expires: number }
+interface ReviewShowAction { chatKey: string; messageId: number; proposalId: string; expires: number }
+interface ReviewMenu { proposalIds: string[]; expires: number }
 interface MemoryAction { chatKey: string; sessionId: string; messageId: number; text: string; expires: number }
 class DeletedTopicError extends Error {}
 export interface BotServices { fetch?: typeof globalThis.fetch; queryUsage?: typeof queryUsage;
@@ -50,8 +53,27 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   let scheduler = services.cron;
   const review = services.review ?? new ReviewService({ ...manager.memoryOptions(), agyBinary: config.agyBinary, historyArchiveEnabled: config.historyArchiveEnabled });
   let reviewJob: Promise<unknown> | undefined;
+  const MAX_REVIEW_ACTIONS = 128;
+  const MAX_REVIEW_SHOW_ACTIONS = 256;
+  const MAX_REVIEW_MENUS = 128;
   const reviewActions = new Map<string, ReviewAction>();
-  const pruneReviewActions = () => { for (const [token, action] of reviewActions) if (action.expires <= Date.now()) reviewActions.delete(token); };
+  const reviewShowActions = new Map<string, ReviewShowAction>();
+  const reviewMenus = new Map<string, ReviewMenu>();
+  const inFlightReviewSends = new Set<{ chatKey: string; invalidated: boolean }>();
+  const isReviewFlightLive = (flight: { chatKey: string; invalidated: boolean }) =>
+    !flight.invalidated && !usageAbort.signal.aborted && !deletedTopics.has(flight.chatKey);
+  const pruneReviewActions = () => {
+    const now = Date.now();
+    for (const [token, action] of reviewActions) if (action.expires <= now) reviewActions.delete(token);
+    for (const [token, action] of reviewShowActions) if (action.expires <= now) reviewShowActions.delete(token);
+    for (const [chatKey, menu] of reviewMenus) if (menu.expires <= now) reviewMenus.delete(chatKey);
+  };
+  const clearReviewChat = (chatKey: string) => {
+    for (const entry of inFlightReviewSends) if (entry.chatKey === chatKey) entry.invalidated = true;
+    for (const [token, action] of reviewActions) if (action.chatKey === chatKey) reviewActions.delete(token);
+    for (const [token, action] of reviewShowActions) if (action.chatKey === chatKey) reviewShowActions.delete(token);
+    reviewMenus.delete(chatKey);
+  };
   const menus = new Map<string, Menu>();
   const sessionMenus = new Map<string, SessionMenu>();
   const memoryActions = new Map<string, MemoryAction>();
@@ -271,7 +293,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     if (e.kind === "chat-deleted") {
       for (const [token, action] of memoryActions) if (action.chatKey === e.chatKey) memoryActions.delete(token);
       for (const [token, action] of cronApproveActions) if (action.chatKey === e.chatKey) cronApproveActions.delete(token);
-      for (const [token, action] of reviewActions) if (action.chatKey === e.chatKey) reviewActions.delete(token);
+      clearReviewChat(e.chatKey);
       finalJobs.delete(e.chatKey); return;
     }
     if (e.kind === "context-warning") {
@@ -357,7 +379,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     const deleting = (!ctx.message || !hasForwardOrigin(ctx.message)) && ctx.hasCommand("topic") &&
       /^delete(?:\s|$)/i.test(argument(ctx));
     await safe(async () => {
-      const localRead = /^rv:[ar]:[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") ||
+      const localRead = /^rv:[ars]:[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") ||
         !hasForwardOrigin(ctx.message ?? {}) && (ctx.hasCommand("memory") || ctx.hasCommand("history") || ctx.hasCommand("skills") || ctx.hasCommand("cron") || ctx.hasCommand("review"));
       if (!deleting && !localRead) manager.setLocale(key(ctx), resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx))));
       // Forwarded slash text bypasses registered commands, even when Telegram supplies command entities.
@@ -374,13 +396,15 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     assertTopicOpen(key(ctx));
     return t(resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx))), name, values);
   };
-  const reply = async (ctx: Context, text: string, keyboard?: InlineKeyboard) => {
+  const sendChunks = async (chatKey: string, text: string, keyboard?: InlineKeyboard, split = splitText) => {
     let id = 0;
-    const chunks = splitText(text);
+    const chunks = split(text);
     for (let index = 0; index < chunks.length; index++)
-      id = (await send(key(ctx), chunks[index]!, index === chunks.length - 1 ? keyboard : undefined)).message_id;
+      id = (await send(chatKey, chunks[index]!, index === chunks.length - 1 ? keyboard : undefined)).message_id;
     return id;
   };
+  const sendPlainChunks = (chatKey: string, text: string, keyboard?: InlineKeyboard) => sendChunks(chatKey, text, keyboard, splitPlainText);
+  const reply = (ctx: Context, text: string, keyboard?: InlineKeyboard) => sendChunks(key(ctx), text, keyboard);
   const safe = (handler: (ctx: Context) => Promise<unknown>) => async (ctx: Context) => {
     try { await handler(ctx); }
     catch (error) {
@@ -509,17 +533,86 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     if (result.readOnly) log("review_state_invalid");
     return keys[result.error] ?? "reviewFailed";
   };
+  const resolveReviewId = (chatKey: string, raw: string): string => {
+    if (!/^[1-9]\d*$/.test(raw)) return raw;
+    const menu = reviewMenus.get(chatKey);
+    if (!menu || menu.expires <= Date.now()) return raw;
+    return menu.proposalIds[Number(raw) - 1] ?? raw;
+  };
+  const sendReviewList = async (
+    chatKey: string, locale: Locale, proposals: ReviewProposal[], header: string, footer: string, readOnly: boolean,
+    parentFlight?: { chatKey: string; invalidated: boolean },
+  ) => {
+    const flight = parentFlight ?? { chatKey, invalidated: false };
+    if (!parentFlight) inFlightReviewSends.add(flight);
+    try {
+      if (!isReviewFlightLive(flight)) return;
+      const shown = proposals.slice(0, 20);
+      pruneReviewActions();
+      const pendingTokens: Array<{ token: string; proposalId: string }> = [];
+      const keyboard = shown.length ? new InlineKeyboard() : undefined;
+      shown.forEach((p, index) => {
+        let token: string; do { token = randomBytes(8).toString("hex"); } while (reviewShowActions.has(token) || pendingTokens.some(item => item.token === token));
+        pendingTokens.push({ token, proposalId: p.proposalId });
+        keyboard!.text(t(locale, "reviewShowButton", { number: index + 1 }), "rv:s:" + token);
+        if (index % 2 === 1 && index < shown.length - 1) keyboard!.row();
+      });
+      const text = [
+        readOnly ? t(locale, "reviewReadOnly") : "",
+        header,
+        ...shown.map((p, index) => formatProposalSummary(p, index, locale)),
+        shown.length ? footer : "",
+      ].filter(Boolean).join("\n\n");
+      const messageId = await sendPlainChunks(chatKey, text, keyboard);
+      if (!isReviewFlightLive(flight)) return;
+      pruneReviewActions();
+      if (!shown.length) { reviewMenus.delete(chatKey); return; }
+      const expires = Date.now() + MENU_TTL;
+      for (const item of pendingTokens) {
+        if (reviewShowActions.size >= MAX_REVIEW_SHOW_ACTIONS) reviewShowActions.delete(reviewShowActions.keys().next().value!);
+        reviewShowActions.set(item.token, { chatKey, messageId, proposalId: item.proposalId, expires });
+      }
+      reviewMenus.delete(chatKey);
+      while (reviewMenus.size >= MAX_REVIEW_MENUS) reviewMenus.delete(reviewMenus.keys().next().value!);
+      reviewMenus.set(chatKey, { proposalIds: shown.map(p => p.proposalId), expires });
+    } finally { if (!parentFlight) inFlightReviewSends.delete(flight); }
+  };
+  const sendReviewDetail = async (
+    chatKey: string, locale: Locale, p: ReviewProposal, readOnly: boolean,
+    parentFlight?: { chatKey: string; invalidated: boolean },
+  ) => {
+    const flight = parentFlight ?? { chatKey, invalidated: false };
+    if (!parentFlight) inFlightReviewSends.add(flight);
+    try {
+      if (!isReviewFlightLive(flight)) return;
+      const actionable = p.status === "pending" && !readOnly && !proposalHasUnsafeControl(p);
+      // Store already validates and scans all material; show the ENTIRE proposal verbatim, split
+      // across plain-text chunks without rewriting Markdown. The button binds only after all sends succeed.
+      const details = formatProposalDetails(p, locale, { commandPrefix: "/review", telegramHint: true, actionable });
+      pruneReviewActions();
+      let token: string; do { token = randomBytes(8).toString("hex"); } while (reviewActions.has(token));
+      const keyboard = actionable ? new InlineKeyboard().text(t(locale, "reviewApproveButton"), "rv:a:" + token).text(t(locale, "reviewRejectButton"), "rv:r:" + token) : undefined;
+      const messageId = await sendPlainChunks(chatKey, (readOnly ? t(locale, "reviewReadOnly") + "\n\n" : "") + details, keyboard);
+      if (actionable && isReviewFlightLive(flight)) {
+        pruneReviewActions(); if (reviewActions.size >= MAX_REVIEW_ACTIONS) reviewActions.delete(reviewActions.keys().next().value!);
+        reviewActions.set(token, { chatKey, messageId, proposalId: p.proposalId, digest: p.digest, expires: Date.now() + MENU_TTL });
+      }
+    } finally { if (!parentFlight) inFlightReviewSends.delete(flight); }
+  };
   bot.command("review", safe(async ctx => {
     const parts = argument(ctx).split(/\s+/).filter(Boolean), action = parts[0]?.toLowerCase() ?? "list", id = parts[1] ?? "";
     if (!(action === "list" && parts.length <= 1 || action === "run" && parts.length === 1 ||
       action === "show" && parts.length === 2 || action === "approve" && (parts.length === 2 || parts.length === 3) ||
       action === "reject" && (parts.length === 2 || parts.length === 3))) { await reply(ctx, ct(ctx, "reviewUsage")); return; }
+    const chatKey = key(ctx), locale = resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(chatKey));
     if (action === "run") {
       if (reviewJob || deliveries.size >= MAX_PENDING_DELIVERIES) { await reply(ctx, ct(ctx, "reviewBusy")); return; }
-      const chatKey = key(ctx), locale = resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(chatKey));
+      if (usageAbort.signal.aborted || deletedTopics.has(chatKey)) return;
       log("review_run_started");
       // Register before the first await, and return promptly to the polling loop. Never use
       // the chat input queue, userInput, runIsolatedTask or the normal archive stream.
+      const flight = { chatKey, invalidated: false };
+      inFlightReviewSends.add(flight);
       const job = review.run({ signal: usageAbort.signal });
       reviewJob = job;
       const notice = reply(ctx, ct(ctx, "reviewStarted"));
@@ -528,33 +621,37 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
           const result = await job;
           await notice;
           log(result.kind === "ok" ? "review_run_completed" : "review_run_failed");
-          await ordered(chatKey, () => send(chatKey, result.kind === "error" ? t(locale, reviewErrorKey(result)) :
-            t(locale, result.noNew ? "reviewNoNew" : "reviewDone", { count: result.consumed ?? 0, proposals: result.proposals?.length ?? 0 }) +
-            (result.budgetReached ? "\n" + t(locale, "reviewBudget") : "")));
-        } finally { if (reviewJob === job) reviewJob = undefined; }
+          if (!isReviewFlightLive(flight)) return;
+          await ordered(chatKey, async () => {
+            if (!isReviewFlightLive(flight)) return;
+            if (result.kind === "error") { await send(chatKey, t(locale, reviewErrorKey(result))); return; }
+            const budget = result.budgetReached ? "\n" + t(locale, "reviewBudget") : "";
+            if (result.noNew) { await send(chatKey, t(locale, "reviewNoNew") + budget); return; }
+            const proposals = result.proposals ?? [];
+            if (!proposals.length) {
+              await send(chatKey, t(locale, "reviewDoneEmpty", { count: result.consumed ?? 0 }) + budget);
+              return;
+            }
+            const header = t(locale, "reviewDone", { count: result.consumed ?? 0, proposals: proposals.length }) + budget;
+            await sendReviewList(chatKey, locale, proposals, header, t(locale, "reviewListHint"), !!result.readOnly, flight);
+          });
+        } finally {
+          inFlightReviewSends.delete(flight);
+          if (reviewJob === job) reviewJob = undefined;
+        }
       });
       await notice; return;
     }
-    const result = action === "list" ? review.list() : action === "show" ? review.show(id) : action === "approve" ? review.approve(id, parts[2] ?? "") : review.reject(id, parts[2]);
+    const targetId = action === "show" ? resolveReviewId(chatKey, id) : id;
+    const result = action === "list" ? review.list() : action === "show" ? review.show(targetId) : action === "approve" ? review.approve(id, parts[2] ?? "") : review.reject(id, parts[2]);
     if (result.kind === "error") { await reply(ctx, ct(ctx, reviewErrorKey(result))); return; }
     if (action === "list") {
-      await reply(ctx, [result.readOnly ? ct(ctx, "reviewReadOnly") : "", ct(ctx, result.proposals?.length ? "reviewTitle" : "reviewEmpty"),
-        ...(result.proposals ?? []).slice(0, 20).map(p => p.proposalId + "\n" + p.rationale), ct(ctx, "reviewUsage")].filter(Boolean).join("\n\n")); return;
+      const proposals = result.proposals ?? [];
+      await sendReviewList(chatKey, locale, proposals, t(locale, proposals.length ? "reviewTitle" : "reviewEmpty"), t(locale, "reviewListHint"), !!result.readOnly);
+      return;
     }
     if (action !== "show") { await reply(ctx, ct(ctx, action === "approve" ? "reviewApproved" : "reviewRejected")); return; }
-    const p = result.proposal!;
-    // Store already validates and scans all material; show the ENTIRE proposal, split across
-    // messages without truncating the proposed text. The button binds only after all sends succeed.
-    const details = JSON.stringify(p, null, 2) + "\n\nSHA-256: " + p.digest + "\n/review approve " + p.proposalId + " " + p.digest;
-    pruneReviewActions();
-    let token: string; do { token = randomBytes(8).toString("hex"); } while (reviewActions.has(token));
-    const actionable = p.status === "pending" && !result.readOnly;
-    const keyboard = actionable ? new InlineKeyboard().text(ct(ctx, "reviewApproveButton"), "rv:a:" + token).text(ct(ctx, "reviewRejectButton"), "rv:r:" + token) : undefined;
-    const messageId = await reply(ctx, (result.readOnly ? ct(ctx, "reviewReadOnly") + "\n" : "") + details, keyboard);
-    if (actionable && !usageAbort.signal.aborted && !deletedTopics.has(key(ctx))) {
-      pruneReviewActions(); if (reviewActions.size >= 128) reviewActions.delete(reviewActions.keys().next().value!);
-      reviewActions.set(token, { chatKey: key(ctx), messageId, proposalId: p.proposalId, digest: p.digest, expires: Date.now() + MENU_TTL });
-    }
+    await sendReviewDetail(chatKey, locale, result.proposal!, !!result.readOnly);
   }));
   bot.command("help", safe(ctx => reply(ctx, help(manager.locale(key(ctx))))));
   bot.command("cron", safe(async ctx => {
@@ -733,7 +830,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       batcher.clearChat(chatKey); menus.delete(chatKey); sessionMenus.delete(chatKey);
       for (const [token, action] of memoryActions) if (action.chatKey === chatKey) memoryActions.delete(token);
       for (const [token, action] of cronApproveActions) if (action.chatKey === chatKey) cronApproveActions.delete(token);
-      for (const [token, action] of reviewActions) if (action.chatKey === chatKey) reviewActions.delete(token);
+      clearReviewChat(chatKey);
       finalJobs.delete(chatKey);
       for (const [id, entry] of renderers) {
         if (entry.chatKey !== chatKey) continue;
@@ -812,6 +909,22 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   bot.on("callback_query:data", safe(async ctx => {
     const data = ctx.callbackQuery!.data!, chatKey = key(ctx);
     const ack = (text: string) => telegramRetry(() => ctx.answerCallbackQuery({ text }));
+    const reviewShow = /^rv:s:([a-f0-9]{16})$/.exec(data);
+    if (reviewShow) {
+      pruneReviewActions(); const token = reviewShow[1]!, action = reviewShowActions.get(token);
+      if (!action || action.chatKey !== chatKey || action.messageId !== ctx.callbackQuery!.message?.message_id) { await ack(ct(ctx, "reviewExpired")); return; }
+      const result = review.show(action.proposalId);
+      if (result.kind === "error") { await ack(ct(ctx, reviewErrorKey(result))); await reply(ctx, ct(ctx, reviewErrorKey(result))); return; }
+      const locale = resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(chatKey));
+      const flight = { chatKey, invalidated: false };
+      inFlightReviewSends.add(flight);
+      try {
+        await ack(t(locale, "reviewOpened"));
+        if (!isReviewFlightLive(flight)) return;
+        await sendReviewDetail(chatKey, locale, result.proposal!, !!result.readOnly, flight);
+      } finally { inFlightReviewSends.delete(flight); }
+      return;
+    }
     const reviewApproval = /^rv:([ar]):([a-f0-9]{16})$/.exec(data);
     if (reviewApproval) {
       pruneReviewActions(); const token = reviewApproval[2]!, action = reviewActions.get(token);
@@ -934,7 +1047,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     abortPendingOperations: () => { stopping = true; batcher.dispose(); usageAbort.abort(); },
     outputQueueStats: () => ({ depths: new Map(outputQueueDepth), pending: pendingOutputCount, deliveries: deliveries.size }),
     dispose: async (timeoutMs = 5000) => {
-      stopping = true; batcher.dispose(); usageAbort.abort(); memoryActions.clear(); cronApproveActions.clear(); reviewActions.clear();
+      stopping = true; batcher.dispose(); usageAbort.abort(); memoryActions.clear(); cronApproveActions.clear(); reviewActions.clear(); reviewShowActions.clear(); reviewMenus.clear(); for (const entry of inFlightReviewSends) entry.invalidated = true; inFlightReviewSends.clear();
       clearInterval(cronActionTimer); unsubscribe();
       const cleanup = Promise.allSettled([...inboundJobs.values(), ...(usageJob ? [usageJob] : []), ...(reviewJob ? [reviewJob] : []),
         ...[...renderers.values()].map(({ renderer }) => renderer.dispose()), ...deliveries, ...outputJobs.values(), ...finalJobs.values()]);

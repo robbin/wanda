@@ -2,14 +2,30 @@ import { z } from "zod";
 import { memoryLocation, readMemoryFile, scanMemory, MAX_MEMORY_BYTES, type MemoryOptions } from "./memory.js";
 import { memoryWrite, validMemoryWrite, previewMemoryWrite, type MemoryOperation } from "./memory-store.js";
 import { ReviewFiles, ReviewError, hash, reviewFail } from "./review-files.js";
-import { anchorSchema, emptyReviewState, reviewStateSchema, reviewIncrement, reviewClean, REVIEW_LIMITS, type ReviewEvent } from "./review-history.js";
+import { anchorSchema, emptyReviewState, reviewStateSchema, reviewIncrement, reviewClean, REVIEW_LIMITS, UNSAFE_DISPLAY_CONTROL_RE, type ReviewEvent } from "./review-history.js";
 import { runReviewModel } from "./review-runner.js";
 
 export type ProposalOperation = MemoryOperation | { op: "batch"; operations: MemoryOperation[] };
 const hex = z.string().regex(/^[a-f0-9]{64}$/);
 const timestamp = z.string().refine(s => Number.isFinite(Date.parse(s)) && new Date(s).toISOString() === s);
-const operation = z.custom<ProposalOperation>(v => !!v && typeof v === "object" && !Object.hasOwn(v, "expectedVersion") && validMemoryWrite({ ...v, expectedVersion: "missing" }));
-const safeText = (max: number) => z.string().max(max).refine(s => s.isWellFormed() && !s.includes("\0") && !scanMemory(s).length);
+// Shared with review-history.ts: reject C0/C1 control chars (except \n and \t), Unicode format/bidi
+// controls (except ZWJ \u200D for compound emoji), combining grapheme joiner, and Unicode line/paragraph separators.
+export { UNSAFE_DISPLAY_CONTROL_RE };
+export const hasUnsafeDisplayControl = (text: string): boolean => UNSAFE_DISPLAY_CONTROL_RE.test(text);
+export function operationHasUnsafeControl(op: ProposalOperation): boolean {
+  const check = (item: MemoryOperation): boolean =>
+    (item.op !== "remove" && hasUnsafeDisplayControl(item.text)) ||
+    (item.op !== "add" && hasUnsafeDisplayControl(item.oldText));
+  return op.op === "batch" ? op.operations.some(check) : check(op);
+}
+export function proposalHasUnsafeControl(p: ReviewProposal): boolean {
+  return hasUnsafeDisplayControl(p.rationale) || hasUnsafeDisplayControl(p.uncertainty) ||
+    hasUnsafeDisplayControl(p.contextSummary) || p.sourceAnchors.some(hasUnsafeDisplayControl) ||
+    p.inputAnchors.some(hasUnsafeDisplayControl) || operationHasUnsafeControl(p.operation);
+}
+const operation = z.custom<ProposalOperation>(v => !!v && typeof v === "object" && !Object.hasOwn(v, "expectedVersion") &&
+  validMemoryWrite({ ...v, expectedVersion: "missing" }) && !operationHasUnsafeControl(v as ProposalOperation));
+const safeText = (max: number) => z.string().max(max).refine(s => s.isWellFormed() && !s.includes("\0") && !hasUnsafeDisplayControl(s) && !scanMemory(s).length);
 const candidateSchema = z.object({ operation, sourceAnchors: z.array(anchorSchema).min(1).max(REVIEW_LIMITS.events),
   rationale: safeText(1000), uncertainty: safeText(1000) }).strict();
 const proposalSchema = candidateSchema.extend({ proposalId: hex, status: z.enum(["pending", "approved", "rejected", "expired"]),
