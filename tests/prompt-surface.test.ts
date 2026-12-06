@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { buildSessionInstructions } from "../src/bridge/instructions.js";
 import { BUILTIN_SKILL_MANAGER_MD, parseSkillFrontmatter, SKILL_MANAGER_NAME } from "../src/bridge/skills.js";
 import { McpSession } from "../src/mcp/server.js";
+import { skillDraftPrompt } from "../src/i18n.js";
 
 // Growth-budget ceilings guard Wanda's lightweight positioning across both channels and MCP.
 const MAX_TELEGRAM_BUILTIN_BYTES = 7168;
@@ -94,5 +95,24 @@ test("built-in skill-manager template stays concise and includes in-place correc
     "Route recurring task-procedure corrections",
     "edit the original sentence in place",
     "Nothing worth saving is a normal, valid outcome",
+    "# Skill Manager v4",
+    "wanda skills propose",
+    "[[skill-proposal: <id>]]",
+    "Never directly write/delete skills or supporting files",
+    "Never self-approve",
+    "complete digest",
+    "next ordinary message",
   ]) assert.ok(BUILTIN_SKILL_MANAGER_MD.includes(phrase), `missing skill-manager phrase: ${phrase}`);
+});
+
+for (const locale of ["en", "zh"] as const) test("draft proposes without granting direct-write or self-approval authority: " + locale, () => {
+  const prompt = skillDraftPrompt(locale, "/workspace/.agents/skills", "verified workflow");
+  for (const phrase of ["wanda skills propose", "--stdin --json", "[[skill-proposal: <id>]]", "proposalId",
+    "name", "description", "content", "rationale", "32 KiB"]) {
+    assert.ok(prompt.includes(phrase), `missing ${phrase}`);
+  }
+  for (const phrase of locale === "en"
+    ? ["Do not write anything directly", "explicit user confirmation", "Never self-approve", "never invent it", "outside code fences"]
+    : ["严禁直接写盘", "明确确认", "不得自行批准", "不得编造", "代码围栏外"]) assert.ok(prompt.includes(phrase), phrase);
+  assert.doesNotMatch(prompt, /Do not write anything to disk this time|包括任何技能或配套文件/);
 });

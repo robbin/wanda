@@ -12,6 +12,7 @@ import { MAX_TURN_TEXT_CHARS, TurnTracker, turnText, type ActiveTurn, type TurnO
 import { parseQuestionForm, questionTextTarget, type PendingQuestion } from "./questions.js";
 import { t, UiError, UiErrorCode, documentPrompt, resolveLocale, type Locale, type CardStatus, type NoticeCode } from "../i18n.js";
 import { saveUpload, UPLOAD_FAILED } from "./uploads.js";
+import { extractSkillProposalDirectives } from "./skill-proposals.js";
 import { prepareOutboundFile, extractOutboundFiles, type OutboundFile } from "./outbound-files.js";
 import { applySessionInstructions, buildSessionInstructions } from "./instructions.js";
 import { appendHistory, type HistoryOrigin } from "./history.js";
@@ -123,7 +124,7 @@ export class SessionManager {
     client.configureBrain?.(config);
     this.asyncOutput = new AsyncOutputBuffer({
       onOutput: (chatKey, sessionId, text) => {
-        this.archive(chatKey, "assistant", "async", extractOutboundFiles(text).text, sessionId);
+        this.archive(chatKey, "assistant", "async", extractOutboundFiles(extractSkillProposalDirectives(text).text).text, sessionId);
         this.emit({ kind: "async-output", chatKey, text });
       },
       onTyping: chatKey => this.emit({ kind: "async-typing", chatKey }),
@@ -232,7 +233,7 @@ export class SessionManager {
         this.invalidateQuestions(chatKey, { code: "ended" });
         turn.pendingApprovals.clear(); turn.pendingQuestions.clear(); turn.activeTools.clear();
         this.recovery.settled(chatKey, turn, outcome);
-        this.archive(chatKey, "assistant", outcome === "completed" ? "message" : "partial", extractOutboundFiles(turnText(turn)).text, turn.sessionId, origin);
+        this.archive(chatKey, "assistant", outcome === "completed" ? "message" : "partial", extractOutboundFiles(extractSkillProposalDirectives(turnText(turn)).text).text, turn.sessionId, origin);
         this.emit({ kind: "turn-end", chatKey, turn, outcome });
         if (outcome === "completed") this.warnContext(chatKey, turn.sessionId);
       }) };

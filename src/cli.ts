@@ -71,6 +71,8 @@ Setup & Runtime:
   memory read|write [options]   Cooperative MEMORY.md maintenance (--json, --env-file supported)
   review run|list|show|approve|reject [options]
                                Manual incremental review and pending proposals (--json, --env-file)
+  skills propose|proposals|show|approve|reject [options]
+                               Skill proposals and explicit approval (--stdin, --all, --json, --env-file)
   mcp                          Brain stdio MCP; explicit brain environment only (no .env)
   update [--version <tag>] [--from-source] [--local <dir>] [--no-restart]
                                Update ~/.wanda/app in place (keeps .env, state, workspace)
@@ -372,6 +374,25 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
       ctx.stdout(parsed.json ? JSON.stringify(result) : formatReviewResult(result));
       return result.kind === "error" ? 1 : 0;
     } catch { ctx.stderr("Review configuration/read/write failed (details omitted)."); return 1; }
+  }
+
+  if (command === "skills") {
+    const { parseSkillsArgs, executeSkillsArgs, formatSkillsCliResult, SKILLS_USAGE } = await import("./bridge/skill-cli.js");
+    if (args.includes("--help") || args.includes("-h")) { ctx.stdout(SKILLS_USAGE); return 0; }
+    let parsed;
+    try { parsed = parseSkillsArgs(args); } catch { ctx.stderr(SKILLS_USAGE); return 1; }
+    try {
+      const env = { ...ctx.env };
+      const file = resolveEnvFile(parsed.envFile, ctx.appRoot, env, ctx.home, ctx.cwd);
+      if (parsed.envFile && !fs.existsSync(file)) throw new Error();
+      loadEnvIntoProcess(file, env);
+      const config = loadBrainConfig(env, ctx.home, { readOnly: true });
+      const { SkillProposalService } = await import("./bridge/skill-proposals.js");
+      const service = new SkillProposalService({ ...config, allowedRoots: config.allowedCwdRoots });
+      const result = executeSkillsArgs(service, parsed);
+      ctx.stdout(parsed.json ? JSON.stringify(result) : formatSkillsCliResult(result));
+      return result.kind === "error" ? 1 : 0;
+    } catch { ctx.stderr("Skills configuration/read/write failed (details omitted)."); return 1; }
   }
 
   if (command === "mcp") {

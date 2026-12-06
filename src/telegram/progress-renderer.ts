@@ -1,3 +1,4 @@
+import { extractSkillProposalDirectives } from "../bridge/skill-proposals.js";
 import { log, redact } from "../logger.js";
 import { extractOutboundFiles, type OutboundFileRequest } from "../bridge/outbound-files.js";
 import { turnText, type ActiveTurn, type TurnOutcome } from "../bridge/turn-tracker.js";
@@ -8,7 +9,27 @@ export interface ProgressPort {
   send(text: string, parseMode?: "HTML", signal?: AbortSignal): Promise<number>;
   edit(messageId: number, text: string, parseMode?: "HTML", signal?: AbortSignal, bestEffort?: boolean): Promise<void>;
   typing?(signal?: AbortSignal): Promise<void>;
+  sendSkillProposals?: (proposalIds: string[], signal?: AbortSignal, truncated?: number) => Promise<void>;
   sendFiles?: (requests: OutboundFileRequest[], truncated: number, signal?: AbortSignal) => Promise<void>;
+}
+// Hide an unfinished trailing control line while streaming, but never execute it.
+// Keep fenced examples untouched, including longer backtick and tilde fences.
+function hidePartialSkillDirective(text: string): string {
+  const lines = text.split("\n");
+  let fence: { char: string; length: number } | undefined;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!, marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker && marker[1]![0] === fence.char && marker[1]!.length >= fence.length && !marker[2]!.trim()) fence = undefined;
+      continue;
+    }
+    if (marker) { fence = { char: marker[1]![0]!, length: marker[1]!.length }; continue; }
+    if (i !== lines.length - 1) continue;
+    const value = line.trim().toLowerCase(), prefix = "[[skill-proposal:";
+    if (value.length >= 2 && (prefix.startsWith(value) || /^\[\[skill-proposal:\s*[a-f0-9]{0,64}\s*\]?$/.test(value)))
+      lines[i] = "";
+  }
+  return lines.join("\n");
 }
 export class ProgressRenderer {
   private abort = new AbortController();
@@ -80,7 +101,7 @@ export class ProgressRenderer {
       }
       const steer = turn.steerCount ? t(locale, "steerProgress", { count: turn.steerCount }) : "";
       // Partial Markdown is deliberately rendered as plain text.
-      await this.render(status + steer + "\n\n" + extractOutboundFiles(turnText(turn)).text.slice(-3200), false);
+      await this.render(status + steer + "\n\n" + extractOutboundFiles(extractSkillProposalDirectives(hidePartialSkillDirective(turnText(turn))).text).text.slice(-3200), false);
     }).catch(error => this.handleError(error)).finally(() => { this.flushing = false; });
   }
   private async render(text: string, formatted: boolean): Promise<void> {
@@ -110,7 +131,8 @@ export class ProgressRenderer {
     if (this.typingTimer) clearInterval(this.typingTimer);
     this.work = this.work.then(async () => {
       if (this.terminated) return;
-      const text = turnText(turn);
+      const proposals = extractSkillProposalDirectives(turnText(turn));
+      const text = proposals.text;
       const outbound = outcome === "completed" ? extractOutboundFiles(text) : undefined;
       const locale = this.locale(), status = t(locale, outcome === "failed" && turn.failureKind === "overloaded" ? "failedOverloaded" :
         outcome === "failed" && turn.failureKind === "rate_limited" ? "failedRateLimited" : outcome);
@@ -125,6 +147,8 @@ export class ProgressRenderer {
           await sendFormatted(chunk, (body, mode) => this.port.send(body, mode, this.signal), undefined, this.signal);
         }
       }
+      if (!this.terminated && outcome === "completed" && (proposals.proposalIds.length || proposals.truncated))
+        await abortable(this.port.sendSkillProposals?.(proposals.proposalIds, this.signal, proposals.truncated) ?? Promise.resolve(), this.signal);
       if (!this.terminated && outbound && (outbound.requests.length || outbound.truncated)) await abortable(this.port.sendFiles?.(outbound.requests, outbound.truncated, this.signal) ?? Promise.resolve(), this.signal);
     }).catch(error => this.handleError(error));
     return this.work;

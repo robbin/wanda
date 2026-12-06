@@ -4,6 +4,8 @@ import { randomBytes } from "node:crypto";
 import { loadLongTermMemory, MEMORY_FILENAME, MAX_MEMORY_BYTES } from "../bridge/memory.js";
 import { jobDigest, type CronScheduler, type CronJobView, type CronDelivery } from "../bridge/cron.js";
 import { ReviewService, proposalHasUnsafeControl, type ReviewProposal, type ReviewResult } from "../bridge/review.js";
+import { SkillProposalService, extractSkillProposalDirectives, MAX_SKILL_PROPOSALS_PER_TURN, skillProposalHasUnsafeControl, type SkillProposal, type SkillProposalResult } from "../bridge/skill-proposals.js";
+import { formatSkillProposalDetails, formatSkillProposalSummary } from "../bridge/skill-proposal-format.js";
 import { formatProposalDetails, formatProposalSummary } from "../bridge/review-format.js";
 import { appendHistory, redactHistory, searchHistory } from "../bridge/history.js";
 import { listBotSkills, readBotSkill, skillDescription } from "../bridge/skills.js";
@@ -41,12 +43,14 @@ interface CronApproveAction { chatKey: string; messageId: number; jobId: string;
 interface ReviewAction { chatKey: string; messageId: number; proposalId: string; digest: string; expires: number }
 interface ReviewShowAction { chatKey: string; messageId: number; proposalId: string; expires: number }
 interface ReviewMenu { proposalIds: string[]; expires: number }
+interface SkillFlight { chatKey: string; invalidated: boolean; signal?: AbortSignal }
 interface MemoryAction { chatKey: string; sessionId: string; messageId: number; text: string; expires: number }
 class DeletedTopicError extends Error {}
 export interface BotServices { fetch?: typeof globalThis.fetch; queryUsage?: typeof queryUsage;
   loadLongTermMemory?: typeof loadLongTermMemory; searchHistory?: typeof searchHistory;
   cron?: CronScheduler;
   review?: ReviewService;
+  skillProposals?: Pick<SkillProposalService, "list" | "show" | "approve" | "reject">;
   listBotSkills?: typeof listBotSkills; readBotSkill?: typeof readBotSkill }
 export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> & Partial<Pick<Config, "agyBinary" | "locale" | "messageBatchMs" | "albumDebounceMs" | "historyArchiveEnabled">>, manager: SessionManager,
   backend: () => { version: string; pid?: number; connected: boolean }, services: BotServices = {}) {
@@ -54,6 +58,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   let scheduler = services.cron;
   const review = services.review ?? new ReviewService({ ...manager.memoryOptions(), agyBinary: config.agyBinary, historyArchiveEnabled: config.historyArchiveEnabled });
   let reviewJob: Promise<unknown> | undefined;
+  const skillProposals = services.skillProposals ?? new SkillProposalService(manager.memoryOptions());
   const MAX_REVIEW_ACTIONS = 128;
   const MAX_REVIEW_SHOW_ACTIONS = 256;
   const MAX_REVIEW_MENUS = 128;
@@ -74,6 +79,27 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     for (const [token, action] of reviewActions) if (action.chatKey === chatKey) reviewActions.delete(token);
     for (const [token, action] of reviewShowActions) if (action.chatKey === chatKey) reviewShowActions.delete(token);
     reviewMenus.delete(chatKey);
+  };
+  const MAX_SKILL_ACTIONS = 128;
+  const MAX_SKILL_SHOW_ACTIONS = 256;
+  const MAX_SKILL_MENUS = 128;
+  const skillActions = new Map<string, ReviewAction>();
+  const skillShowActions = new Map<string, ReviewShowAction & { digest: string }>();
+  const skillMenus = new Map<string, ReviewMenu>();
+  const inFlightSkillSends = new Set<SkillFlight>();
+  const isSkillFlightLive = (flight: SkillFlight) =>
+    !flight.invalidated && !flight.signal?.aborted && !usageAbort.signal.aborted && !deletedTopics.has(flight.chatKey);
+  const pruneSkillActions = () => {
+    const now = Date.now();
+    for (const [token, action] of skillActions) if (action.expires <= now) skillActions.delete(token);
+    for (const [token, action] of skillShowActions) if (action.expires <= now) skillShowActions.delete(token);
+    for (const [chatKey, menu] of skillMenus) if (menu.expires <= now) skillMenus.delete(chatKey);
+  };
+  const clearSkillChat = (chatKey: string) => {
+    for (const entry of inFlightSkillSends) if (entry.chatKey === chatKey) entry.invalidated = true;
+    for (const [token, action] of skillActions) if (action.chatKey === chatKey) skillActions.delete(token);
+    for (const [token, action] of skillShowActions) if (action.chatKey === chatKey) skillShowActions.delete(token);
+    skillMenus.delete(chatKey);
   };
   const menus = new Map<string, Menu>();
   const sessionMenus = new Map<string, SessionMenu>();
@@ -101,9 +127,9 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     for (const [token, action] of cronApproveActions) if (action.expires <= Date.now()) cronApproveActions.delete(token);
     for (const [token, action] of cronDeliveryActions) if (action.expires <= Date.now()) cronDeliveryActions.delete(token);
   };
-  const cronActionTimer = setInterval(() => { pruneCronActions(); pruneReviewActions(); }, 60000); cronActionTimer.unref();
+  const cronActionTimer = setInterval(() => { pruneCronActions(); pruneReviewActions(); pruneSkillActions(); }, 60000); cronActionTimer.unref();
   const finalJobs = new Map<string, Promise<void>>();
-  const renderers = new Map<string, { chatKey: string; renderer: ProgressRenderer }>();
+  const renderers = new Map<string, { chatKey: string; renderer: ProgressRenderer; skillFlight: SkillFlight }>();
   // Tombstones suppress late updates, queued output and cancellation cards after confirmed deletion.
   const deletedTopics = new Set<string>();
   const assertTopicOpen = (chatKey: string) => {
@@ -332,7 +358,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       for (const [token, action] of cronApproveActions) if (action.chatKey === e.chatKey) cronApproveActions.delete(token);
       for (const [token, action] of cronDeliveryActions) if (action.chatKey === e.chatKey) cronDeliveryActions.delete(token);
       invalidateCronShows(e.chatKey);
-      clearReviewChat(e.chatKey);
+      clearReviewChat(e.chatKey); clearSkillChat(e.chatKey);
       finalJobs.delete(e.chatKey); return;
     }
     if (e.kind === "context-warning") {
@@ -364,14 +390,25 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     if (e.kind === "async-output") {
       // Capture cwd before queuing: /new or /resume may switch sessions during delivery.
       const baseCwd = manager.outboundBaseCwd(e.chatKey);
-      const { text: cleanText, requests, truncated } = extractOutboundFiles(e.text);
-      deliver(() => ordered(e.chatKey, async () => {
-        if (cleanText.trim()) {
-          for (const chunk of splitText(renderTables(cleanText)))
-            await sendFormatted(chunk, (body, mode) => sendText(e.chatKey, body, { parse_mode: mode }));
-        } else if (requests.length) await send(e.chatKey, tr(e.chatKey, "outboundCompleted", { count: requests.length }));
-        if (requests.length || truncated) await sendFiles(e.chatKey, requests, truncated, baseCwd);
-      })); return;
+      const proposals = extractSkillProposalDirectives(e.text);
+      const { text: cleanText, requests, truncated } = extractOutboundFiles(proposals.text);
+      deliver(async () => {
+        const flight: SkillFlight = { chatKey: e.chatKey, invalidated: false, signal: usageAbort.signal };
+        inFlightSkillSends.add(flight);
+        try {
+          await ordered(e.chatKey, async () => {
+            if (!isSkillFlightLive(flight)) return;
+            if (cleanText.trim()) {
+              for (const chunk of splitText(renderTables(cleanText))) {
+                if (!isSkillFlightLive(flight)) return;
+                await sendFormatted(chunk, (body, mode) => sendText(e.chatKey, body, { parse_mode: mode }));
+              }
+            } else if (requests.length) await send(e.chatKey, tr(e.chatKey, "outboundCompleted", { count: requests.length }));
+            await sendSkillProposals(e.chatKey, proposals.proposalIds, proposals.truncated, usageAbort.signal, flight);
+            if (isSkillFlightLive(flight) && (requests.length || truncated)) await sendFiles(e.chatKey, requests, truncated, baseCwd);
+          });
+        } finally { inFlightSkillSends.delete(flight); }
+      }); return;
     }
     if (e.kind === "notice") { deliver(() => ordered(e.chatKey, () => send(e.chatKey, tr(e.chatKey, e.code, e.values)))); return; }
     if (e.kind === "approval") {
@@ -391,19 +428,22 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     const id = e.turn.turnId;
     if (e.kind === "turn-start") {
       const baseCwd = manager.outboundBaseCwd(e.chatKey);
-      renderers.set(id, { chatKey: e.chatKey, renderer: new ProgressRenderer({
+      const skillFlight: SkillFlight = { chatKey: e.chatKey, invalidated: false };
+      inFlightSkillSends.add(skillFlight);
+      renderers.set(id, { chatKey: e.chatKey, skillFlight, renderer: new ProgressRenderer({
         send: (text, mode, signal) => ordered(e.chatKey, async () => (await sendText(e.chatKey, text, { parse_mode: mode }, signal)).message_id, { signal }),
         edit: (messageId, text, mode, signal, bestEffort) => ordered(e.chatKey, async () => {
           await editText(e.chatKey, messageId, text, { parse_mode: mode }, signal);
         }, { signal, priority: bestEffort ? "best-effort" : "normal" }),
         typing: signal => typing(e.chatKey, signal),
+        sendSkillProposals: (ids, signal, truncated = 0) => ordered(e.chatKey, () => sendSkillProposals(e.chatKey, ids, truncated, signal, skillFlight), { signal }),
         sendFiles: (requests, truncated, signal) => ordered(e.chatKey, () => sendFiles(e.chatKey, requests, truncated, baseCwd, false, signal), { signal }),
       }, e.turn, 1500, () => manager.locale(e.chatKey), 4000, Date.now, usageAbort.signal) });
     } else if (e.kind === "turn-update") renderers.get(id)?.renderer.update(e.turn);
     else {
-      const renderer = renderers.get(id)?.renderer;
-      if (renderer) {
-        const final = renderer.finish(e.turn, e.outcome).finally(() => renderers.delete(id));
+      const entry = renderers.get(id);
+      if (entry) {
+        const final = entry.renderer.finish(e.turn, e.outcome).finally(() => { renderers.delete(id); inFlightSkillSends.delete(entry.skillFlight); });
         finalJobs.set(e.chatKey, final);
         void final.finally(() => { if (finalJobs.get(e.chatKey) === final) finalJobs.delete(e.chatKey); }).catch(deliveryError);
       }
@@ -419,7 +459,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       /^delete(?:\s|$)/i.test(argument(ctx));
     await safe(async () => {
       // Active /skills draft and /skills use persist locale only after validation succeeds.
-      const localRead = /^cr:[rd]:[a-f0-9]{8}$/.test(ctx.callbackQuery?.data ?? "") || /^rv:[ars]:[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") ||
+      const localRead = (ctx.callbackQuery?.data ?? "").startsWith("sp:") || /^cr:[rd]:[a-f0-9]{8}$/.test(ctx.callbackQuery?.data ?? "") || /^rv:[ars]:[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") ||
         !hasForwardOrigin(ctx.message ?? {}) && (ctx.hasCommand("memory") || ctx.hasCommand("history") || ctx.hasCommand("skills") || ctx.hasCommand("cron") || ctx.hasCommand("review"));
       if (!deleting && !localRead) manager.setLocale(key(ctx), resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx))));
       // Forwarded slash text bypasses registered commands, even when Telegram supplies command entities.
@@ -639,6 +679,115 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       }
     } finally { if (!parentFlight) inFlightReviewSends.delete(flight); }
   };
+  const skillProposalErrorKey = (result: Extract<SkillProposalResult, { kind: "error" }>): MessageKey => {
+    const keys: Record<string, MessageKey> = {
+      busy: "skillProposalBusy", state_invalid: "skillProposalReadOnly", state_budget: "skillProposalReadOnly",
+      digest_mismatch: "skillProposalFingerprint", conflict: "skillProposalConflict", expired: "skillProposalExpired",
+      not_pending: "skillProposalExpired", missing: "skillProposalMissing", approval_uncertain: "skillProposalUncertain",
+    };
+    if (result.readOnly || result.error === "state_invalid") log("skill_proposal_state_invalid");
+    return keys[result.error] ?? "skillProposalFailed";
+  };
+  const sendSkillProposals = async (chatKey: string, ids: string[], truncated: number, signal?: AbortSignal, parentFlight?: SkillFlight) => {
+    const flight = parentFlight ?? { chatKey, invalidated: false, signal };
+    flight.signal ??= signal;
+    if (!parentFlight) inFlightSkillSends.add(flight);
+    try {
+      // locale() may allocate a runtime: never touch it after deletion/abort, even for empty IDs.
+      if (!isSkillFlightLive(flight) || (!ids.length && !truncated)) return;
+      const locale = resolveLocale(undefined, config.locale ?? "auto", manager.locale(chatKey));
+      const unique = [...new Set(ids)].filter(id => /^[a-f0-9]{64}$/.test(id));
+      for (const id of unique.slice(0, MAX_SKILL_PROPOSALS_PER_TURN)) {
+        if (signal) checkAbort(signal);
+        if (!isSkillFlightLive(flight)) return;
+        // Only exact protected-store records can become cards; model text never supplies material.
+        const result = skillProposals.show(id);
+        if (result.kind === "error") { await send(chatKey, t(locale, skillProposalErrorKey(result)), undefined, signal); continue; }
+        if (result.proposal?.proposalId !== id || result.proposal.status !== "pending") continue;
+        await sendSkillDetail(chatKey, locale, result.proposal, !!result.readOnly, flight);
+      }
+      const count = truncated + Math.max(0, unique.length - MAX_SKILL_PROPOSALS_PER_TURN);
+      if (count && isSkillFlightLive(flight)) await send(chatKey, t(locale, "skillProposalsTruncated", { count }), undefined, signal);
+    } finally { if (!parentFlight) inFlightSkillSends.delete(flight); }
+  };
+  const sendSkillChunks = async (flight: SkillFlight, text: string, keyboard?: InlineKeyboard) => {
+    let messageId: number | undefined;
+    const chunks = splitPlainText(text);
+    for (let i = 0; i < chunks.length; i++) {
+      if (!isSkillFlightLive(flight)) return undefined;
+      messageId = (await send(flight.chatKey, chunks[i]!, i === chunks.length - 1 ? keyboard : undefined, flight.signal)).message_id;
+    }
+    return isSkillFlightLive(flight) ? messageId : undefined;
+  };
+  const resolveSkillId = (chatKey: string, raw: string): string => {
+    if (!/^#?[1-9]\d*$/.test(raw)) return raw;
+    const menu = skillMenus.get(chatKey);
+    if (!menu || menu.expires <= Date.now()) return raw;
+    return menu.proposalIds[Number(raw.replace(/^#/, "")) - 1] ?? raw;
+  };
+  const sendSkillList = async (
+    chatKey: string, locale: Locale, proposals: SkillProposal[], header: string, footer: string, readOnly: boolean,
+    parentFlight?: { chatKey: string; invalidated: boolean },
+  ) => {
+    const flight = parentFlight ?? { chatKey, invalidated: false };
+    if (!parentFlight) inFlightSkillSends.add(flight);
+    try {
+      if (!isSkillFlightLive(flight)) return;
+      if (readOnly) log("skill_proposal_state_invalid");
+      const shown = proposals.slice(0, 20);
+      pruneSkillActions();
+      const pendingTokens: Array<{ token: string; proposalId: string; digest: string }> = [];
+      const keyboard = shown.length ? new InlineKeyboard() : undefined;
+      shown.forEach((p, index) => {
+        let token: string; do { token = randomBytes(8).toString("hex"); } while (skillShowActions.has(token) || pendingTokens.some(item => item.token === token));
+        pendingTokens.push({ token, proposalId: p.proposalId, digest: p.digest });
+        keyboard!.text(t(locale, "reviewShowButton", { number: index + 1 }), "sp:s:" + token);
+        if (index % 2 === 1 && index < shown.length - 1) keyboard!.row();
+      });
+      const text = [
+        readOnly ? t(locale, "skillProposalReadOnly") : "",
+        header,
+        ...shown.map((p, index) => formatSkillProposalSummary(p, index, locale)),
+        proposals.length > shown.length ? t(locale, "skillProposalsListTruncated", { count: proposals.length - shown.length }) : "",
+        shown.length ? footer : "",
+      ].filter(Boolean).join("\n\n");
+      const messageId = await sendSkillChunks(flight, text, keyboard);
+      if (messageId === undefined || !isSkillFlightLive(flight)) return;
+      pruneSkillActions();
+      if (!shown.length) { skillMenus.delete(chatKey); return; }
+      const expires = Date.now() + MENU_TTL;
+      for (const item of pendingTokens) {
+        if (skillShowActions.size >= MAX_SKILL_SHOW_ACTIONS) skillShowActions.delete(skillShowActions.keys().next().value!);
+        skillShowActions.set(item.token, { chatKey, messageId, proposalId: item.proposalId, digest: item.digest, expires });
+      }
+      skillMenus.delete(chatKey);
+      while (skillMenus.size >= MAX_SKILL_MENUS) skillMenus.delete(skillMenus.keys().next().value!);
+      skillMenus.set(chatKey, { proposalIds: shown.map(p => p.proposalId), expires });
+    } finally { if (!parentFlight) inFlightSkillSends.delete(flight); }
+  };
+  const sendSkillDetail = async (
+    chatKey: string, locale: Locale, p: SkillProposal, readOnly: boolean,
+    parentFlight?: SkillFlight,
+  ) => {
+    const flight = parentFlight ?? { chatKey, invalidated: false };
+    if (!parentFlight) inFlightSkillSends.add(flight);
+    try {
+      if (!isSkillFlightLive(flight)) return;
+      if (readOnly) log("skill_proposal_state_invalid");
+      const actionable = p.status === "pending" && Date.parse(p.expiresAt) > Date.now() && !readOnly && !skillProposalHasUnsafeControl(p);
+      // Store already validates and scans all material; show the ENTIRE proposal verbatim, split
+      // across plain-text chunks without rewriting Markdown. The button binds only after all sends succeed.
+      const details = formatSkillProposalDetails(p, locale, { commandPrefix: "/skills", telegramHint: true, actionable });
+      pruneSkillActions();
+      let token: string; do { token = randomBytes(8).toString("hex"); } while (skillActions.has(token));
+      const keyboard = actionable ? new InlineKeyboard().text(t(locale, "skillProposalApproveButton"), "sp:a:" + token).text(t(locale, "reviewRejectButton"), "sp:r:" + token) : undefined;
+      const messageId = await sendSkillChunks(flight, (readOnly ? t(locale, "skillProposalReadOnly") + "\n\n" : "") + details, keyboard);
+      if (messageId !== undefined && actionable && isSkillFlightLive(flight)) {
+        pruneSkillActions(); if (skillActions.size >= MAX_SKILL_ACTIONS) skillActions.delete(skillActions.keys().next().value!);
+        skillActions.set(token, { chatKey, messageId, proposalId: p.proposalId, digest: p.digest, expires: Date.now() + MENU_TTL });
+      }
+    } finally { if (!parentFlight) inFlightSkillSends.delete(flight); }
+  };
   bot.command("review", safe(async ctx => {
     const parts = argument(ctx).split(/\s+/).filter(Boolean), action = parts[0]?.toLowerCase() ?? "list", id = parts[1] ?? "";
     if (!(action === "list" && parts.length <= 1 || action === "run" && parts.length === 1 ||
@@ -781,6 +930,27 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   }));
   bot.command("skills", safe(async ctx => {
     const name = argument(ctx), options = manager.memoryOptions(), chatKey = key(ctx);
+    const parts = name.split(/\s+/).filter(Boolean), proposalAction = parts[0]?.toLowerCase();
+    if (proposalAction && ["proposals", "show", "approve", "reject"].includes(proposalAction)) {
+      if (!(proposalAction === "proposals" && parts.length === 1 || proposalAction === "show" && parts.length === 2 ||
+        proposalAction === "approve" && (parts.length === 2 || parts.length === 3) || proposalAction === "reject" && parts.length === 2)) {
+        await reply(ctx, ct(ctx, "skillProposalsUsage")); return;
+      }
+      const locale = resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(chatKey));
+      const id = parts[1] ?? "";
+      const result = proposalAction === "proposals" ? skillProposals.list() :
+        proposalAction === "show" ? skillProposals.show(resolveSkillId(chatKey, id)) :
+        proposalAction === "approve" ? skillProposals.approve(id, parts[2] ?? "") : skillProposals.reject(id);
+      if (result.kind === "error") { await reply(ctx, ct(ctx, skillProposalErrorKey(result))); return; }
+      if (proposalAction === "proposals") {
+        const proposals = result.proposals ?? [];
+        await sendSkillList(chatKey, locale, proposals, t(locale, proposals.length ? "skillProposalsTitle" : "skillProposalsEmpty"),
+          t(locale, "skillProposalsHint"), !!result.readOnly);
+      } else if (proposalAction === "show") {
+        if (result.proposal) await sendSkillDetail(chatKey, locale, result.proposal, !!result.readOnly);
+      } else await reply(ctx, ct(ctx, proposalAction === "approve" ? "skillProposalApproved" : "skillProposalRejected"));
+      return;
+    }
     const action = /^(draft|use)(?:\s+([\s\S]*))?$/.exec(name);
     if (action) {
       const locale = resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(chatKey));
@@ -932,11 +1102,11 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       for (const [token, action] of cronApproveActions) if (action.chatKey === chatKey) cronApproveActions.delete(token);
       for (const [token, action] of cronDeliveryActions) if (action.chatKey === chatKey) cronDeliveryActions.delete(token);
       invalidateCronShows(chatKey);
-      clearReviewChat(chatKey);
+      clearReviewChat(chatKey); clearSkillChat(chatKey);
       finalJobs.delete(chatKey);
       for (const [id, entry] of renderers) {
         if (entry.chatKey !== chatKey) continue;
-        void entry.renderer.dispose(true).catch(deliveryError); renderers.delete(id);
+        void entry.renderer.dispose(true).catch(deliveryError); renderers.delete(id); inFlightSkillSends.delete(entry.skillFlight);
       }
       await manager.deleteChat(chatKey, true);
       return; // No confirmation to the deleted topic or main chat.
@@ -1011,6 +1181,57 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   bot.on("callback_query:data", safe(async ctx => {
     const data = ctx.callbackQuery!.data!, chatKey = key(ctx);
     const ack = (text: string) => telegramRetry(() => ctx.answerCallbackQuery({ text }));
+    const skillShow = /^sp:s:([a-f0-9]{16})$/.exec(data);
+    if (skillShow) {
+      pruneSkillActions(); const token = skillShow[1]!, action = skillShowActions.get(token);
+      if (!action || action.chatKey !== chatKey || action.messageId !== ctx.callbackQuery!.message?.message_id) { await ack(ct(ctx, "skillProposalExpired")); return; }
+      skillShowActions.delete(token); // Every sp action is one-shot, including opening a stored revision.
+      const flight = { chatKey, invalidated: false };
+      inFlightSkillSends.add(flight);
+      try {
+        // Serialize edits and re-check live tokens: concurrent clicks may carry stale keyboards.
+        // Remove consumed buttons even when loading or digest validation subsequently fails.
+        try {
+          await ordered(chatKey, async () => {
+            if (!isSkillFlightLive(flight)) return;
+            const rows = (ctx.callbackQuery!.message?.reply_markup?.inline_keyboard ?? []).map(row => row.filter(button => {
+              if (!("callback_data" in button)) return true;
+              const match = /^sp:s:([a-f0-9]{16})$/.exec(button.callback_data);
+              if (!match) return true;
+              const remaining = skillShowActions.get(match[1]!);
+              return !!remaining && remaining.chatKey === chatKey && remaining.messageId === action.messageId && remaining.expires > Date.now();
+            })).filter(row => row.length);
+            await bot.api.editMessageReplyMarkup(parseChatKey(chatKey).chatId, action.messageId, { reply_markup: { inline_keyboard: rows } });
+          });
+        } catch (error) { deliveryError(error); }
+        if (!isSkillFlightLive(flight)) return;
+        const locale = resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(chatKey));
+        const result = skillProposals.show(action.proposalId);
+        if (result.kind === "error") {
+          const message = t(locale, skillProposalErrorKey(result));
+          await ack(message); if (isSkillFlightLive(flight)) await reply(ctx, message); return;
+        }
+        if (result.proposal?.proposalId !== action.proposalId || result.proposal.digest !== action.digest) {
+          await ack(t(locale, "skillProposalFingerprint")); return;
+        }
+        await ack(t(locale, "reviewOpened"));
+        if (!isSkillFlightLive(flight)) return;
+        await sendSkillDetail(chatKey, locale, result.proposal, !!result.readOnly, flight);
+      } finally { inFlightSkillSends.delete(flight); }
+      return;
+    }
+    const skillApproval = /^sp:([ar]):([a-f0-9]{16})$/.exec(data);
+    if (skillApproval) {
+      pruneSkillActions(); const token = skillApproval[2]!, action = skillActions.get(token);
+      if (!action || action.chatKey !== chatKey || action.messageId !== ctx.callbackQuery!.message?.message_id) { await ack(ct(ctx, "skillProposalExpired")); return; }
+      skillActions.delete(token); // Consume both choices before any await; full digest stays server-side.
+      const result = skillApproval[1] === "a" ? skillProposals.approve(action.proposalId, action.digest) : skillProposals.reject(action.proposalId, action.digest);
+      try { await bot.api.editMessageReplyMarkup(parseChatKey(chatKey).chatId, action.messageId, { reply_markup: { inline_keyboard: [] } }); }
+      catch (error) { deliveryError(error); }
+      await ack(ct(ctx, result.kind === "ok" ? "approvalSubmitted" : "skillProposalExpired"));
+      await reply(ctx, ct(ctx, result.kind === "error" ? skillProposalErrorKey(result) : skillApproval[1] === "a" ? "skillProposalApproved" : "skillProposalRejected")); return;
+    }
+    if (data.startsWith("sp:")) { await ack(ct(ctx, "skillProposalExpired")); return; }
     const reviewShow = /^rv:s:([a-f0-9]{16})$/.exec(data);
     if (reviewShow) {
       pruneReviewActions(); const token = reviewShow[1]!, action = reviewShowActions.get(token);
@@ -1166,7 +1387,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     abortPendingOperations: () => { stopping = true; batcher.dispose(); usageAbort.abort(); },
     outputQueueStats: () => ({ depths: new Map(outputQueueDepth), pending: pendingOutputCount, deliveries: deliveries.size }),
     dispose: async (timeoutMs = 5000) => {
-      stopping = true; batcher.dispose(); usageAbort.abort(); memoryActions.clear(); cronApproveActions.clear(); cronDeliveryActions.clear(); invalidateCronShows(); cronShows.clear(); reviewActions.clear(); reviewShowActions.clear(); reviewMenus.clear(); for (const entry of inFlightReviewSends) entry.invalidated = true; inFlightReviewSends.clear();
+      stopping = true; batcher.dispose(); usageAbort.abort(); memoryActions.clear(); cronApproveActions.clear(); cronDeliveryActions.clear(); invalidateCronShows(); cronShows.clear(); reviewActions.clear(); reviewShowActions.clear(); reviewMenus.clear(); skillActions.clear(); skillShowActions.clear(); skillMenus.clear(); for (const entry of inFlightSkillSends) entry.invalidated = true; inFlightSkillSends.clear(); for (const entry of inFlightReviewSends) entry.invalidated = true; inFlightReviewSends.clear();
       clearInterval(cronActionTimer); unsubscribe();
       const cleanup = Promise.allSettled([...inboundJobs.values(), ...(usageJob ? [usageJob] : []), ...(reviewJob ? [reviewJob] : []),
         ...[...renderers.values()].map(({ renderer }) => renderer.dispose()), ...deliveries, ...outputJobs.values(), ...finalJobs.values()]);

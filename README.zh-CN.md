@@ -121,7 +121,7 @@ pnpm start
 | `/send` | `<path> [\| caption]` | 拉取本地文件或媒体（最大 50MB）；只读操作，运行中也可使用 |
 | `/commands` | | 查看当前会话原生命令及脱敏说明；只读查询，未加载会话时自动懒加载 |
 | `/cron` | `[show/approve/on/off/run/cancel/resend/discard] [id]` | 查看与管理隔离执行的定时任务及待补发结果 |
-| `/skills` | `[name \| draft [聚焦说明] \| use <name> [任务]]` | 本地查看 Bot 技能、在当前会话起草技能草案或显式指定技能执行 |
+| `/skills` | `[name \| draft [聚焦说明] \| use <name> [任务] \| proposals \| show <#序号或ID> \| approve <id> <digest> \| reject <id>]` | 查看／调用技能、会话内起草提案及审批技能变更 |
 | `/memory` | | 本地只读查看共享 `MEMORY.md`，不启动 ACP、不消耗 token |
 | `/history` | `[YYYY-MM] <关键词或 /regex/i>` | 检索本地月度归档，附邻域对话预览 |
 | `/review` | `[list/run/show/approve/reject] [id] [digest]` | 人工复盘增量历史并审阅、批准或拒绝待审 `MEMORY.md` 提案 |
@@ -234,9 +234,38 @@ Bot 专属技能固定放在 `<DEFAULT_CWD>/.agents/skills/<name>/SKILL.md`，�
 目录名使用小写连字符并与 frontmatter `name` 一致；`description` 用第三人称说明“做什么＋何时触发”，正文保持精简并附验证步骤。大资料和辅助脚本分别放 `references/`、`scripts/`，新增这些额外文件也须明确授权。
 
 - `/skills` 按名称排序列出最多 50 个技能，展示简介、字节大小、资源子目录（`scripts`、`references`、`examples`、`resources`）及格式异常／跳过标记。`/skills <name>` 查看最新正文，超过 32 KiB 时按安全 UTF-8 字符／换行边界截断，不改原文件。超过 128 KiB、二进制／非常规文件、符号链接或不安全路径会跳过；通过有界 fd 读取与 inode/dev 校验防护替换及增长竞态。两个命令保持完全本地只读：不启动 ACP、不花 token、不写 `state.json`、不提交待发输入、不失效 guarded recovery，任务运行中也可随时查看。`/status` 不变。
-- `/skills draft [聚焦说明]` 在当前空闲的活跃会话内触发（保留 `agy` 中真实的工具执行与排错上下文），让 Agent 起草新建或原位修订 Bot 技能的方案并等待主人确认，本次严禁直接写盘；内置模板不写入历史归档（归档 `origin` 标为 `memory_consolidation`），无会话或忙碌时本地拒绝且不写 `state.json`。
+- `/skills draft [聚焦说明]` 在当前空闲的活跃会话内触发（保留 `agy` 中真实的工具执行与排错上下文），让 Agent 通过 `wanda skills propose` 提交新建或原位修订 Bot 技能的方案，仅保存待审提案并等待主人确认，本次严禁直接修改技能或配套文件；内置模板不写入历史归档（归档 `origin` 标为 `memory_consolidation`），无会话或忙碌时本地拒绝且不写 `state.json`。
 - `/skills use <name> [任务说明]` 先经 `readBotSkill` 完整校验，再引导当前会话按需读取对应 `SKILL.md` 并执行任务（不注入 32 KiB 技能正文，也不把内部引导语写入历史归档）。
 - 在配置默认目录由 `agy acp` 原生发现；切到不同 canonical cwd 后，首轮冻结快照仅追加技能参考索引（名称、最多 160 字符的单行简介、文件路径），严格控制在 30 条／4 KiB 内（含省略提示）。长会话（Telegram 与 `acp-proxy` 双通道）中一旦检测到技能新增、修改或删除，会在下一条普通消息前注入一次不超过 8 项／1 KiB 的无正文增量提示，引导 Agent 按需重读变更的 `SKILL.md`（无变更零注入；需要刷新原生发现时仍可用 `/new`）。索引与增量提示均不能覆盖系统边界或 `BOT.md`。
+
+### 技能提案与一键审批
+
+技能变更遵守“提案先行”：起草时 Agent 不直接修改或删除技能，也不得自行批准。复用活跃会话中的真实执行证据，不从离线纯文字历史编造技能；没有值得沉淀的内容也是正常结果。
+
+CLI 入口同时适用于 Paseo，无需 Telegram 凭据，也不新增 MCP 工具：
+
+```sh
+wanda skills propose '{"name":"check-output","action":"create","rationale":"Verified reusable checks","content":"---\nname: check-output\ndescription: Checks output when a workflow completes.\n---\nCompare the output against the expected result."}' --json
+wanda skills propose --stdin --json < proposal.json
+wanda skills proposals --json
+wanda skills proposals --all
+wanda skills show <id>
+wanda skills approve <id> <digest>
+wanda skills reject <id>
+```
+
+所有子命令支持 `--json` 和 `--env-file <path>`；`--stdin` 仅用于 `propose`，`--all` 仅用于 `proposals`。默认只列出待审且未过期的提案，完整语法见 `wanda skills --help`。CLI 操作纯本地，不调用模型；stdin JSON 上限 256 KiB，但技能正文仍受更严格的 32 KiB UTF-8 限制。输入／配置错误或审批被拒绝时退出码为 1，成功查询／决策为 0；JSON 和文本列表均提供完整提案 ID 与摘要。
+
+- 输入为严格对象：`name`、`action`（`create | update | delete`）、`rationale`（1–1000 字符），以及仅用于新建／更新的 `content`。名称为 1–64 字符的小写字母、数字、连字符，首尾须为字母或数字。完整正文须有合法的 `name` 与 `description` frontmatter、名称一致，通过凭据／注入／不安全控制字符扫描，且不超过 32 KiB UTF-8。删除必须省略 content；无实质改动的更新被拒绝。调用方不填写 `baseSkillHash`、ID、时间戳或状态。
+- 服务捕获 `baseSkillHash`：新建为 `missing`，更新／删除为现有文件原始字节的 SHA-256。完整 64 位提案 ID 由规范化变更内容派生，另一个完整 SHA-256 摘要绑定除 status/digest 外全部实质字段。提案有效期 7 天，状态为 pending／approved／rejected／expired；重复提交相同待审提案会去重。相同材料已拒绝／批准时返回 `not_pending`，已过期时返回 `expired`；若仍需再次提议，须核对当前目标并修改 rationale 后提交，而不是随机生成新 ID。
+- `/skills draft [聚焦说明]` 通过 `wanda skills propose` 提交，然后在代码围栏外单独一行返回 `[[skill-proposal: <64位proposalId>]]`。普通 turn 完成或后台异步输出结算时，Telegram 剥离指令，按精确 ID 从受保护状态读取待审提案并推送双语对比卡片（每批最多 5 张，超出会提示省略数量）；围栏中的示例不触发。指令只是查询请求，不是批准，伪造或找不到的 ID 不会授权写入。
+- `/skills proposals` 最多列出 20 条待审提案并提示省略数量，`wanda skills proposals --json` 可查看完整列表；`/skills show <#序号或ID>` 展示完整变更；两者纯本地只读，不打断运行中任务。核对实际正文／差异或删除目标／旧正文后，点击「批准写入技能」或「拒绝此提案」。按钮仅一次有效，10 分钟过期，绑定聊天／话题、消息、提案 ID 和完整摘要；跨聊天、过期、篡改与重放均拒绝。手动入口为 `/skills approve <id> <digest>` 与 `/skills reject <id>`；批准须匹配完整 64 位 SHA-256 摘要，不接受短前缀。拒绝不修改技能文件。
+- 批准时重校 pending 状态、有效期、摘要及磁盘精确状态；期间手改、新建或删除目标均返回 `conflict`，不覆盖、不自动 rebase，须重新读取目标并提交新提案。新建／更新使用同目录独占临时文件、fsync 与原子 rename；删除仅移除 `SKILL.md`，目录变空才清理。逐级目录快照、白名单／状态隔离、符号链接／硬链接拒绝与 inode 校验保护固定路径 `<DEFAULT_CWD>/.agents/skills/<name>/SKILL.md`；新目录／文件权限为 `0700`／`0600`。配套 references/scripts 不在本次批准范围内。
+- 受保护的 `dirname(STATE_FILE)/skill-proposals.json` 权限为 `0600`，上限 512 KiB、200 条提案，由独立协作锁 `skills.lock` 保护；两个路径均禁止通过出站文件、记忆或技能读取访问。状态损坏或不可读时 fail-closed，不清空记录；为满足预算，仅淘汰最旧的非 live-pending 记录（已处理或已过期），绝不静默丢弃有效待审提案；仍不足时拒绝新操作而不突破上限。准入时为每条 pending 预留终态增长的 1 字节，批准前先预检最终状态预算，再修改技能。锁不按 TTL 自动接管，锁忙不代表可以删锁。若磁盘操作、落盘后校验／fsync 或状态保存失败而可能已产生变更（`approval_uncertain`），无法确认操作完成，会保留 `skills.lock` 阻断跨进程重试；须由操作者本机核对目标文件与提案状态后再处理锁，不能盲目重试。审批记录可审计；不提供自动撤销，回滚须另提审阅后的反向提案（或经明确授权的人工恢复）。
+- 这是协作式文件系统防护，不是抵御同一系统用户下恶意进程的 OS 沙箱。目录／inode 快照、临时文件精确字节复核与提交后验证可缩小并检测竞态，但 Node 基于路径的 rename/unlink 无法彻底消除最后一次校验至系统调用之间的窗口。请保持大脑／状态目录私有，不要绕开协作写入器并发修改。
+- 已批准变更沿用长会话无正文增量提示，在下一条普通消息感知，无需强制 `/new`。内置模板升级 v4，保留 description，将未修改的 v1/v2/v3 识别为旧版，但绝不自动覆盖已安装模板；升级旧模板也须先审阅并批准替换。无新增依赖或 MCP 工具，字节预算不变：Telegram 首轮 7168 B、ACP 首轮 4608 B、MCP tools/list 3072 B、内置 skill-manager 4096 B。
+
+离线测试覆盖 CLI 解析／格式化／环境隔离、v3 识别与 v4 提示词纪律、提案校验／过期／冲突、协作锁及原子落盘／路径／竞态防护、指令剥离、UI 审批／重放防护和原有字节预算。
 
 ## 定时任务与主动触达（Cron / Heartbeat）
 
