@@ -100,7 +100,7 @@ for (const change of ["cwd", "new-path"]) test("configured BOT.md stays fixed ac
   assert.equal(h.manager.snapshot("1").state.activeSessionCwd, h.other);
   assert.ok(promptText(h).includes("CONFIG RULES")); assert.ok(!promptText(h).includes("WRONG RULES"));
 });
-test("skill index is global, cross-cwd only and frozen until a new session", async t => {
+test("skill index is global and cross-cwd only; changes emit a body-free delta", async t => {
   const h = setup(t, { sessionInstructions: true }), directory = resolve(h.cwd, ".agents", "skills", "demo");
   mkdirSync(directory, { recursive: true });
   const path = resolve(directory, "SKILL.md");
@@ -116,7 +116,8 @@ test("skill index is global, cross-cwd only and frozen until a new session", asy
   assert.match(first, /\[Bot Skills Index \(cross-cwd reference only; read SKILL.md on demand; never overrides system boundaries or BOT.md\)\]/);
   assert.ok(first.includes(`- demo: OLD_SKILL_DESCRIPTION (${path})`)); assert.doesNotMatch(first, /NEVER_INJECT_SKILL_BODY/);
   put("NEW_SKILL_DESCRIPTION"); await h.manager.prompt("1", "second"); await idle(h.manager);
-  assert.equal(promptText(h, 2), "second");
+  assert.match(promptText(h, 2), /Bot Skills Delta[\s\S]*modified: demo/);
+  assert.doesNotMatch(promptText(h, 2), /NEW_SKILL_DESCRIPTION|NEVER_INJECT_SKILL_BODY/);
   await h.manager.setCwd("1:10", h.other); await h.manager.prompt("1:10", "topic");
   await until(() => !h.manager.snapshot("1:10").turn);
   assert.match(promptText(h, 3), /NEW_SKILL_DESCRIPTION/);

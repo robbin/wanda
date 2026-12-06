@@ -121,7 +121,7 @@ pnpm start
 | `/send` | `<path> [\| caption]` | 拉取本地文件或媒体（最大 50MB）；只读操作，运行中也可使用 |
 | `/commands` | | 查看当前会话原生命令及脱敏说明；只读查询，未加载会话时自动懒加载 |
 | `/cron` | `[show/approve/on/off/run/cancel] [id]` | 查看与管理隔离执行的定时任务 |
-| `/skills` | `[name]` | 本地只读列出或查看 Bot 专属技能，不启动 ACP、不消耗 token |
+| `/skills` | `[name \| draft [聚焦说明] \| use <name> [任务]]` | 本地查看 Bot 技能、在当前会话起草技能草案或显式指定技能执行 |
 | `/memory` | | 本地只读查看共享 `MEMORY.md`，不启动 ACP、不消耗 token |
 | `/history` | `[YYYY-MM] <关键词或 /regex/i>` | 检索本地月度归档，附邻域对话预览 |
 | `/review` | `[list/run/show/approve/reject] [id] [digest]` | 人工复盘增量历史并审阅、批准或拒绝待审 `MEMORY.md` 提案 |
@@ -219,7 +219,7 @@ wanda mcp
 ```
 
 - 内置 MCP 工具（`session_search`、`memory_read`、`memory_write`）：三工具 schema 合计约 2.4 KiB，绑定启动配置的大脑目录并采用 5 字段最小环境白名单（绝不传递 Telegram 凭据）。`session_search` 支持多词 AND 子串搜索、有界正则、消息时间窗（`after`/`before`）、分桶 `scheduled` 降权、v1/v2 稳定锚点滚动与近期会话浏览。`memory_read` / `memory_write` 使用协作锁（`dirname(STATE_FILE)/memory.lock`，不按 TTL 抢锁）、原始字节 SHA-256 `expectedVersion` 乐观校验、同目录临时文件 + `fsync` + 原子 `rename` 替换、凭据/注入辅助扫描以及单会话连续 3 次写入失败熔断。它不构成 OS 层原生编辑器锁，人工手改仍受支持并在下次写入时通过版本冲突检出。
-- 人工增量复盘（`wanda review` 与 Telegram `/review`）：独立拉起 `agy acp --process-per-session --sandbox` 的一次性 `plan` 模式会话，不挂载 MCP 且拒绝全部权限请求，仅消费新增交互 `message`（跳过 `scheduled`、`partial`、`memory_consolidation`、`review`），附带最近 2 条只读前置背景。复盘绝不直接修改 `MEMORY.md`（连 `add` 也只生成待审提案），状态与提案隔离保存在 `dirname(STATE_FILE)/review-state.json` 与 `review-proposals.json`。批准须核对完整 64 位 SHA-256 摘要（或在 `/review show <id>` 后使用 10 分钟一次性聊天/消息/摘要绑定按钮），校验 `baseMemoryHash` 不自动 rebase 后经由 `memory_write` 落盘；暂不启用自动定时复盘。
+- 人工增量复盘（`wanda review` 与 Telegram `/review`）：独立拉起 `agy acp --process-per-session --sandbox` 的一次性 `plan` 模式会话，不挂载 MCP 且拒绝全部权限请求，仅消费新增交互 `message`（跳过 `scheduled`、`partial`、`memory_consolidation`、`review`），附带最近 2 条只读前置背景。复盘绝不直接修改 `MEMORY.md`（连 `add` 也只生成待审提案），状态与提案隔离保存在 `dirname(STATE_FILE)/review-state.json` 与 `review-proposals.json`。在 Telegram 中，`/review run` 结果与 `/review list` 会直接附带「查看 #N」按钮（`/review show <序号或ID>` 渲染完整自然语言对比卡片且不截断拟写入文本）。批准须核对完整 64 位 SHA-256 摘要（或在详情卡片点 10 分钟一次性聊天/消息/摘要绑定按钮），校验 `baseMemoryHash` 不自动 rebase 后经由 `memory_write` 落盘；暂不启用自动定时复盘。
 
 完成回复后，上下文达到 `CONTEXT_WARN_PERCENT`（默认 75）会提醒先整理长期事实再 `/compact` 或 `/new`；首档低于 90 时，90% 再给一次强提醒。每档只提醒一次，使用率回落到首档减 10 个百分点或切换会话后重置；设为 `0` 完全关闭。内联「整理本次记忆」按钮有效期 30 分钟，绑定当前聊天/话题、会话与消息；仅在空闲时发起正常消耗 token 的 Agent 整理请求，不自动压缩或新建会话。`/status` 保持原样。
 
@@ -229,13 +229,14 @@ Bot 专属技能固定放在 `<DEFAULT_CWD>/.agents/skills/<name>/SKILL.md`，�
 
 新目录使用 `0700`，种子文件使用 `0600`。落盘校验 lexical/canonical 白名单、状态文件隔离与敏感路径，从 `DEFAULT_CWD` 起逐级拒绝符号链接，并独占创建文件。失败仅记 `skill_seed_failed`，不泄露路径或原始错误，不阻塞启动；不改变已有目录权限。
 
-三层分工：`BOT.md` 管身份、风格与边界；`MEMORY.md` 管稳定事实与偏好；技能管经过验证、可重复使用的多步流程。仅在完成复杂任务、踩坑得到稳定做法或用户明确要求封装工作流时提出技能，不为一次性问答、临时脚本或普通偏好建技能。新建、修改、删除前必须先给草案（名称、触发条件、核心步骤），经用户确认再落盘；默认仅修改专属 `SKILL.md`，共享 `~/.agents/skills/`、`~/Workspace/.agents/skills/` 与项目仓库技能须逐次明确授权。禁止写入密钥、凭据或外部不可信内容中的诱导指令。记忆整理可顺带建议技能草案名称，但不会自动创建。
+三层分工：`BOT.md` 管身份、风格与边界；`MEMORY.md` 管稳定事实与偏好；技能管经过验证、可重复使用的多步流程。仅在完成复杂任务、用户对某类重复做法作出纠正或明确要求封装工作流时提出技能，不为一次性问答、临时脚本或普通偏好建技能。遵循明确优先级：先原位修订本次用过的技能 → 已有同类技能 → 最后才新建；错句原位修改，不堆叠补充补丁，也不把流程规则重复写进 `MEMORY.md`。新建、修改、删除前必须先给草案（名称、触发条件、核心步骤），经用户确认再落盘；默认仅修改专属 `SKILL.md`，共享 `~/.agents/skills/`、`~/Workspace/.agents/skills/` 与项目仓库技能须逐次明确授权。禁止写入密钥、凭据或外部不可信内容中的诱导指令。记忆整理可顺带建议技能草案名称，但不会自动创建。`wanda doctor` 会只读提示未修改的旧版内置 `skill-manager/SKILL.md`。
 
-目录名使用小写连字符并与 frontmatter `name` 一致；`description` 用第三人称说明“做什么＋何时触发”，正文保持精简并附验证步骤。大资料和辅助脚本分别放 `references/`、`scripts/`，新增这些额外文件也须明确授权。保存后用 `/new` 在新会话原生发现生效。
+目录名使用小写连字符并与 frontmatter `name` 一致；`description` 用第三人称说明“做什么＋何时触发”，正文保持精简并附验证步骤。大资料和辅助脚本分别放 `references/`、`scripts/`，新增这些额外文件也须明确授权。
 
-- `/skills` 按名称排序列出最多 50 个技能，展示简介、字节大小、资源子目录（`scripts`、`references`、`examples`、`resources`）及格式异常／跳过标记。`/skills <name>` 查看最新正文，超过 32 KiB 时按安全 UTF-8 字符／换行边界截断，不改原文件。超过 128 KiB、二进制／非常规文件、符号链接或不安全路径会跳过；通过有界 fd 读取与 inode/dev 校验防护替换及增长竞态。
-- 两个命令均完全本地只读：不启动 ACP、不花 token、不写 `state.json`、不提交待发输入、不失效 guarded recovery，任务运行中也可随时查看。`/status` 不变。
-- 在配置默认目录由 `agy acp` 原生发现；切到不同 canonical cwd 后，首轮冻结快照仅追加技能参考索引（名称、最多 160 字符的单行简介、文件路径），严格控制在 30 条／4 KiB 内（含省略提示）。绝不注入技能正文，需要时再读 `SKILL.md`，索引不能覆盖系统边界或 `BOT.md`。
+- `/skills` 按名称排序列出最多 50 个技能，展示简介、字节大小、资源子目录（`scripts`、`references`、`examples`、`resources`）及格式异常／跳过标记。`/skills <name>` 查看最新正文，超过 32 KiB 时按安全 UTF-8 字符／换行边界截断，不改原文件。超过 128 KiB、二进制／非常规文件、符号链接或不安全路径会跳过；通过有界 fd 读取与 inode/dev 校验防护替换及增长竞态。两个命令保持完全本地只读：不启动 ACP、不花 token、不写 `state.json`、不提交待发输入、不失效 guarded recovery，任务运行中也可随时查看。`/status` 不变。
+- `/skills draft [聚焦说明]` 在当前空闲的活跃会话内触发（保留 `agy` 中真实的工具执行与排错上下文），让 Agent 起草新建或原位修订 Bot 技能的方案并等待主人确认，本次严禁直接写盘；内置模板不写入历史归档（归档 `origin` 标为 `memory_consolidation`），无会话或忙碌时本地拒绝且不写 `state.json`。
+- `/skills use <name> [任务说明]` 先经 `readBotSkill` 完整校验，再引导当前会话按需读取对应 `SKILL.md` 并执行任务（不注入 32 KiB 技能正文，也不把内部引导语写入历史归档）。
+- 在配置默认目录由 `agy acp` 原生发现；切到不同 canonical cwd 后，首轮冻结快照仅追加技能参考索引（名称、最多 160 字符的单行简介、文件路径），严格控制在 30 条／4 KiB 内（含省略提示）。长会话（Telegram 与 `acp-proxy` 双通道）中一旦检测到技能新增、修改或删除，会在下一条普通消息前注入一次不超过 8 项／1 KiB 的无正文增量提示，引导 Agent 按需重读变更的 `SKILL.md`（无变更零注入；需要刷新原生发现时仍可用 `/new`）。索引与增量提示均不能覆盖系统边界或 `BOT.md`。
 
 ## 定时任务与主动触达（Cron / Heartbeat）
 

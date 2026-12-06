@@ -16,6 +16,7 @@ import { prepareOutboundFile, extractOutboundFiles, type OutboundFile } from "./
 import { applySessionInstructions, buildSessionInstructions } from "./instructions.js";
 import { appendHistory, type HistoryOrigin } from "./history.js";
 import type { MemoryOptions } from "./memory.js";
+import { snapshotBotSkills, formatSkillDeltaNotice, type SkillSnapshot } from "./skills.js";
 import { Recovery, type RecoveryOptions } from "./recovery.js";
 import { AsyncOutputBuffer, type AsyncOutputOptions } from "./async-output.js";
 export type { PendingQuestion } from "./questions.js";
@@ -61,6 +62,8 @@ const RESERVED_COMMANDS = new Set([
 interface Runtime {
   state: ChatState; loaded: boolean; options: AcpConfigOption[]; version: number; tracker: TurnTracker;
   archiveOrigin: HistoryOrigin; // Original turn source; retained for automatic continuation, never persisted.
+  skillSnapshot?: SkillSnapshot; // Session-local, never part of state schema v1.
+  skillSnapshotPending?: SkillSnapshot; skillSnapshotEpoch: number;
   contextUsage?: ContextUsage; contextWarnTier: 0 | 1 | 2; lastTurnUsage?: unknown; availableCommands: Map<string, AvailableCommand>;
   commandsReady: boolean; commandsWaiters: Set<() => void>;
 }
@@ -219,7 +222,7 @@ export class SessionManager {
           Object.assign(state, parent[field] !== undefined ? { [field]: parent[field] } : {});
         }
       }
-      r = { state, loaded: false, options: [], version: 0, archiveOrigin: "interactive", contextWarnTier: 0, availableCommands: new Map(), commandsReady: false, commandsWaiters: new Set(), tracker: new TurnTracker((turn, start) => {
+      r = { state, loaded: false, options: [], version: 0, skillSnapshotEpoch: 0, archiveOrigin: "interactive", contextWarnTier: 0, availableCommands: new Map(), commandsReady: false, commandsWaiters: new Set(), tracker: new TurnTracker((turn, start) => {
         if (start) this.watch.track(turn.sessionId);
         this.emit({ kind: start ? "turn-start" : "turn-update", chatKey, turn });
       }, (turn, outcome) => {
@@ -272,6 +275,7 @@ export class SessionManager {
   // Invalidate synchronously, before queued controls, downloads or other awaits.
   userInput(chatKey: string): void { this.recovery.invalidate(chatKey, this.runtimes.get(chatKey)?.state.activeSessionId); }
   private clearMetadata(r: Runtime): void {
+    r.skillSnapshot = undefined; r.skillSnapshotPending = undefined; r.skillSnapshotEpoch++;
     r.contextWarnTier = 0; r.contextUsage = undefined; r.lastTurnUsage = undefined; r.availableCommands = new Map();
     r.commandsReady = false;
     for (const done of [...r.commandsWaiters]) done();
@@ -393,6 +397,7 @@ export class SessionManager {
       for (const update of this.earlyMetadata.get(session.sessionId)?.values() ?? []) this.metadata(r, update);
       this.earlyMetadata.delete(session.sessionId);
       this.save(chatKey, r); r.loaded = true;
+      r.skillSnapshot = !isNew && this.sessionInstructionsEnabled ? snapshotBotSkills(this.memoryOptions()) : undefined;
     }
     catch (error) { r.loaded = false; throw error; }
   }
@@ -405,14 +410,23 @@ export class SessionManager {
       }
     }
   }
-  async prompt(chatKey: string, content: string | PromptContentBlock[]): Promise<void> {
+  async prompt(chatKey: string, content: string | PromptContentBlock[], archiveText?: string): Promise<void> {
     this.userInput(chatKey);
     // Queue only session acquisition + synchronous registration, never the prompt response.
     return this.guarded(chatKey, async gen => {
       const r = this.runtime(chatKey);
       await this.ensure(r, chatKey, gen); this.checkGeneration(chatKey, gen);
-      this.startPrompt(chatKey, r, content);
+      this.startPrompt(chatKey, r, content, { archiveText });
     }, undefined);
+  }
+  promptSkillDraft(chatKey: string, expectedSessionId: string, prompt: string, archiveText: string): Promise<"started" | "busy" | "expired"> {
+    return this.guarded(chatKey, async () => {
+      const r = this.runtimes.get(chatKey);
+      if (!r?.loaded || r.state.activeSessionId !== expectedSessionId) return "expired";
+      if (r.tracker.activeTurn) return "busy";
+      this.startPrompt(chatKey, r, prompt, { archiveText, origin: "memory_consolidation" });
+      return "started";
+    }, "expired");
   }
   promptMemory(chatKey: string, expectedSessionId: string, prompt: string): Promise<"started" | "busy" | "expired"> {
     return this.guarded(chatKey, async gen => {
@@ -434,6 +448,14 @@ export class SessionManager {
       !(typeof content === "string" && /^\s*\//.test(content)));
     const inject = this.sessionInstructionsEnabled && options?.injectInstructions !== false && r.state.sessionInstructionsPending === true &&
       !(typeof content === "string" && /^\/compact(?:\s|$)/i.test(content));
+    // Suppress duplicate deltas while an earlier pipe write is still pending. Only
+    // a contiguous chain of acknowledged writes may advance the committed baseline.
+    const previousSkills = r.skillSnapshotPending ?? r.skillSnapshot, skillEpoch = r.skillSnapshotEpoch;
+    const checkSkills = this.sessionInstructionsEnabled && options?.injectInstructions !== false &&
+      !/^\s*(?:\/|\[System Auto-Recovery\])/.test(originalText);
+    const currentSkills = inject || checkSkills ? snapshotBotSkills(this.memoryOptions()) : undefined;
+    const delta = !inject && currentSkills && previousSkills ? formatSkillDeltaNotice(previousSkills, currentSkills) : undefined;
+    const nextSkills = inject || !previousSkills || delta ? currentSkills : undefined;
     if (inject) {
       const { text, customSkipped, memorySkipped, memoryTruncated } = buildSessionInstructions({ defaultCwd: this.config.defaultCwd,
         allowedRoots: this.config.allowedCwdRoots, stateFile: this.config.stateFile,
@@ -442,13 +464,25 @@ export class SessionManager {
       if (memorySkipped) log("memory_skipped");
       if (memoryTruncated) log("memory_truncated");
       content = applySessionInstructions(content, text);
-    }
+    } else if (delta) content = applySessionInstructions(content, delta);
     this.asyncOutput.flush(chatKey);
     const origin = options?.origin ?? "interactive";
     // Steering input has its own source, but cannot relabel the aggregate assistant reply.
     // Set before prompt/registration callbacks; resets, failures and cancellation keep it too.
     if (!r.tracker.activeTurn) r.archiveOrigin = origin;
-    const { rpcId, promise } = this.client.prompt(r.state.activeSessionId!, content);
+    const sessionId = r.state.activeSessionId!;
+    const clearPendingSkills = () => { if (nextSkills && r.skillSnapshotPending === nextSkills) r.skillSnapshotPending = undefined; };
+    if (nextSkills) r.skillSnapshotPending = nextSkills;
+    let request: ReturnType<AcpClient["prompt"]>;
+    try {
+      request = this.client.prompt(sessionId, content, { onSent: () => {
+        // A late write callback must not repopulate a reset/deleted/replaced session.
+        if (nextSkills && r.loaded && r.skillSnapshotEpoch === skillEpoch && r.skillSnapshot === previousSkills)
+          r.skillSnapshot = nextSkills;
+        clearPendingSkills();
+      } });
+    } catch (error) { clearPendingSkills(); throw error; }
+    const { rpcId, promise } = request;
     if (archive) this.archive(chatKey, "user", "message", archiveText, undefined, origin);
     const turn = r.tracker.register(r.state.activeSessionId!, rpcId);
     if (inject) {
@@ -461,6 +495,7 @@ export class SessionManager {
       if (r.tracker.activeTurn === turn && result.usage !== undefined) r.lastTurnUsage = result.usage;
       r.tracker.settle(rpcId, false, result.stopReason === "cancelled");
     }, error => {
+      clearPendingSkills(); // Also covers clients that fail before a write acknowledgement.
       if (r.tracker.activeTurn === turn && error instanceof AcpRpcError) turn.failureKind = error.kind;
       r.tracker.settle(rpcId, true);
     });

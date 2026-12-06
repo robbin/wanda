@@ -68,7 +68,7 @@ for (const locale of ["en", "zh"] as const) test("skills during a running turn p
   const turn = h.manager.snapshot("1").turn!, entry = watch["entries"].get(turn.sessionId)!, activity = entry.activity;
   const state = readFileSync(h.stateFile), sent = h.sent.length;
   now += 900;
-  for (const command of ["/skills", "/skills demo", "/skills missing", "/skills ../bad"]) {
+  for (const command of ["/skills", "/skills demo", "/skills missing", "/skills ../bad", "/skills draft", "/skills use", "/skills use missing", "/skills use ../bad"]) {
     await h.message(command); assert.equal(entry.activity, activity); assert.equal(entry.recoverySuspended, false);
     assert.equal(h.manager.snapshot("1").turn, turn); assert.deepEqual(readFileSync(h.stateFile), state);
   }
@@ -78,7 +78,7 @@ for (const locale of ["en", "zh"] as const) test("skills during a running turn p
 });
 test("skills never flush queued input and are reserved against native passthrough", async t => {
   const h = mockTelegram(t, {}, "normal", { messageBatchMs: 60_000 }); put(h.cwd);
-  await h.message("pending input"); await h.message("/skills"); await h.message("/skills demo");
+  await h.message("pending input"); await h.message("/skills"); await h.message("/skills demo"); await h.message("/skills use");
   assert.equal(h.launches(), 0); assert.equal(h.sent.length, 0);
   assert.equal(await h.manager.nativeCommand("1", "/skills"), false);
   assert.equal(await h.manager.nativeCommand("1", "/SKILLS demo"), false); assert.equal(h.launches(), 0);

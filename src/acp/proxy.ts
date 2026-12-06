@@ -8,7 +8,7 @@ import { loadBrainConfig, sanitizeChildEnv, type BrainConfig } from "../config.j
 import { log, setLogStream } from "../logger.js";
 import { appendHistory, MAX_HISTORY_TEXT_CHARS, type HistoryKind } from "../bridge/history.js";
 import { applySessionInstructions, buildSessionInstructions } from "../bridge/instructions.js";
-import { seedSkillManager } from "../bridge/skills.js";
+import { seedSkillManager, snapshotBotSkills, formatSkillDeltaNotice, type SkillSnapshot } from "../bridge/skills.js";
 import { stopProcessGroup } from "./process-group.js";
 import { MAX_FRAME_BYTES } from "./transport.js";
 import type { PromptContentBlock, RpcId } from "./types.js";
@@ -62,11 +62,12 @@ export async function writeSerial(output: Writable, data: string | Buffer): Prom
     } catch (error) { failed(error as Error); }
   });
 }
-export async function forwardNdjson(input: Readable, output: Writable, transform: (frame: string) => string): Promise<void> {
+export async function forwardNdjson(input: Readable, output: Writable, transform: (frame: string) => string, onForward?: () => void): Promise<void> {
   for await (const frame of ndjsonFrames(input)) {
     const next = transform(frame);
     if (Buffer.byteLength(next) > MAX_FRAME_BYTES) throw new Error("frame_too_large");
     await writeSerial(output, next);
+    onForward?.();
   }
 }
 async function forwardRaw(input: Readable, output: Writable): Promise<void> {
@@ -85,7 +86,7 @@ function boundedSet<K, V>(map: Map<K, V>, key: K, value: V): void {
   map.delete(key); map.set(key, value);
   if (map.size > MAX_TRACKED_SESSIONS) map.delete(map.keys().next().value!);
 }
-interface Session { cwd: string; instructionsPending: boolean }
+interface Session { cwd: string; instructionsPending: boolean; skillSnapshot?: SkillSnapshot }
 interface PendingSession { cwd: string; sessionId?: string; restore: boolean }
 interface ActivePrompt { sessionId: string; cwd: string; text: string }
 
@@ -113,7 +114,9 @@ export class AcpProxy {
     if (this.current.get(prompt.sessionId) === id) this.current.delete(prompt.sessionId);
     if (prompt.text.trim()) this.archive(prompt.sessionId, prompt.cwd, "assistant", prompt.text, partial ? "partial" : "message");
   }
-  upstream = (frame: string): string => {
+  // The stdio pump defers commit until write+drain succeed; pure interception callers
+  // treat the returned frame as forwarded. No per-request snapshot queue is retained.
+  upstream = (frame: string, onForward: (commit: () => void) => void = commit => commit()): string => {
     const message = parse(frame), params = object(message?.params);
     if (!message || message.jsonrpc !== "2.0" || !params || "result" in message || "error" in message) return frame;
     const id = message.id, sessionId = params.sessionId;
@@ -147,16 +150,25 @@ export class AcpProxy {
     const rawUserText = typeof content === "string" ? content : content.map(b =>
       b.type === "text" ? b.text : b.type === "image" ? "[image]" : "[attachment]").join("\n");
     let forwarded = frame;
+    const currentSkills = snapshotBotSkills(this.brain), previousSkills = session.skillSnapshot;
+    let instructionText: string | undefined;
     if (session.instructionsPending) {
       const instructions = buildSessionInstructions({ ...this.brain, sessionCwd: session.cwd, channel: "acp" });
       if (instructions.customSkipped) log("bot_instructions_skipped");
       if (instructions.memorySkipped) log("memory_skipped");
       if (instructions.memoryTruncated) log("memory_truncated");
-      const prompt = applySessionInstructions(content as string | PromptContentBlock[], instructions.text);
+      instructionText = instructions.text;
+    } else if (previousSkills && currentSkills) instructionText = formatSkillDeltaNotice(previousSkills, currentSkills);
+    if (instructionText) {
+      const prompt = applySessionInstructions(content as string | PromptContentBlock[], instructionText);
       forwarded = JSON.stringify({ ...message, params: { ...params, prompt } }) + (frame.endsWith("\r\n") ? "\r\n" : frame.endsWith("\n") ? "\n" : "");
       if (Buffer.byteLength(forwarded) > MAX_FRAME_BYTES) throw new Error("frame_too_large");
-      session.instructionsPending = false;
     }
+    onForward(() => {
+      if (this.sessions.get(sessionId) !== session) return;
+      session.instructionsPending = false;
+      if (currentSkills && session.skillSnapshot === previousSkills) session.skillSnapshot = currentSkills;
+    });
     if (this.config.historyArchiveEnabled) {
       this.archive(sessionId, session.cwd, "user", rawUserText, "message");
       if (rpcId(id)) {
@@ -188,7 +200,8 @@ export class AcpProxy {
         // load/resume may return {}; the requested id remains authoritative.
         const sessionId = pending.restore ? pending.sessionId : result?.sessionId;
         if (!("error" in message) && result && typeof sessionId === "string") {
-          boundedSet(this.sessions, sessionId, { cwd: pending.cwd, instructionsPending: !pending.restore });
+          boundedSet(this.sessions, sessionId, { cwd: pending.cwd, instructionsPending: !pending.restore,
+            skillSnapshot: pending.restore ? snapshotBotSkills(this.brain) : undefined });
         }
       }
       this.finish(message.id, "error" in message || result?.stopReason === "cancelled");
@@ -266,7 +279,11 @@ export async function runProxy(args: string[], env: NodeJS.ProcessEnv = process.
   // not prevent shutdown while the final parent frame is waiting for drain.
   const inputEnded = () => { void stop(); };
   process.stdin.once("end", inputEnded); process.stdin.once("close", inputEnded);
-  const input = guard(forwardNdjson(process.stdin, child.stdin!, proxy.upstream).then(() => stop()), true);
+  let commitUpstream: (() => void) | undefined;
+  const input = guard(forwardNdjson(process.stdin, child.stdin!, frame => {
+    commitUpstream = undefined;
+    return proxy.upstream(frame, commit => { commitUpstream = commit; });
+  }, () => { commitUpstream?.(); commitUpstream = undefined; }).then(() => stop()), true);
   const output = guard(forwardNdjson(child.stdout!, process.stdout, proxy.downstream));
   const errors = guard(forwardRaw(child.stderr!, process.stderr));
   try {

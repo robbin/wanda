@@ -26,7 +26,7 @@ function errorKind(message: string, data: unknown): AcpErrorKind {
 }
 
 export const MAX_LATE_HANDLERS = 256;
-export interface AcpCallOptions { signal?: AbortSignal; timeoutMs?: number; resetOnTimeout?: boolean; onLateResult?: (result: unknown) => void }
+export interface AcpCallOptions { signal?: AbortSignal; timeoutMs?: number; resetOnTimeout?: boolean; onLateResult?: (result: unknown) => void; onSent?: () => void }
 export interface AcpClient {
   ensureConnected(): Promise<void>;
   configureBrain?(options: BrainMcpOptions): void;
@@ -132,7 +132,10 @@ export class RpcAcpClient implements AcpClient {
         if (!this.pending.has(rpcId)) return;
         if (!transport?.usable || this.transport !== transport) { this.reject(rpcId, "backend_unavailable"); return; }
         sent = true;
-        void transport.send({ jsonrpc: "2.0", id: rpcId, method, params }).catch(() => {
+        void transport.send({ jsonrpc: "2.0", id: rpcId, method, params }).then(() => {
+          // Delivery acknowledgement is separate from the potentially long-running RPC reply.
+          try { options.onSent?.(); } catch { /* Observers cannot fail an already sent RPC. */ }
+        }, () => {
           this.reject(rpcId, "backend_pipe_failed");
           if (this.transport === transport) void this.forceReset("backend_pipe_failed").catch(() => {});
         });

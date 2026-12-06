@@ -11,6 +11,11 @@ import { AcpProxy, forwardNdjson, ndjsonFrames, parseProxyArgs, MAX_FRAME_BYTES,
 import { MAX_HISTORY_TEXT_CHARS } from "../src/bridge/history.js";
 import { log, setLogStream } from "../src/logger.js";
 
+function putSkill(cwd: string, name = "demo", body = "workflow") {
+  const directory = resolve(cwd, ".agents/skills", name); mkdirSync(directory, { recursive: true });
+  const path = resolve(directory, "SKILL.md"); writeFileSync(path, body); return path;
+}
+
 type Frame = Record<string, any>;
 const wire = (value: Frame) => JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n";
 const fixture = resolve("tests/fixture-acp-proxy.mjs");
@@ -360,6 +365,79 @@ for (const direction of ["upstream", "downstream"]) test("oversize " + direction
   else cli.send({ id: 1, method: "fixture/oversize" });
   assert.equal((await cli.closed).code, 1);
   assert.ok(cli.frames.every(f => f.jsonrpc === "2.0"));
+});
+
+test("ACP delta establishes first-turn baseline and emits each change once without archiving wrappers", t => {
+  const h = setup(t), path = putSkill(h.cwd); h.create();
+  assert.doesNotMatch(h.prompt("first").params.prompt, /Bot Skills Delta/);
+  assert.equal(h.prompt("unchanged", 3).params.prompt, "unchanged");
+  writeFileSync(path, "edited"); putSkill(h.cwd, "second");
+  const changed = h.prompt([{ type: "text", text: "changed", vendor: 1 }, { type: "image", data: "eA==", mimeType: "image/png" }], 4).params.prompt;
+  assert.match(changed[0].text, /modified: demo/); assert.match(changed[0].text, /added: second/); assert.equal(changed[0].vendor, 1);
+  assert.equal(changed[1].type, "image");
+  assert.equal(h.prompt("same", 5).params.prompt, "same");
+  rmSync(path); assert.match(h.prompt("removed", 6).params.prompt, /removed: demo/);
+  assert.equal(h.prompt("same again", 7).params.prompt, "same again");
+  assert.deepEqual(h.history().map(row => row.text), ["first", "unchanged", "changed\n[image]", "same", "removed", "same again"]);
+  assert.equal(existsSync(h.config.stateFile), false);
+});
+for (const method of ["session/load", "session/resume"]) test("ACP delta restore baseline then skip slash/recovery without consuming edits: " + method, t => {
+  const h = setup(t), path = putSkill(h.cwd);
+  h.up({ id: 1, method, params: { sessionId: "s1", cwd: h.other } }); h.down({ id: 1, result: {} });
+  assert.equal(h.prompt("baseline").params.prompt, "baseline"); writeFileSync(path, "edited");
+  for (const content of [" /compact", "\n[System Auto-Recovery] continue", [{ type: "text", text: "/swarm build" }]])
+    assert.deepEqual(h.prompt(content, 3).params.prompt, content);
+  assert.match(h.prompt("changed", 4).params.prompt, /modified: demo/);
+  assert.equal(h.prompt("same", 5).params.prompt, "same");
+  assert.deepEqual(h.history().map(row => row.text), ["baseline", "changed", "same"]);
+});
+test("ACP unsafe snapshot retains baseline; absent directories track first skill; sessions are independent", t => {
+  const h = setup(t); h.create(); h.create("s2", 10);
+  h.prompt("baseline"); h.prompt("baseline2", 11, { sessionId: "s2" });
+  const path = putSkill(h.cwd); assert.match(h.prompt("new skill", 3).params.prompt, /added: demo/);
+  writeFileSync(path, "\0"); assert.equal(h.prompt("unsafe", 4).params.prompt, "unsafe");
+  writeFileSync(path, "fixed"); assert.match(h.prompt("fixed", 5).params.prompt, /modified: demo/);
+  assert.match(h.prompt("other session", 12, { sessionId: "s2" }).params.prompt, /added: demo/);
+  assert.equal(h.prompt("unchanged", 13, { sessionId: "s2" }).params.prompt, "unchanged");
+});
+test("ACP delta frame overflow preserves snapshot and does not archive the rejected prompt", t => {
+  const h = setup(t); h.create(); h.prompt("baseline"); putSkill(h.cwd);
+  const before = h.history();
+  const large = wire({ id: 3, method: "session/prompt", params: { sessionId: "s1", prompt: "x".repeat(MAX_FRAME_BYTES - 200) } });
+  assert.ok(Buffer.byteLength(large) <= MAX_FRAME_BYTES);
+  assert.throws(() => h.proxy.upstream(large), /frame_too_large/); assert.deepEqual(h.history(), before);
+  assert.match(h.prompt("retry", 4).params.prompt, /added: demo/);
+  assert.equal(h.prompt("next", 5).params.prompt, "next");
+});
+test("ACP forwarding commits snapshots only after successful write+drain and close drops late commits", async t => {
+  const h = setup(t); h.create(); h.prompt("baseline"); putSkill(h.cwd);
+  const baseline = h.proxy["sessions"].get("s1")!.skillSnapshot;
+  let commit: (() => void) | undefined;
+  const input = wire({ id: 3, method: "session/prompt", params: { sessionId: "s1", prompt: "changed" } });
+  const transform = (frame: string) => h.proxy.upstream(frame, callback => { commit = callback; });
+  const fail = new Writable({ write(_data, _enc, cb) { cb(new Error("send failed")); } });
+  await assert.rejects(forwardNdjson(Readable.from([input]), fail, transform, () => commit?.()), /send failed/);
+  assert.equal(h.proxy["sessions"].get("s1")!.skillSnapshot, baseline);
+  let release!: () => void, output = "";
+  const sink = new Writable({ highWaterMark: 1, write(data, _enc, cb) { output = String(data); release = () => cb(); } });
+  const forwarded = forwardNdjson(Readable.from([input]), sink, transform, () => commit?.());
+  while (!release) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.proxy["sessions"].get("s1")!.skillSnapshot, baseline);
+  release(); await forwarded; assert.match(output, /added: demo/);
+  assert.equal(h.prompt("same", 4).params.prompt, "same");
+  putSkill(h.cwd, "later"); transform(input);
+  h.up({ method: "session/close", params: { sessionId: "s1" } }); commit?.();
+  assert.equal(h.proxy["sessions"].has("s1"), false); assert.equal(h.prompt("closed").params.prompt, "closed");
+  h.create(); assert.doesNotMatch(h.prompt("reopened").params.prompt, /Bot Skills Delta/);
+});
+test("ACP skill snapshots are bounded with the session map", t => {
+  const h = setup(t, { HISTORY_ARCHIVE_ENABLED: "false" }); putSkill(h.cwd);
+  for (let n = 0; n <= MAX_TRACKED_SESSIONS; n++) {
+    h.up({ id: n, method: "session/load", params: { sessionId: "s" + n, cwd: h.other } }); h.down({ id: n, result: {} });
+  }
+  assert.equal(h.proxy["sessions"].size, MAX_TRACKED_SESSIONS);
+  assert.equal(h.proxy["sessions"].has("s0"), false);
+  assert.ok(h.proxy["sessions"].get("s1")!.skillSnapshot?.has("demo"));
 });
 
 test("spawn failure is stderr-only and exits nonzero", { timeout: 15_000 }, async t => {

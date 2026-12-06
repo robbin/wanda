@@ -21,7 +21,7 @@ import { AttachmentError, downloadAttachment, imagePrompt, IMAGE_MIME_TYPES, MAX
 import { InboundBatcher, type InboundEntry } from "./inbound-batcher.js";
 import { applyMessageContext, extractMessageContext, hasForwardOrigin } from "./context.js";
 import type { InboundBatch } from "../bridge/session-manager.js";
-import { commands, help, t, resolveLocale, UiError, formatUiError, formatCardStatus, memoryConsolidationPrompt, type Locale, type MessageKey } from "../i18n.js";
+import { commands, help, t, resolveLocale, UiError, formatUiError, formatCardStatus, memoryConsolidationPrompt, cleanSkillFocus, skillDraftPrompt, skillUsePrompt, type Locale, type MessageKey } from "../i18n.js";
 
 export function isAuthorized(chat: { type: string } | undefined, from: { id: number } | undefined, allowedIds: Set<number>): boolean {
   return chat?.type === "private" && !!from && allowedIds.has(from.id);
@@ -379,6 +379,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     const deleting = (!ctx.message || !hasForwardOrigin(ctx.message)) && ctx.hasCommand("topic") &&
       /^delete(?:\s|$)/i.test(argument(ctx));
     await safe(async () => {
+      // Active /skills draft and /skills use persist locale only after validation succeeds.
       const localRead = /^rv:[ars]:[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") ||
         !hasForwardOrigin(ctx.message ?? {}) && (ctx.hasCommand("memory") || ctx.hasCommand("history") || ctx.hasCommand("skills") || ctx.hasCommand("cron") || ctx.hasCommand("review"));
       if (!deleting && !localRead) manager.setLocale(key(ctx), resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx))));
@@ -709,8 +710,37 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     } else await reply(ctx, ct(ctx, scheduler.cancelJob(id) ? "cronCancelled" : "cronNotRunning", { id }));
   }));
   bot.command("skills", safe(async ctx => {
-    // Entirely local and read-only, even during a running turn or pending recovery.
-    const name = argument(ctx), options = manager.memoryOptions();
+    const name = argument(ctx), options = manager.memoryOptions(), chatKey = key(ctx);
+    const action = /^(draft|use)(?:\s+([\s\S]*))?$/.exec(name);
+    if (action) {
+      const locale = resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(chatKey));
+      if (action[1] === "draft") {
+        const snapshot = manager.snapshot(chatKey), sessionId = snapshot.state.activeSessionId;
+        if (!snapshot.loaded || !sessionId) { await reply(ctx, ct(ctx, "skillDraftNoSession")); return; }
+        if (snapshot.turn) { await reply(ctx, ct(ctx, "skillDraftBusy")); return; }
+        manager.setLocale(chatKey, locale);
+        const focus = cleanSkillFocus(action[2] ?? "");
+        manager.userInput(chatKey); await flushInbound(chatKey);
+        const result = await manager.promptSkillDraft(chatKey, sessionId,
+          skillDraftPrompt(locale, resolve(options.defaultCwd, ".agents", "skills"), focus),
+          "/skills draft" + (focus ? " " + focus : ""));
+        if (result !== "started") await reply(ctx, ct(ctx, result === "busy" ? "skillDraftBusy" : "skillDraftNoSession"));
+        return;
+      }
+      const args = /^(\S+)(?:\s+([\s\S]*))?$/.exec((action[2] ?? "").trim());
+      if (!args) { await reply(ctx, ct(ctx, "skillUseUsage")); return; }
+      const result = await (services.readBotSkill ?? readBotSkill)(options, args[1]!);
+      if (result.kind !== "ok") {
+        await reply(ctx, ct(ctx, result.kind === "invalid-name" ? "skillInvalidName" : result.kind === "missing" ? "skillMissing" : "skillSkipped")); return;
+      }
+      const task = args[2];
+      manager.setLocale(chatKey, locale);
+      manager.userInput(chatKey); await flushInbound(chatKey);
+      await manager.prompt(chatKey, skillUsePrompt(locale, resolve(options.defaultCwd, ".agents", "skills", result.name, "SKILL.md"), task),
+        "/skills use " + result.name + (task ? " " + task : ""));
+      return;
+    }
+    // Listing/detail remain entirely local: no input flush, state write or recovery invalidation.
     if (!name) {
       const result = await (services.listBotSkills ?? listBotSkills)(options);
       const entries = result.skills.map(skill => {

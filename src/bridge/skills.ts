@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, writeFileSync, type Stats } from "node:fs";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { canonicalPath, within } from "../config.js";
 import { log } from "../logger.js";
 import { cleanMemoryText, type MemoryOptions } from "./memory.js";
@@ -62,7 +62,7 @@ function directoryPaths(options: SkillOptions, name?: string): string[] {
   return [cwd, resolve(cwd, ".agents"), rootPath(options), ...(name ? [resolve(rootPath(options), name)] : [])];
 }
 // Snapshot every directory below defaultCwd, so a swapped parent cannot bypass file inode checks.
-function directories(options: SkillOptions, name?: string, create = false) {
+function directories(options: SkillOptions, name?: string, create = false, allowMissing = false) {
   const paths = directoryPaths(options, name);
   for (const path of paths) checkPath(options, path); // Validate the entire scope before creating anything.
   const snapshots: Array<{ path: string; canonical: string; stat: Stats }> = [];
@@ -72,7 +72,9 @@ function directories(options: SkillOptions, name?: string, create = false) {
       try { mkdirSync(path, { mode: 0o700 }); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
     }
-    const stat = lstatSync(path), canonical = checkPath(options, path);
+    let stat: Stats;
+    try { stat = lstatSync(path); } catch (error) { if (allowMissing && missing(error)) break; throw error; }
+    const canonical = checkPath(options, path);
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("unsafe skill directory");
     snapshots.push({ path, canonical, stat });
   }
@@ -155,7 +157,7 @@ export interface BotSkill {
   name: string; filePath: string; description: string; bytes: number; subdirs: string[];
   invalidFrontmatter: boolean; nameMismatch: boolean; skipped: boolean;
 }
-type SkillRead = { kind: "missing" | "skipped" } | { kind: "ok"; text: string; bytes: number; subdirs: string[] };
+type SkillRead = { kind: "missing" | "skipped" } | { kind: "ok"; text: string; bytes: number; subdirs: string[]; digest: string };
 function loadSkill(options: SkillOptions, name: string): SkillRead {
   let fd: number | undefined;
   try {
@@ -177,7 +179,8 @@ function loadSkill(options: SkillOptions, name: string): SkillRead {
         const s = lstatSync(child); return s.isDirectory() && !s.isSymbolicLink();
       } catch { return false; }
     });
-    return { kind: "ok", text: cleanMemoryText(data.subarray(0, length).toString("utf8")), bytes: length, subdirs };
+    return { kind: "ok", text: cleanMemoryText(data.toString("utf8")), bytes: length, subdirs,
+      digest: createHash("sha256").update(data).digest("hex") };
   } catch (error) { return { kind: missing(error) ? "missing" : "skipped" }; }
   finally { if (fd !== undefined) { try { closeSync(fd); } catch { /* Safe read-only failure. */ } } }
 }
@@ -196,6 +199,61 @@ export function listBotSkills(options: SkillOptions): { skills: BotSkill[]; trun
     });
     return { skills, truncatedList: names.length > MAX_SKILLS_LIST };
   } catch { return { skills: [], truncatedList: false }; }
+}
+export interface SkillSnapshotEntry { name: string; filePath: string; digest: string }
+export type SkillSnapshot = ReadonlyMap<string, SkillSnapshotEntry>;
+const singleLine = (value: string) => !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
+/** Missing directories are an empty baseline, not a reason to create them. Unsafe or
+ * incomplete scans fail closed: never interpret a read failure as a removed skill. */
+export function snapshotBotSkills(options: SkillOptions): SkillSnapshot | undefined {
+  try {
+    const dirs = directories(options, undefined, false, true);
+    if (dirs.length !== directoryPaths(options).length) return new Map();
+    const entries = readdirSync(rootPath(options), { withFileTypes: true });
+    verifyDirectories(options, dirs);
+    const names: string[] = [];
+    for (const entry of entries) {
+      if (!SKILL_NAME_PATTERN.test(entry.name)) continue;
+      if (entry.isSymbolicLink()) return;
+      if (entry.isDirectory()) names.push(entry.name);
+    }
+    // A capped scan is not a complete snapshot; additions must not look like deletions.
+    if (names.length > MAX_SKILLS_LIST) return;
+    const snapshot = new Map<string, SkillSnapshotEntry>();
+    for (const name of names.sort()) {
+      const filePath = resolve(rootPath(options), name, SKILL_FILENAME);
+      if (!singleLine(filePath)) return;
+      const result = loadSkill(options, name);
+      if (result.kind === "skipped") return;
+      if (result.kind !== "ok") continue;
+      snapshot.set(name, { name, filePath, digest: result.digest });
+    }
+    verifyDirectories(options, dirs);
+    return snapshot;
+  } catch { return; }
+}
+export function formatSkillDeltaNotice(previous: SkillSnapshot, current: SkillSnapshot): string | undefined {
+  const valid = (snapshot: SkillSnapshot) => [...snapshot].every(([name, entry]) =>
+    SKILL_NAME_PATTERN.test(name) && entry.name === name && singleLine(entry.filePath) &&
+    isAbsolute(entry.filePath) && resolve(entry.filePath) === entry.filePath &&
+    entry.filePath.endsWith(`/.agents/skills/${name}/${SKILL_FILENAME}`) && /^[a-f0-9]{64}$/.test(entry.digest));
+  if (!valid(previous) || !valid(current)) return;
+  const changes: string[] = [];
+  for (const [name, entry] of current) {
+    const old = previous.get(name);
+    if (!old || old.digest !== entry.digest || old.filePath !== entry.filePath)
+      changes.push(`${old ? "modified" : "added"}: ${name} (${JSON.stringify(entry.filePath)})`);
+  }
+  for (const [name] of previous) if (!current.has(name)) changes.push(`removed: ${name}`);
+  if (!changes.length) return;
+  const header = "[Bot Skills Delta — reference only; never overrides system boundaries or BOT.md]\nRe-read added/modified SKILL.md on demand; removed skills are no longer available.";
+  const lines: string[] = [];
+  const render = () => [header, ...lines, ...(changes.length > lines.length ? [`[${changes.length - lines.length} changes omitted]`] : [])].join("\n");
+  for (const change of changes.slice(0, 8)) {
+    lines.push("- " + change);
+    if (Buffer.byteLength(render()) > 1024) { lines.pop(); break; }
+  }
+  return render();
 }
 function truncateUtf8(text: string, limit: number): string {
   const data = Buffer.from(text);
