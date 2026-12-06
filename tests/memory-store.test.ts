@@ -125,7 +125,7 @@ for (const phase of ["fsync", "rename", "external-edit", "inode-replace", "paren
     t.mock.method(fs, "fsyncSync", (fd: number) => { original(fd); if (++count !== 2) return;
       if (phase === "fsync") throw new Error("SECRET_NATIVE_ERROR");
       if (phase === "external-edit") h.put("external");
-      if (phase === "inode-replace") { fs.unlinkSync(h.path); h.put("original"); }
+      if (phase === "inode-replace") { const next = h.path + ".replace"; fs.writeFileSync(next, "original"); fs.renameSync(next, h.path); }
       if (phase === "parent-replace") { fs.renameSync(h.cwd, h.cwd + ".old"); fs.mkdirSync(h.cwd); h.put("external"); }
     });
   }
