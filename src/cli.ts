@@ -71,8 +71,8 @@ Setup & Runtime:
   memory read|write [options]   Cooperative MEMORY.md maintenance (--json, --env-file supported)
   review run|list|show|approve|reject [options]
                                Manual incremental review and pending proposals (--json, --env-file)
-  skills propose|proposals|show|approve|reject [options]
-                               Skill proposals and explicit approval (--stdin, --all, --json, --env-file)
+  skills propose|proposals|show|approve|reject|history|rollback [options]
+                               Skill proposals, approval, history and rollback (--stdin, --all, --limit, --json, --env-file)
   mcp                          Brain stdio MCP; explicit brain environment only (no .env)
   update [--version <tag>] [--from-source] [--local <dir>] [--no-restart]
                                Update ~/.wanda/app in place (keeps .env, state, workspace)

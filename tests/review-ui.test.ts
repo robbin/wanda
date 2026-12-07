@@ -66,17 +66,72 @@ for (const locale of ["en", "zh"] as const) for (const decision of ["approve", "
   assert.equal(h.launches(), 0); assert.equal(existsSync(h.stateFile), false);
   assert.ok(sends(h).filter(c => String(c.payload.text).includes(text(locale, decision === "approve" ? "reviewApproved" : "reviewRejected"))).every(c => c.payload.message_thread_id === 10));
 });
+for (const locale of ["en", "zh"] as const) for (const count of [1, 2]) test(`automatic review delivery reuses one-shot approval cards: ${locale} ${count}`, async t => {
+  const f = reviewFixture(t); f.archive([f.row("auto")]);
+  const review = f.service(async input => ({ proposals: Array.from({ length: count }, (_, i) => f.candidate(input.events.map(e => e.anchor), `Durable preference ${i}.\n`)) }));
+  const proposals = ok(await review.run()).proposals!;
+  const h = mockTelegram(t, { review }, "normal", { locale, allowedIds: [2, 1] });
+  await h.ui.deliverAutoReview({ proposals, consumed: 7, budgetReached: true, readOnly: false });
+  assert.ok(last(h).includes(text(locale, "reviewAutoDone", { count: 7, proposals: count })));
+  assert.ok(last(h).includes(text(locale, "reviewBudget"))); assert.ok(last(h).includes(text(locale, "reviewListHint")));
+  assert.equal(sends(h).at(-1)!.payload.chat_id, "2"); assert.equal(sends(h).at(-1)!.payload.message_thread_id, undefined);
+  assert.equal(existsSync(resolve(f.brain, "MEMORY.md")), false);
+  const c = count === 1 ? card(h) : batchCard(h);
+  assert.match(c.approve, count === 1 ? /^rv:a:/ : /^rv:ba:/);
+  await h.callback(c.approve, c.messageId, 1); assert.equal(existsSync(resolve(f.brain, "MEMORY.md")), false);
+  await Promise.all([h.callback(c.approve, c.messageId, 2, "first"), h.callback(c.approve, c.messageId, 2, "replay")]);
+  for (const p of proposals) assert.equal(ok(review.show(p.proposalId)).proposal!.status, "approved");
+  assert.equal(h.launches(), 0); assert.equal(existsSync(h.stateFile), false);
+});
+
+test("automatic review is silent for empty/aborted/shutdown/no-recipient deliveries and respects read-only", async t => {
+  const f = reviewFixture(t); f.archive([f.row("auto")]); const review = f.service(), proposals = ok(await review.run()).proposals!;
+  const payload = { proposals, consumed: 1, budgetReached: false, readOnly: false };
+  const h = mockTelegram(t, { review }, "normal", { locale: "en" }), abort = new AbortController(); abort.abort();
+  await h.ui.deliverAutoReview({ ...payload, proposals: [] }); await h.ui.deliverAutoReview(payload, abort.signal);
+  assert.equal(h.calls.length, 0); assert.equal(h.ui.isReviewBusy(), false);
+  await h.ui.deliverAutoReview({ ...payload, readOnly: true });
+  assert.ok(last(h).includes(text("en", "reviewReadOnly"))); assert.ok(keyboardRows(h).flat().every(b => b.callback_data.startsWith("rv:s:")));
+  const n = h.calls.length; h.ui.abortPendingOperations(); await h.ui.deliverAutoReview(payload); assert.equal(h.calls.length, n);
+  const empty = mockTelegram(t, { review }, "normal", { allowedIds: [] }); await empty.ui.deliverAutoReview(payload); assert.equal(empty.calls.length, 0);
+});
+
+test("automatic review abort between chunks stops delivery and never binds unfinished cards", async t => {
+  const f = reviewFixture(t); f.archive([f.row("auto")]); const review = f.service(); const p = ok(await review.run()).proposals![0]!;
+  const controller = new AbortController();
+  const h = mockTelegram(t, { review }, "normal", { api: method => { if (method === "sendMessage") controller.abort(); } });
+  await assert.rejects(h.ui.deliverAutoReview({ proposals: Array.from({ length: 20 }, (_, i) => ({ ...p, proposalId: i.toString(16).padStart(64, "0"), rationale: "😀".repeat(140) })), consumed: 1, budgetReached: false, readOnly: false }, controller.signal), { name: "AbortError" });
+  assert.equal(sends(h).length, 1); assert.equal(sends(h)[0]!.payload.reply_markup, undefined);
+  assert.equal(ok(review.show(p.proposalId)).proposal!.status, "pending");
+});
+
+test("automatic review queued delivery checks abort before sending", async t => {
+  const f = reviewFixture(t); f.archive([f.row("auto")]); const review = f.service(), proposals = ok(await review.run()).proposals!;
+  let release!: () => void, entered = false;
+  const h = mockTelegram(t, { review }, "normal", { api: async method => {
+    if (method === "sendMessage" && !entered) { entered = true; await new Promise<void>(r => { release = r; }); }
+  } });
+  const payload = { proposals, consumed: 1, budgetReached: false, readOnly: false }, controller = new AbortController();
+  const first = h.ui.deliverAutoReview(payload); await until(() => entered);
+  const queued = h.ui.deliverAutoReview(payload, controller.signal);
+  const rejection = assert.rejects(queued, { name: "AbortError" }); controller.abort(); release(); await first; await rejection;
+  assert.equal(sends(h).length, 1);
+});
+
 test("review run is nonblocking/reentrant-safe and returns to initiating topic without interactive archive", async t => {
   const f = reviewFixture(t); f.archive([f.row("a")]); let release!: () => void, calls = 0;
   const review = f.service(async input => { calls++; await new Promise<void>(r => { release = r; }); return f.model(input, new AbortController().signal); });
   const h = mockTelegram(t, { review }, "normal", { locale: "en", messageBatchMs: 60000 });
+  assert.equal(h.ui.isReviewBusy(), false);
   await h.message("/review run", 1, "private", 10); assert.equal(last(h), text("en", "reviewStarted"));
+  assert.equal(h.ui.isReviewBusy(), true);
   await h.message("/review run", 1, "private", 20); assert.equal(last(h), text("en", "reviewBusy"));
   await h.message("/review list", 1, "private", 20); assert.ok(last(h).includes(text("en", "reviewEmpty")));
   await h.message("ordinary message", 1, "private", 20); assert.equal(calls, 1);
   release(); await until(() => sends(h).some(c => String(c.payload.text).includes("Reviewed 1 events")));
   const result = sends(h).find(c => String(c.payload.text).includes("Reviewed 1 events"))!; assert.equal(result.payload.message_thread_id, 10);
   assert.equal(existsSync(resolve(h.cwd, "history")), false); assert.equal(h.sent.length, 0);
+  await until(() => !h.ui.isReviewBusy());
 });
 test("review buttons expire after 10 minutes, cap at 128, and deletion invalidates without fallback", async t => {
   const f = reviewFixture(t); f.archive([f.row("a")]); const review = f.service(); const p = ok(await review.run()).proposals![0]!;

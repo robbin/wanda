@@ -41,6 +41,7 @@ export function parseHistoryArgs(args: string[]): { input: HistoryQuery; json: b
 export function formatHistoryResult(result: HistoryQueryResult): string {
   if (result.kind === "error") return "History: " + result.error + (result.budgetReached ? " (search budget reached; result incomplete)" : "");
   const lines = [`History ${result.mode} · bounded archive${result.after ? " · after " + result.after : ""}${result.before ? " · before " + result.before : ""}`];
+  if (result.relaxed) lines.push("Relaxed OR match (no exact all-terms match)");
   for (const row of result.messages ?? []) lines.push(`${row.ts} · ${row.chatKey} · ${row.origin} · ${row.role}/${row.kind}\nSession: ${row.sessionId ?? "unknown"}\nAnchor: ${row.anchor}\n${row.text}`);
   for (const row of result.sessions ?? []) lines.push(`${row.firstAt} → ${row.lastAt} · ${row.chatKey} · ${row.origin}\nSession: ${row.sessionId ?? row.groupId} · ${row.messageCount} observed messages\n${row.cwd ?? ""}\nFirst: ${row.first}\nLast: ${row.last}\nAnchor: ${row.latestAnchor}`);
   if (!(result.messages?.length || result.sessions?.length)) lines.push("No matching archived messages/sessions.");

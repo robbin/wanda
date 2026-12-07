@@ -327,3 +327,19 @@ for (const lock of ["review.lock", "memory.lock"]) test(`batch respects ${lock} 
   assert.equal(readFileSync(resolve(f.state, lock), "utf8"), "owned elsewhere");
   assert.deepEqual(readFileSync(f.storePath), before); assert.deepEqual(readFileSync(f.path), memory);
 });
+test("review prompt includes stale/completed memory cleanup discipline within input budget", async t => {
+  const f = reviewFixture(t);
+  writeFileSync(resolve(f.brain, "MEMORY.md"), "- Current project: Q1 migration\n");
+  f.archive([f.row("done", { text: "Q1 migration is completely finished." })]);
+  let capturedPrompt = "";
+  const service = f.service(async input => {
+    capturedPrompt = input.prompt;
+    return { proposals: [] };
+  });
+  ok(await service.run());
+  assert.ok(Buffer.byteLength(capturedPrompt, "utf8") <= REVIEW_LIMITS.inputBytes);
+  assert.match(capturedPrompt, /outdated, superseded, or a temporary project\/milestone is finished or cancelled/);
+  assert.match(capturedPrompt, /prefer a targeted patch or remove proposal/);
+  assert.match(capturedPrompt, /sourceAnchors from newEvents/);
+  assert.match(capturedPrompt, /instead of stacking contradicting add entries/);
+});

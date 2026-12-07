@@ -8,6 +8,8 @@ import { StdioTransport } from "./acp/transport.js";
 import { RpcAcpClient } from "./acp/client.js";
 import { StateStore } from "./bridge/state-store.js";
 import { CronScheduler } from "./bridge/cron.js";
+import { ReviewService } from "./bridge/review.js";
+import { ReviewAutoScheduler } from "./bridge/review-scheduler.js";
 import { SessionManager } from "./bridge/session-manager.js";
 import { createTelegramBot } from "./telegram/bot.js";
 
@@ -40,9 +42,38 @@ export async function main(): Promise<void> {
     cwd: config.defaultCwd,
   }), config.startupTimeoutMs);
   const manager = new SessionManager(client, store, config);
-  const telegram = createTelegramBot(config, manager, () => ({ version, pid: client.pid, connected: client.connected }));
+  const review = new ReviewService({
+    ...manager.memoryOptions(),
+    agyBinary: config.agyBinary,
+    historyArchiveEnabled: config.historyArchiveEnabled,
+  });
+  const telegram = createTelegramBot(config, manager, () => ({ version, pid: client.pid, connected: client.connected }), { review });
   const scheduler = new CronScheduler(config, manager, telegram.deliverScheduledResult);
   telegram.setCronScheduler(scheduler);
+  const reviewAuto = new ReviewAutoScheduler(
+    {
+      enabled: config.reviewAutoEnabled,
+      intervalMinutes: config.reviewAutoIntervalMinutes,
+      maxRunsPerDay: config.reviewAutoMaxRunsPerDay,
+      historyArchiveEnabled: config.historyArchiveEnabled,
+    },
+    {
+      review,
+      isBusy: () => telegram.isReviewBusy(),
+      deliver: (payload, signal) => telegram.deliverAutoReview(payload, signal),
+      onEvent: (event, fields) => {
+        const events = {
+          started: "review_auto_started",
+          completed: "review_run_completed",
+          failed: "review_run_failed",
+          skipped_limit: "review_auto_skipped_limit",
+          skipped_busy: "review_auto_skipped_busy",
+          state_invalid: "review_state_invalid",
+        } as const;
+        log(events[event], fields);
+      },
+    },
+  );
   let stopping: Promise<void> | undefined;
   const shutdown = () => {
     stopping ??= (async () => {
@@ -50,10 +81,13 @@ export async function main(): Promise<void> {
       const polling = telegram.bot.isRunning() ? telegram.bot.stop() : Promise.resolve();
       // Observe polling rejection immediately, then preserve cleanup ordering even on failure.
       void polling.catch(() => {});
-      try { await scheduler.stop(); }
+      try { await reviewAuto.stop(); }
       finally {
-        try { await manager.dispose(); }
-        finally { try { await polling; } finally { await telegram.dispose(); } }
+        try { await scheduler.stop(); }
+        finally {
+          try { await manager.dispose(); }
+          finally { try { await polling; } finally { await telegram.dispose(); } }
+        }
       }
       log("stopped");
     })();
@@ -67,6 +101,7 @@ export async function main(): Promise<void> {
     await telegram.registerCommands();
     if (stopping) return;
     scheduler.start();
+    reviewAuto.start();
     log("started", { pid: client.pid });
     await telegram.bot.start({ allowed_updates: ["message", "callback_query"] });
   } finally {

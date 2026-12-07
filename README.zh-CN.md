@@ -121,7 +121,7 @@ pnpm start
 | `/send` | `<path> [\| caption]` | 拉取本地文件或媒体（最大 50MB）；只读操作，运行中也可使用 |
 | `/commands` | | 查看当前会话原生命令及脱敏说明；只读查询，未加载会话时自动懒加载 |
 | `/cron` | `[show/approve/on/off/run/cancel/resend/discard] [id]` | 查看与管理隔离执行的定时任务及待补发结果 |
-| `/skills` | `[name \| draft [聚焦说明] \| use <name> [任务] \| proposals \| show <#序号或ID> \| approve <id> <digest> \| reject <id>]` | 查看／调用技能、会话内起草提案及审批技能变更 |
+| `/skills` | `[name \| draft [聚焦说明] \| use <name> [任务] \| proposals \| show <#序号或ID> \| approve <id> <digest> \| reject <id> \| history [name] \| rollback <entryId> <digest>]` | 查看／调用技能、起草提案、审批与快照回滚 |
 | `/memory` | | 本地只读查看共享 `MEMORY.md`，不启动 ACP、不消耗 token |
 | `/history` | `[YYYY-MM] <关键词或 /regex/i>` | 检索本地月度归档，附邻域对话预览 |
 | `/review` | `[list/run/show/approve/reject] [id] [digest]` | 人工复盘增量历史并审阅、批准或拒绝待审 `MEMORY.md` 提案 |
@@ -218,8 +218,8 @@ wanda review reject <proposalId>
 wanda mcp
 ```
 
-- 内置 MCP 工具（`session_search`、`memory_read`、`memory_write`）：三工具 schema 合计约 2.4 KiB，绑定启动配置的大脑目录并采用 5 字段最小环境白名单（绝不传递 Telegram 凭据）。`session_search` 支持多词 AND 子串搜索、有界正则、消息时间窗（`after`/`before`）、分桶 `scheduled` 降权、v1/v2 稳定锚点滚动与近期会话浏览。`memory_read` / `memory_write` 使用协作锁（`dirname(STATE_FILE)/memory.lock`，不按 TTL 抢锁）、原始字节 SHA-256 `expectedVersion` 乐观校验、同目录临时文件 + `fsync` + 原子 `rename` 替换、凭据/注入辅助扫描以及单会话连续 3 次写入失败熔断。它不构成 OS 层原生编辑器锁，人工手改仍受支持并在下次写入时通过版本冲突检出。
-- 人工增量复盘（`wanda review` 与 Telegram `/review`）：独立拉起 `agy acp --process-per-session --sandbox` 的一次性 `plan` 模式会话，不挂载 MCP 且拒绝全部权限请求，仅消费新增交互 `message`（跳过 `scheduled`、`partial`、`memory_consolidation`、`review`），附带最近 2 条只读前置背景。复盘绝不直接修改 `MEMORY.md`（连 `add` 也只生成待审提案），状态与提案隔离保存在 `dirname(STATE_FILE)/review-state.json` 与 `review-proposals.json`。在 Telegram 中，`/review run` 结果与 `/review list` 展示最多 20 条紧凑摘要：单条待审提案直接提供「批准／拒绝／查看详情」，多条可操作提案在逐条查看按钮下提供「全部批准／全部拒绝」。整批批准采用 All-or-Nothing：按顺序绑定完整摘要，共享同一基准版本，总操作数不超过 32；逐条内存预演通过内容冲突、安全扫描与 16 KiB 预算检查后，仅执行一次原子 `memory_write`。失败时按需定位失败提案，记忆和状态均不变；全部拒绝仅一次保存状态，不碰记忆。若记忆已写入但状态保存失败，会明确报告审批结果不确定，须本机核查，不可盲目重试。审批按钮绑定聊天、消息和摘要，10 分钟有效且一次性消费。`/review show <序号或ID>` 保留完整拟写入内容、理由、来源锚点、ID 与 SHA-256 审计信息；Telegram 将超过 3 条的批次输入锚点折叠为条数，CLI 仍完整展示。手动批准仍须完整 64 位摘要，校验 `baseMemoryHash` 且不自动 rebase；暂不启用自动定时复盘。
+- 内置 MCP 工具（`session_search`、`memory_read`、`memory_write`）：三工具 schema 合计约 2.4 KiB，绑定启动配置的大脑目录并采用 5 字段最小环境白名单（绝不传递 Telegram 凭据）。`session_search` 支持多词 AND 子串搜索（零命中时自动放宽为按命中词数排序的 OR 匹配并标明 `relaxed: true`，同步适用于 CLI 与 Telegram `/history`）、有界正则、消息时间窗（`after`/`before`）、分桶 `scheduled` 降权、v1/v2 稳定锚点滚动与近期会话浏览。`memory_read` / `memory_write` 使用协作锁（`dirname(STATE_FILE)/memory.lock`，不按 TTL 抢锁）、原始字节 SHA-256 `expectedVersion` 乐观校验、同目录临时文件 + `fsync` + 原子 `rename` 替换、凭据/注入辅助扫描以及单会话连续 3 次写入失败熔断。它不构成 OS 层原生编辑器锁，人工手改仍受支持并在下次写入时通过版本冲突检出。
+- 增量复盘与可选自动推送（`wanda review` 与 Telegram `/review`）：独立拉起 `agy acp --process-per-session --sandbox` 的一次性 `plan` 模式会话，不挂载 MCP 且拒绝全部权限请求，仅消费新增交互 `message`（跳过 `scheduled`、`partial`、`memory_consolidation`、`review`），附带最近 2 条只读前置背景；复盘同时支持识别已过期或已完结阶段性条目并生成精确的 `patch`／`remove` 清理提案。复盘绝不直接修改 `MEMORY.md`（连 `add` 也只生成待审提案），状态与提案隔离保存在 `dirname(STATE_FILE)/review-state.json` 与 `review-proposals.json`。可选通过 `REVIEW_AUTO_ENABLED=true`（默认 `false`）开启定期只读复盘调度（`REVIEW_AUTO_INTERVAL_MINUTES` 默认 360、`REVIEW_AUTO_MAX_RUNS_PER_DAY` 默认 4），仅在存在新增交互历史时运行，无提案静默不打扰、与人工 `/review run` 互斥，产出提案后向默认白名单私聊推送同样的审批卡片。在 Telegram 中，`/review run` 结果、自动复盘推送与 `/review list` 展示最多 20 条紧凑摘要：单条待审提案直接提供「批准／拒绝／查看详情」，多条可操作提案在逐条查看按钮下提供「全部批准／全部拒绝」。整批批准采用 All-or-Nothing：按顺序绑定完整摘要，共享同一基准版本，总操作数不超过 32；逐条内存预演通过内容冲突、安全扫描与 16 KiB 预算检查后，仅执行一次原子 `memory_write`。失败时按需定位失败提案，记忆和状态均不变；全部拒绝仅一次保存状态，不碰记忆。若记忆已写入但状态保存失败，会明确报告审批结果不确定，须本机核查，不可盲目重试。审批按钮绑定聊天、消息和摘要，10 分钟有效且一次性消费。`/review show <序号或ID>` 保留完整拟写入内容、理由、来源锚点、ID 与 SHA-256 审计信息；Telegram 将超过 3 条的批次输入锚点折叠为条数，CLI 仍完整展示。手动批准仍须完整 64 位摘要，校验 `baseMemoryHash` 且不自动 rebase。
 
 完成回复后，上下文达到 `CONTEXT_WARN_PERCENT`（默认 75）会提醒先整理长期事实再 `/compact` 或 `/new`；首档低于 90 时，90% 再给一次强提醒。每档只提醒一次，使用率回落到首档减 10 个百分点或切换会话后重置；设为 `0` 完全关闭。内联「整理本次记忆」按钮有效期 30 分钟，绑定当前聊天/话题、会话与消息；仅在空闲时发起正常消耗 token 的 Agent 整理请求，不自动压缩或新建会话。`/status` 保持原样。
 
@@ -252,6 +252,8 @@ wanda skills proposals --all
 wanda skills show <id>
 wanda skills approve <id> <digest>
 wanda skills reject <id>
+wanda skills history [name] [--limit 1..50]
+wanda skills rollback <entryId> <digest>
 ```
 
 所有子命令支持 `--json` 和 `--env-file <path>`；`--stdin` 仅用于 `propose`，`--all` 仅用于 `proposals`。默认只列出待审且未过期的提案，完整语法见 `wanda skills --help`。CLI 操作纯本地，不调用模型；stdin JSON 上限 256 KiB，但技能正文仍受更严格的 32 KiB UTF-8 限制。输入／配置错误或审批被拒绝时退出码为 1，成功查询／决策为 0；JSON 和文本列表均提供完整提案 ID 与摘要。
@@ -261,7 +263,7 @@ wanda skills reject <id>
 - `/skills draft [聚焦说明]` 通过 `wanda skills propose` 提交，然后在代码围栏外单独一行返回 `[[skill-proposal: <64位proposalId>]]`。普通 turn 完成或后台异步输出结算时，Telegram 剥离指令，按精确 ID 从受保护状态读取待审提案并推送双语对比卡片（每批最多 5 张，超出会提示省略数量）；围栏中的示例不触发。指令只是查询请求，不是批准，伪造或找不到的 ID 不会授权写入。
 - `/skills proposals` 最多列出 20 条待审提案并提示省略数量，`wanda skills proposals --json` 可查看完整列表；`/skills show <#序号或ID>` 展示完整变更；两者纯本地只读，不打断运行中任务。核对实际正文／差异或删除目标／旧正文后，点击「批准写入技能」或「拒绝此提案」。按钮仅一次有效，10 分钟过期，绑定聊天／话题、消息、提案 ID 和完整摘要；跨聊天、过期、篡改与重放均拒绝。手动入口为 `/skills approve <id> <digest>` 与 `/skills reject <id>`；批准须匹配完整 64 位 SHA-256 摘要，不接受短前缀。拒绝不修改技能文件。
 - 批准时重校 pending 状态、有效期、摘要及磁盘精确状态；期间手改、新建或删除目标均返回 `conflict`，不覆盖、不自动 rebase，须重新读取目标并提交新提案。新建／更新使用同目录独占临时文件、fsync 与原子 rename；删除仅移除 `SKILL.md`，目录变空才清理。逐级目录快照、白名单／状态隔离、符号链接／硬链接拒绝与 inode 校验保护固定路径 `<DEFAULT_CWD>/.agents/skills/<name>/SKILL.md`；新目录／文件权限为 `0700`／`0600`。配套 references/scripts 不在本次批准范围内。
-- 受保护的 `dirname(STATE_FILE)/skill-proposals.json` 权限为 `0600`，上限 512 KiB、200 条提案，由独立协作锁 `skills.lock` 保护；两个路径均禁止通过出站文件、记忆或技能读取访问。状态损坏或不可读时 fail-closed，不清空记录；为满足预算，仅淘汰最旧的非 live-pending 记录（已处理或已过期），绝不静默丢弃有效待审提案；仍不足时拒绝新操作而不突破上限。准入时为每条 pending 预留终态增长的 1 字节，批准前先预检最终状态预算，再修改技能。锁不按 TTL 自动接管，锁忙不代表可以删锁。若磁盘操作、落盘后校验／fsync 或状态保存失败而可能已产生变更（`approval_uncertain`），无法确认操作完成，会保留 `skills.lock` 阻断跨进程重试；须由操作者本机核对目标文件与提案状态后再处理锁，不能盲目重试。审批记录可审计；不提供自动撤销，回滚须另提审阅后的反向提案（或经明确授权的人工恢复）。
+- 受保护的 `dirname(STATE_FILE)/skill-proposals.json` 权限为 `0600`，上限 512 KiB、200 条提案，由独立协作锁 `skills.lock` 保护；两个路径均禁止通过出站文件、记忆或技能读取访问。状态损坏或不可读时 fail-closed，不清空记录；为满足预算，仅淘汰最旧的非 live-pending 记录（已处理或已过期），绝不静默丢弃有效待审提案；仍不足时拒绝新操作而不突破上限。准入时为每条 pending 预留终态增长的 1 字节，批准前先预检最终状态预算，再修改技能。锁不按 TTL 自动接管，锁忙不代表可以删锁。若磁盘操作、落盘后校验／fsync 或状态保存失败而可能已产生变更（`approval_uncertain`），无法确认操作完成，会保留 `skills.lock` 阻断跨进程重试；须由操作者本机核对目标文件与提案状态后再处理锁，不能盲目重试。审批记录可审计；每次批准落盘会自动写入受保护的内容寻址快照账本 `dirname(STATE_FILE)/skill-ledger.json`（`0600`、1 MiB／100 条 FIFO 与孤儿 blob 自动回收，共享 `skills.lock` 且纳入状态隔离保护），支持通过 `wanda skills history [name]` / `wanda skills rollback <entryId> <digest>` 或 Telegram `/skills history [name]` 与一次性摘要绑定按钮快速回滚（严格校验当前磁盘哈希，期间有外部改动则拒绝覆盖；回滚本身也会追加记账）。
 - 这是协作式文件系统防护，不是抵御同一系统用户下恶意进程的 OS 沙箱。目录／inode 快照、临时文件精确字节复核与提交后验证可缩小并检测竞态，但 Node 基于路径的 rename/unlink 无法彻底消除最后一次校验至系统调用之间的窗口。请保持大脑／状态目录私有，不要绕开协作写入器并发修改。
 - 已批准变更沿用长会话无正文增量提示，在下一条普通消息感知，无需强制 `/new`。内置模板升级 v4，保留 description，将未修改的 v1/v2/v3 识别为旧版，但绝不自动覆盖已安装模板；升级旧模板也须先审阅并批准替换。无新增依赖或 MCP 工具，字节预算不变：Telegram 首轮 7168 B、ACP 首轮 4608 B、MCP tools/list 3072 B、内置 skill-manager 4096 B。
 
@@ -387,6 +389,9 @@ ACP_PROXY_SOURCE=paseo
 | `STALL_RECOVERY_ENABLED` | `false` | 可选安全门控静默恢复开关（`true` / `false`） |
 | `STALL_TIMEOUT_SECONDS` | `300` | 静默超时秒数，整数 10–3600 |
 | `STALL_MAX_RETRIES` | `3` | 自动续接上限，整数 0–10；`0` 表示仅自动取消、不续接 |
+| `REVIEW_AUTO_ENABLED` | `false` | 可选定期只读记忆复盘开关（`true` / `false`）；仅生成待审提案并推送审批卡片，不自动修改 `MEMORY.md` |
+| `REVIEW_AUTO_INTERVAL_MINUTES` | `360` | 自动复盘检查间隔（分钟，整数 15–10080） |
+| `REVIEW_AUTO_MAX_RUNS_PER_DAY` | `4` | 自动复盘每日最多调用模型次数（UTC 日，整数 1–24；无新历史不计配额） |
 
 上游过载（503）与限流（429）会显示安全的双语提示，建议稍后重试或用 `/model` 切换模型，并保留部分输出；不展示或记录远端错误原文，绝不自动重放失败的用户原 prompt。
 

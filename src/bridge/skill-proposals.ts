@@ -8,6 +8,10 @@ import { cleanMemoryText, optionalMemoryStat, sameMemoryFile, scanMemory } from 
 import { isSensitivePath } from "./outbound-files.js";
 import { canonicalReview, hasUnsafeDisplayControl } from "./review.js";
 import { hash } from "./review-files.js";
+import {
+  appendLedgerEntry, checkedLedgerStore, ledgerEntryHasUnsafeControl, makeSkillLedgerEntry,
+  SKILL_LEDGER_FILENAME, SkillLedgerError, SkillLedgerFiles, type SkillLedgerEntry,
+} from "./skill-ledger.js";
 import { buildSkillDiff } from "./skill-proposal-format.js";
 import { MAX_SKILL_BYTES, MAX_SKILL_FILE_BYTES, parseSkillFrontmatter, SKILL_FILENAME, SKILL_NAME_PATTERN, type SkillOptions } from "./skills.js";
 
@@ -60,9 +64,24 @@ const inputSchema = z.object({
   content: z.string().optional(),
 }).strict();
 
+export interface SkillLedgerEntryView extends SkillLedgerEntry {
+  diffSummary?: string;
+  beforePreview?: string;
+  afterPreview?: string;
+  canRollback?: boolean;
+}
+
 export type SkillProposalResult =
   | { kind: "error"; error: string; message: string; readOnly?: boolean }
-  | { kind: "ok"; proposal?: SkillProposal; proposals?: SkillProposal[]; readOnly?: boolean; deduplicated?: boolean };
+  | {
+      kind: "ok";
+      proposal?: SkillProposal;
+      proposals?: SkillProposal[];
+      entry?: SkillLedgerEntryView;
+      entries?: SkillLedgerEntryView[];
+      readOnly?: boolean;
+      deduplicated?: boolean;
+    };
 
 class SkillProposalError extends Error {
   constructor(readonly code: string) { super(code); }
@@ -73,6 +92,7 @@ const errors: Record<string, string> = {
   busy: "Skill proposal lock is busy. Retry later; leftover locks require operator inspection, never TTL takeover.",
   state_invalid: "Skill proposal state is invalid or unreadable; read-only degradation. Inspect protected state files locally.",
   state_budget: "Skill proposal state budget reached. Resolve or reject pending proposals first.",
+  ledger_budget: "Skill ledger budget reached. Inspect protected skill ledger state locally.",
   invalid_input: "Invalid skill proposal input (check skill name, action, rationale, frontmatter, size <= 32 KiB, and non-empty diff).",
   unsafe_proposal: "Skill proposal rejected by safety scan (secrets, injection patterns, or disallowed control characters).",
   missing: "Skill or proposal not found (use the full 64-character proposal ID).",
@@ -86,7 +106,8 @@ const errors: Record<string, string> = {
 };
 
 function errorResult(error: unknown): Extract<SkillProposalResult, { kind: "error" }> {
-  const code = error instanceof SkillProposalError && Object.hasOwn(errors, error.code) ? error.code : "state_invalid";
+  const rawCode = error instanceof SkillProposalError || error instanceof SkillLedgerError ? error.code : undefined;
+  const code = rawCode && Object.hasOwn(errors, rawCode) ? rawCode : "state_invalid";
   return { kind: "error", error: code, message: errors[code]! };
 }
 
@@ -179,7 +200,7 @@ class SkillProposalFiles {
     this.directory = resolve(dirname(options.stateFile));
     const canonical = canonicalPath(this.directory), brain = canonicalPath(options.defaultCwd);
     if (within(canonical, brain) ||
-      [SKILL_LOCK_FILENAME, SKILL_PROPOSALS_FILENAME].some(n => canonicalPath(resolve(this.directory, n)) === canonicalPath(options.stateFile))) fail();
+      [SKILL_LOCK_FILENAME, SKILL_PROPOSALS_FILENAME, SKILL_LEDGER_FILENAME].some(n => canonicalPath(resolve(this.directory, n)) === canonicalPath(options.stateFile))) fail();
     if (create) mkdirSync(this.directory, { recursive: true, mode: 0o700 });
     if (!optionalMemoryStat(this.directory)) return;
     for (let p = this.directory;; p = dirname(p)) {
@@ -352,20 +373,42 @@ function readDiskSkill(options: SkillOptions, name: string): DiskSkill {
   } finally { close(fd); }
 }
 
-function validateSkillContent(name: string, content: string): void {
+function validateSkillContent(name: string, content: string, options: { allowRawLineEndings?: boolean } = {}): void {
   if (!content.trim() || !content.isWellFormed() || content.includes("\0")) fail("invalid_input");
   if (Buffer.byteLength(content, "utf8") > MAX_SKILL_BYTES) fail("invalid_input");
-  if (hasUnsafeDisplayControl(content)) fail("unsafe_proposal");
-  const fm = parseSkillFrontmatter(content);
+  const checkText = options.allowRawLineEndings ? normalizeSkillText(content) : content;
+  if (hasUnsafeDisplayControl(checkText)) fail("unsafe_proposal");
+  const fm = parseSkillFrontmatter(checkText);
   if (!fm.valid || fm.name !== name) fail("invalid_input");
-  if (scanMemory(content).length) fail("unsafe_proposal");
+  if (scanMemory(checkText).length) fail("unsafe_proposal");
 }
 
-function applySkillToDisk(options: SkillOptions, proposal: SkillProposal, beforeCommit: () => void, committed: () => void): void {
-  const { name, action, baseSkillHash, content } = proposal;
+interface SkillDiskWriteSpec {
+  name: string;
+  action: SkillProposalAction;
+  baseSkillHash: string;
+  content?: string;
+  diffSummary?: string;
+  allowRawLineEndings?: boolean;
+}
+
+interface AppliedSkillSnapshot {
+  beforeText?: string;
+  beforeHash: string;
+  afterText?: string;
+  afterHash: string;
+}
+
+function applySkillToDisk(
+  options: SkillOptions,
+  spec: SkillDiskWriteSpec,
+  beforeCommit: () => void,
+  committed: () => void,
+): AppliedSkillSnapshot {
+  const { name, action, baseSkillHash, content } = spec;
   if (action !== "delete") {
     if (content === undefined) fail("invalid_input");
-    validateSkillContent(name, content);
+    validateSkillContent(name, content, { allowRawLineEndings: spec.allowRawLineEndings });
   }
   const filePath = resolve(options.defaultCwd, ".agents", "skills", name, SKILL_FILENAME);
   checkSkillPath(options, filePath);
@@ -396,11 +439,11 @@ function applySkillToDisk(options: SkillOptions, proposal: SkillProposal, before
       }
       verifySkillDirs(options, removedDirectory ? dirs.slice(0, -1) : dirs);
       if (optionalMemoryStat(filePath)) fail("skill_unavailable");
+      return { beforeText: latest.text, beforeHash: latest.hash, afterHash: "missing" };
     } catch (e) {
-      if (e instanceof SkillProposalError) throw e;
-      fail("skill_unavailable");
+      if (e instanceof SkillProposalError || e instanceof SkillLedgerError) throw e;
+      return fail("skill_unavailable");
     } finally { close(dirFd); }
-    return;
   }
 
   const current = readDiskSkill(options, name);
@@ -408,15 +451,15 @@ function applySkillToDisk(options: SkillOptions, proposal: SkillProposal, before
     if (current.kind !== "missing") fail("conflict");
   } else {
     if (current.kind !== "ok" || current.hash !== baseSkillHash) fail("conflict");
-    if (buildSkillDiff(normalizeSkillText(current.text), content!) !== proposal.diffSummary) fail();
+    if (spec.diffSummary !== undefined && buildSkillDiff(normalizeSkillText(current.text), content!) !== spec.diffSummary) fail();
   }
 
   const { dirs } = inspectSkillDirs(options, name, true);
   const skillDir = dirs.at(-1)!.path;
   const temp = resolve(skillDir, `.${SKILL_FILENAME}.tmp-${randomUUID()}`);
   checkSkillPath(options, temp);
-  // Content is normalized before hashing; write exactly the bytes the user approved.
-  const normalized = content!;
+  // Write exactly the approved or snapshot bytes.
+  const payload = content!;
   let fd: number | undefined, dirFd: number | undefined, own: Stats | undefined, renamed = false;
   const verifyTemp = () => {
     verifySkillDirs(options, dirs);
@@ -425,7 +468,7 @@ function applySkillToDisk(options: SkillOptions, proposal: SkillProposal, before
   };
   const verifyStagedContent = () => {
     verifyTemp();
-    verifyStagedFile(temp, own!, Buffer.from(normalized, "utf8"), MAX_SKILL_BYTES, "skill_unavailable");
+    verifyStagedFile(temp, own!, Buffer.from(payload, "utf8"), MAX_SKILL_BYTES, "skill_unavailable");
     verifyTemp();
   };
   try {
@@ -434,7 +477,7 @@ function applySkillToDisk(options: SkillOptions, proposal: SkillProposal, before
     fd = openSync(temp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
     own = fstatSync(fd);
     verifyTemp();
-    writeFileSync(fd, normalized, "utf8");
+    writeFileSync(fd, payload, "utf8");
     fsyncSync(fd);
     verifyTemp();
     // Re-check both the target and the original directory/temp identities immediately before commit.
@@ -449,10 +492,15 @@ function applySkillToDisk(options: SkillOptions, proposal: SkillProposal, before
     fsyncSync(dirFd);
     verifySkillDirs(options, dirs);
     const applied = readDiskSkill(options, name);
-    if (applied.kind !== "ok" || !sameMemoryFile(applied.stat, own) || applied.hash !== hash(normalized)) fail("skill_unavailable");
+    if (applied.kind !== "ok" || !sameMemoryFile(applied.stat, own) || applied.hash !== hash(payload)) fail("skill_unavailable");
+    if (action === "create") {
+      return { beforeHash: "missing", afterText: applied.text, afterHash: applied.hash };
+    }
+    if (latest.kind !== "ok") fail("skill_unavailable");
+    return { beforeText: latest.text, beforeHash: latest.hash, afterText: applied.text, afterHash: applied.hash };
   } catch (e) {
-    if (e instanceof SkillProposalError) throw e;
-    fail("skill_unavailable");
+    if (e instanceof SkillProposalError || e instanceof SkillLedgerError) throw e;
+    return fail("skill_unavailable");
   } finally {
     if (!renamed && own) { try { verifyTemp(); unlinkSync(temp); } catch { /* Never unlink a replacement. */ } }
     close(fd); close(dirFd);
@@ -508,12 +556,74 @@ function fitStoreByteBudget(store: Store, now: number, exclude: string): void {
 
 export class SkillProposalService {
   private degraded = false;
-  constructor(readonly options: SkillOptions, private deps: { now?: () => Date; beforeDiskCommit?: () => void; afterDiskApply?: () => void } = {}) {}
+  private ledgerDegraded = false;
+  constructor(
+    readonly options: SkillOptions,
+    private deps: {
+      now?: () => Date;
+      beforeDiskCommit?: () => void;
+      afterDiskApply?: () => void;
+      onLedgerError?: () => void;
+      afterRollbackDiskApply?: () => void;
+    } = {},
+  ) {}
   private now(): Date { return this.deps.now?.() ?? new Date(); }
   private failure(e: unknown): Extract<SkillProposalResult, { kind: "error" }> {
     const r = errorResult(e);
     if (["state_invalid", "approval_uncertain"].includes(r.error)) this.degraded = true;
     return { ...r, ...(this.degraded ? { readOnly: true } : {}) };
+  }
+  private currentSkillHash(name: string): string | undefined {
+    try {
+      const disk = readDiskSkill(this.options, name);
+      return disk.kind === "missing" ? "missing" : disk.hash;
+    } catch {
+      return undefined;
+    }
+  }
+  private canRestoreEntry(entry: SkillLedgerEntry, blobs: Readonly<Record<string, string>>): boolean {
+    if (entry.beforeHash === "missing") return entry.afterHash !== "missing";
+    if (!Object.hasOwn(blobs, entry.beforeHash)) return false;
+    const content = blobs[entry.beforeHash]!;
+    if (hash(Buffer.from(content, "utf8")) !== entry.beforeHash) return false;
+    try {
+      validateSkillContent(entry.name, content, { allowRawLineEndings: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  private toLedgerEntryView(
+    entry: SkillLedgerEntry,
+    blobs: Readonly<Record<string, string>>,
+    includePreviews: boolean,
+    readOnly: boolean,
+    diskHashCache?: Map<string, string | undefined>,
+  ): SkillLedgerEntryView {
+    let diskHash: string | undefined;
+    if (diskHashCache) {
+      if (diskHashCache.has(entry.name)) diskHash = diskHashCache.get(entry.name);
+      else {
+        diskHash = this.currentSkillHash(entry.name);
+        diskHashCache.set(entry.name, diskHash);
+      }
+    } else {
+      diskHash = this.currentSkillHash(entry.name);
+    }
+    const canRollback = !readOnly && diskHash !== undefined && diskHash === entry.afterHash && this.canRestoreEntry(entry, blobs);
+    if (!includePreviews) return { ...entry, canRollback };
+    const beforePreview = entry.beforeHash !== "missing" ? blobs[entry.beforeHash] : undefined;
+    const afterPreview = entry.afterHash !== "missing" ? blobs[entry.afterHash] : undefined;
+    const diffSummary = beforePreview !== undefined && afterPreview !== undefined
+      ? buildSkillDiff(normalizeSkillText(beforePreview), normalizeSkillText(afterPreview))
+      : undefined;
+    return {
+      ...entry,
+      ...(diffSummary !== undefined ? { diffSummary } : {}),
+      ...(beforePreview !== undefined ? { beforePreview } : {}),
+      ...(afterPreview !== undefined ? { afterPreview } : {}),
+      canRollback,
+    };
   }
   private open() {
     if (this.degraded) fail();
@@ -640,10 +750,36 @@ export class SkillProposalService {
       // Predictable budget failures must happen BEFORE changing SKILL.md.
       fitStoreByteBudget(store, this.now().getTime(), proposal.proposalId);
       lock.verify();
-      applySkillToDisk(this.options, proposal, () => { this.deps.beforeDiskCommit?.(); lock.verify(); files.assertUnchanged(); }, () => { written = true; });
+      const applied = applySkillToDisk(this.options, proposal, () => { this.deps.beforeDiskCommit?.(); lock.verify(); files.assertUnchanged(); }, () => { written = true; });
       this.deps.afterDiskApply?.();
       try { lock.verify(); files.save(store); }
       catch { fail("approval_uncertain"); }
+      try {
+        lock.verify();
+        const ledgerFiles = new SkillLedgerFiles(this.options, true);
+        const ledgerStore = checkedLedgerStore(ledgerFiles.load());
+        const ledgerEntry = makeSkillLedgerEntry({
+          name: proposal.name,
+          kind: proposal.action,
+          sourceId: proposal.proposalId,
+          rationale: proposal.rationale,
+          beforeHash: applied.beforeHash,
+          afterHash: applied.afterHash,
+          recordedAt: this.now().toISOString(),
+        });
+        const newBlobs: Record<string, string> = {};
+        if (applied.beforeText !== undefined && applied.beforeHash !== "missing") {
+          newBlobs[applied.beforeHash] = applied.beforeText;
+        }
+        if (applied.afterText !== undefined && applied.afterHash !== "missing") {
+          newBlobs[applied.afterHash] = applied.afterText;
+        }
+        const nextLedger = appendLedgerEntry(ledgerStore, ledgerEntry, newBlobs);
+        lock.verify();
+        ledgerFiles.save(nextLedger);
+      } catch {
+        this.deps.onLedgerError?.();
+      }
       return { kind: "ok", proposal: approved };
     } catch (e) {
       uncertain = written;
@@ -677,5 +813,137 @@ export class SkillProposalService {
       return { kind: "ok", proposal: rejected };
     } catch (e) { return this.failure(e); }
     finally { active?.lock.release(); }
+  }
+  history(name?: string, limit = 20): SkillProposalResult {
+    if (name !== undefined && !SKILL_NAME_PATTERN.test(name)) {
+      return errorResult(new SkillProposalError("invalid_input"));
+    }
+    try {
+      const ledgerFiles = new SkillLedgerFiles(this.options);
+      const store = checkedLedgerStore(ledgerFiles.load());
+      const locked = optionalMemoryStat(resolve(ledgerFiles.directory, SKILL_LOCK_FILENAME)) !== undefined;
+      const readOnly = this.degraded || this.ledgerDegraded || locked;
+      const safeLimit = Number.isFinite(limit) ? Math.min(Math.max(1, Math.trunc(limit)), 50) : 20;
+      const filtered = (name !== undefined ? store.entries.filter(e => e.name === name) : store.entries)
+        .slice()
+        .reverse()
+        .slice(0, safeLimit);
+      const diskHashCache = new Map<string, string | undefined>();
+      const entries = filtered.map(e => this.toLedgerEntryView(e, store.blobs, false, readOnly, diskHashCache));
+      return { kind: "ok", entries, readOnly };
+    } catch {
+      this.ledgerDegraded = true;
+      this.deps.onLedgerError?.();
+      return { ...errorResult(new SkillProposalError("state_invalid")), readOnly: true };
+    }
+  }
+  showHistory(entryId: string): SkillProposalResult {
+    if (!/^[a-f0-9]{64}$/i.test(entryId)) return errorResult(new SkillProposalError("missing"));
+    const normalized = entryId.toLowerCase();
+    try {
+      const ledgerFiles = new SkillLedgerFiles(this.options);
+      const store = checkedLedgerStore(ledgerFiles.load());
+      const locked = optionalMemoryStat(resolve(ledgerFiles.directory, SKILL_LOCK_FILENAME)) !== undefined;
+      const readOnly = this.degraded || this.ledgerDegraded || locked;
+      const found = store.entries.find(e => e.entryId === normalized);
+      if (!found) return errorResult(new SkillProposalError("missing"));
+      return { kind: "ok", entry: this.toLedgerEntryView(found, store.blobs, true, readOnly), readOnly };
+    } catch {
+      this.ledgerDegraded = true;
+      this.deps.onLedgerError?.();
+      return { ...errorResult(new SkillProposalError("state_invalid")), readOnly: true };
+    }
+  }
+  rollback(entryId: string, expectedDigest: string): SkillProposalResult {
+    if (!/^[a-f0-9]{64}$/i.test(entryId)) return errorResult(new SkillProposalError("missing"));
+    if (!/^[a-f0-9]{64}$/i.test(expectedDigest)) return errorResult(new SkillProposalError("digest_mismatch"));
+    const normalizedId = entryId.toLowerCase(), normalizedDigest = expectedDigest.toLowerCase();
+    let written = false, uncertain = false;
+    let lock: { verify(): void; release(): void } | undefined;
+    try {
+      if (this.degraded || this.ledgerDegraded) fail();
+      const proposalFiles = new SkillProposalFiles(this.options, true);
+      lock = proposalFiles.lock();
+      let ledgerFiles: SkillLedgerFiles;
+      let ledgerStore: ReturnType<typeof checkedLedgerStore>;
+      try {
+        ledgerFiles = new SkillLedgerFiles(this.options, true);
+        ledgerStore = checkedLedgerStore(ledgerFiles.load());
+      } catch {
+        this.ledgerDegraded = true;
+        this.deps.onLedgerError?.();
+        fail("state_invalid");
+      }
+      const entry = ledgerStore.entries.find(e => e.entryId === normalizedId);
+      if (!entry) fail("missing");
+      if (entry.digest !== normalizedDigest) fail("digest_mismatch");
+      if (ledgerEntryHasUnsafeControl(entry, ledgerStore.blobs)) fail("unsafe_proposal");
+
+      let diskSpec: SkillDiskWriteSpec;
+      if (entry.beforeHash === "missing") {
+        if (entry.afterHash === "missing") fail("state_invalid");
+        diskSpec = { name: entry.name, action: "delete", baseSkillHash: entry.afterHash };
+      } else {
+        if (!Object.hasOwn(ledgerStore.blobs, entry.beforeHash)) fail("state_invalid");
+        const targetContent = ledgerStore.blobs[entry.beforeHash]!;
+        if (hash(Buffer.from(targetContent, "utf8")) !== entry.beforeHash) fail("state_invalid");
+        validateSkillContent(entry.name, targetContent, { allowRawLineEndings: true });
+        diskSpec = {
+          name: entry.name,
+          action: entry.afterHash === "missing" ? "create" : "update",
+          baseSkillHash: entry.afterHash,
+          content: targetContent,
+          allowRawLineEndings: true,
+        };
+      }
+
+      const disk = readDiskSkill(this.options, entry.name);
+      const currentHash = disk.kind === "missing" ? "missing" : disk.hash;
+      if (currentHash !== entry.afterHash) fail("conflict");
+
+      const rollbackEntry = makeSkillLedgerEntry({
+        name: entry.name,
+        kind: "rollback",
+        sourceId: entry.entryId,
+        rationale: `Rollback ${entry.entryId.slice(0, 12)}`,
+        beforeHash: entry.afterHash,
+        afterHash: entry.beforeHash,
+        recordedAt: this.now().toISOString(),
+      });
+      const nextLedger = appendLedgerEntry(ledgerStore, rollbackEntry, {});
+
+      lock.verify();
+      ledgerFiles.assertUnchanged();
+      const applied = applySkillToDisk(
+        this.options,
+        diskSpec,
+        () => {
+          this.deps.beforeDiskCommit?.();
+          lock!.verify();
+          ledgerFiles.assertUnchanged();
+        },
+        () => { written = true; },
+      );
+      if (applied.beforeHash !== entry.afterHash || applied.afterHash !== entry.beforeHash) {
+        fail("approval_uncertain");
+      }
+      this.deps.afterRollbackDiskApply?.();
+      try {
+        lock.verify();
+        ledgerFiles.save(nextLedger);
+      } catch {
+        this.deps.onLedgerError?.();
+        fail("approval_uncertain");
+      }
+      return { kind: "ok", entry: this.toLedgerEntryView(rollbackEntry, nextLedger.blobs, true, false) };
+    } catch (e) {
+      uncertain = written;
+      if (written) return this.failure(new SkillProposalError("approval_uncertain"));
+      const res = errorResult(e);
+      if (res.error === "state_invalid") return { ...res, readOnly: true };
+      return this.failure(e);
+    } finally {
+      if (!uncertain) lock?.release();
+    }
   }
 }

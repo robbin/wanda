@@ -25,7 +25,7 @@ export interface HistoryHit {
   v?: 2; id?: string; origin?: HistoryOrigin; // Absent for legacy records; do not invent provenance.
 }
 export type HistorySearchResult = { kind: "usage" | "invalid-regex" } |
-  { kind: "ok"; matches: HistoryHit[]; hasMore: boolean; budgetReached: boolean };
+  { kind: "ok"; matches: HistoryHit[]; hasMore: boolean; budgetReached: boolean; relaxed?: boolean };
 export const MAX_HISTORY_TEXT_CHARS = 16_000;
 export const MAX_HISTORY_TEXT_CHARACTERS = MAX_HISTORY_TEXT_CHARS;
 export const MAX_HISTORY_FILES = 24;
@@ -289,26 +289,52 @@ export function searchHistory(options: HistoryOptions, rawQuery: string): Histor
   if ("kind" in query) return query;
   const { rows, budgetReached } = scanHistory(options, query.month);
   const result: Extract<HistorySearchResult, { kind: "ok" }> = { kind: "ok", matches: [], hasMore: false, budgetReached };
+  const terms = query.regex ? [] : [...new Set(query.keyword!.split(/\s+/u).filter(Boolean))];
+  const toHit = (index: number, row: Row, at: number): HistoryHit => {
+    // Skip interleaved conversations, but never cross files, malformed rows, or a same-role neighbor.
+    const neighbor = (direction: number): Row | undefined => {
+      for (let cursor = index + direction; cursor >= 0 && cursor < rows.length; cursor += direction) {
+        const other = rows[cursor];
+        if (!other || other.file !== row.file) return;
+        if (sameConversation(row, other)) return other.role !== row.role ? other : undefined;
+      }
+    };
+    const preferred = row.role === "user" ? -1 : 1;
+    const context = neighbor(preferred) ?? neighbor(-preferred);
+    return { ts: row.ts, role: row.role, chatKey: row.chatKey, threadId: row.threadId,
+      sessionId: row.sessionId, kind: row.kind, excerpt: historyExcerpt(row.text, at, 200),
+      ...(row.v === 2 ? { v: 2 as const, id: row.id, origin: row.origin } : {}),
+      ...(context ? { contextRole: context.role, contextExcerpt: historyExcerpt(context.text, 0, 100) } : {}),
+      file: row.file, ...(row.line ? { line: row.line } : {}) };
+  };
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]; if (!row) continue;
+    let at = -1;
+    if (query.regex) at = query.regex.exec(row.text)?.index ?? -1;
+    else {
+      const lower = row.text.toLowerCase();
+      if (terms.length === 1) at = lower.indexOf(terms[0]!);
+      else if (terms.every(term => lower.includes(term))) at = Math.min(...terms.map(term => lower.indexOf(term)));
+    }
+    if (at < 0) continue;
+    if (result.matches.length >= MAX_HISTORY_MATCHES) { result.hasMore = true; break; }
+    result.matches.push(toHit(i, row, at));
+  }
+  if (!query.regex && terms.length >= 2 && result.matches.length === 0) {
+    const candidates: Array<{ index: number; row: Row; at: number; matched: number }> = [];
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i]; if (!row) continue;
-      const at = query.regex ? query.regex.exec(row.text)?.index ?? -1 : row.text.toLowerCase().indexOf(query.keyword!);
-      if (at < 0) continue;
-      if (result.matches.length >= MAX_HISTORY_MATCHES) { result.hasMore = true; break; }
-      // Skip interleaved conversations, but never cross files, malformed rows, or a same-role neighbor.
-      const neighbor = (direction: number): Row | undefined => {
-        for (let index = i + direction; index >= 0 && index < rows.length; index += direction) {
-          const other = rows[index];
-          if (!other || other.file !== row.file) return;
-          if (sameConversation(row, other)) return other.role !== row.role ? other : undefined;
-        }
-      };
-      const preferred = row.role === "user" ? -1 : 1;
-      const context = neighbor(preferred) ?? neighbor(-preferred);
-      result.matches.push({ ts: row.ts, role: row.role, chatKey: row.chatKey, threadId: row.threadId,
-        sessionId: row.sessionId, kind: row.kind, excerpt: historyExcerpt(row.text, at, 200),
-        ...(row.v === 2 ? { v: 2 as const, id: row.id, origin: row.origin } : {}),
-        ...(context ? { contextRole: context.role, contextExcerpt: historyExcerpt(context.text, 0, 100) } : {}),
-        file: row.file, ...(row.line ? { line: row.line } : {}) });
+      const lower = row.text.toLowerCase();
+      const matchedTerms = terms.filter(term => lower.includes(term));
+      if (matchedTerms.length === 0) continue;
+      candidates.push({ index: i, row, at: Math.min(...matchedTerms.map(term => lower.indexOf(term))), matched: matchedTerms.length });
     }
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => b.matched - a.matched || a.index - b.index);
+      result.hasMore = candidates.length > MAX_HISTORY_MATCHES;
+      result.matches = candidates.slice(0, MAX_HISTORY_MATCHES).map(c => toHit(c.index, c.row, c.at));
+      result.relaxed = true;
+    }
+  }
   return result;
 }

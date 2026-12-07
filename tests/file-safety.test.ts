@@ -41,17 +41,17 @@ for (const entry of ["outbound", "instructions", "memory", "skills"] as const) f
 test("protected paths cover lexical/canonical custom state siblings and suffixes", t => {
   const h = fixture(t), alias = resolve(h.root, "alias"); fs.symlinkSync(dirname(h.stateFile), alias);
   const states = protectedStatePaths(resolve(alias, "chat.json"));
-  for (const dir of [alias, dirname(h.stateFile)]) for (const file of ["chat.json", "cron-state.json"]) assert.ok(states.includes(resolve(dir, file)));
-  for (const name of ["cron-state.json", "cron-state.json.tmp.123", "chat.json.bak"]) {
+  for (const dir of [alias, dirname(h.stateFile)]) for (const file of ["chat.json", "cron-state.json", "skill-ledger.json"]) assert.ok(states.includes(resolve(dir, file)));
+  for (const name of ["cron-state.json", "cron-state.json.tmp.123", "chat.json.bak", "skill-ledger.json", "skill-ledger.json.tmp-123", "skill-ledger.json.bak"]) {
     const path = resolve(dirname(h.stateFile), name); fs.writeFileSync(path, "private");
     assert.throws(() => prepareOutboundFile(path, h.options));
     const link = resolve(h.cwd, "BOT.md"); fs.symlinkSync(path, link);
     assert.equal(loadCustomBotInstructions(h.options).kind, "skipped"); fs.unlinkSync(link);
   }
 });
-test("Telegram /send blocks cron-state in a custom state directory", async t => {
+for (const name of ["cron-state.json", "skill-ledger.json", "skill-ledger.json.tmp-123"]) test("Telegram /send blocks protected state in a custom directory: " + name, async t => {
   const h = mockTelegram(t); fs.mkdirSync(dirname(h.stateFile), { recursive: true });
-  const path = resolve(dirname(h.stateFile), "cron-state.json"); fs.writeFileSync(path, "private authorization");
+  const path = resolve(dirname(h.stateFile), name); fs.writeFileSync(path, "private authorization");
   await h.message("/send " + path);
   assert.equal(h.calls.some(c => ["sendPhoto", "sendDocument", "sendAudio"].includes(c.method)), false);
   assert.doesNotMatch(JSON.stringify(h.calls), /private authorization/);
@@ -69,6 +69,12 @@ for (const entry of ["outbound", "instructions"] as const) test(`${entry}: growi
   if (entry === "outbound") assert.throws(() => prepareOutboundFile(path, h.options));
   else assert.equal(loadCustomBotInstructions(h.options).kind, "skipped");
   assert.equal(bytes, limit + 1);
+});
+test("skill ledger outbound isolation rejects direct, symlink and hardlink aliases", t => {
+  const h = fixture(t), path = resolve(dirname(h.stateFile), "skill-ledger.json"); fs.writeFileSync(path, "PRIVATE_LEDGER_BLOBS");
+  const symlink = resolve(h.cwd, "report.json"), hardlink = resolve(h.cwd, "snapshot.json");
+  fs.symlinkSync(path, symlink); fs.linkSync(path, hardlink);
+  for (const candidate of [path, symlink, hardlink]) assert.throws(() => prepareOutboundFile(candidate, h.options));
 });
 test("bounded reader handles short reads, empty input and exact limit", t => {
   const h = fixture(t), path = resolve(h.cwd, "file"); fs.writeFileSync(path, "abc");

@@ -7,6 +7,7 @@ import { until, sleep } from "./helpers.js";
 import { t as text, memoryConsolidationPrompt } from "../src/i18n.js";
 import { Watch } from "../src/acp/watch.js";
 import { MAX_MEMORY_BYTES } from "../src/bridge/memory.js";
+import { appendHistory } from "../src/bridge/history.js";
 
 type Harness = ReturnType<typeof mockTelegram>;
 const sends = (h: Harness) => h.calls.filter(c => c.method === "sendMessage");
@@ -34,6 +35,20 @@ for (const locale of ["en", "zh"] as const) test("read-only memory/history UI do
   await h.message("/history does-not-exist"); assert.equal(sends(h).at(-1)?.payload.text, text(locale, "historyEmpty"));
   assert.equal(h.launches(), 0); assert.equal(h.sent.length, 0);
   assert.equal(existsSync(h.stateFile), false);
+});
+
+for (const locale of ["en", "zh"] as const) test("Telegram history relaxed matching is bilingual, ordered and local: " + locale, async t => {
+  const h = mockTelegram(t, {}, "normal", { languageCode: locale, messageBatchMs: 60000 });
+  appendHistory(h.manager.memoryOptions(), { role: "user", chatKey: "1", kind: "message", origin: "interactive", text: "alpha-only result" });
+  await h.message("/history alpha absent");
+  const output = String(sends(h).at(-1)!.payload.text);
+  assert.ok(output.startsWith(text(locale, "historyTitle") + "\n\n" + text(locale, "historyRelaxed") + "\n\n"));
+  assert.ok(output.includes("alpha-only result")); assert.equal(existsSync(h.stateFile), false);
+  await h.message("queued input"); const state = readFileSync(h.stateFile);
+  for (const query of ["alpha", "alpha result", "/alpha/i", "absent missing"]) {
+    await h.message("/history " + query); assert.ok(!String(sends(h).at(-1)!.payload.text).includes(text(locale, "historyRelaxed")));
+  }
+  assert.equal(h.launches(), 0); assert.equal(h.sent.length, 0); assert.deepEqual(readFileSync(h.stateFile), state);
 });
 
 test("memory uses configured default root, renders tables/Markdown, splits safely and never writes", async t => {

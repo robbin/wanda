@@ -20,7 +20,7 @@ export interface QuerySession {
 }
 export type HistoryQueryResult = { kind: "error"; error: QueryError; budgetReached?: boolean; unavailable?: boolean; after?: string; before?: string } | {
   kind: "ok"; mode: "search" | "scroll" | "sessions"; budgetReached: boolean; unavailable: boolean;
-  after?: string; before?: string; hasMore: boolean; hasBefore?: boolean; hasAfter?: boolean;
+  after?: string; before?: string; hasMore: boolean; hasBefore?: boolean; hasAfter?: boolean; relaxed?: boolean;
   messages?: QueryMessage[]; sessions?: QuerySession[];
   scope: "bounded_archive"; // Counts/edges describe the scanned, filtered archive, never a full ACP transcript.
 };
@@ -119,15 +119,26 @@ export function queryHistory(options: HistoryOptions, input: unknown): HistoryQu
   const rows = scanned.rows.filter((r): r is HistoryRow => !!r && eligible(r) && (!q.sessionId || r.sessionId === q.sessionId));
   if (q.query) {
     // Fill independent buckets before applying the result quota. A fixed-session query is chronological.
-    const interactive: Array<{ row: HistoryRow; at: number }> = [], cron: typeof interactive = [];
+    const interactive: Array<{ row: HistoryRow; at: number; matched: number }> = [], cron: typeof interactive = [];
     for (const row of rows) {
       const lower = row.text.toLowerCase();
       const at = regex ? regex.exec(row.text)?.index ?? -1 : terms.every(term => lower.includes(term)) ? lower.indexOf(terms[0]!) : -1;
-      if (at >= 0) (scheduled(row) ? cron : interactive).push({ row, at });
+      if (at >= 0) (scheduled(row) ? cron : interactive).push({ row, at, matched: terms.length });
     }
-    const byTime = (a: typeof interactive[number], b: typeof interactive[number]) => newer(a.row, b.row);
-    const hits = q.sessionId ? [...interactive, ...cron].sort(byTime) : [...interactive.sort(byTime), ...cron.sort(byTime)];
-    return { ...base, mode: "search" as const, hasMore: hits.length > limit, messages: hits.slice(0, limit).map(({ row, at }) => message(row, at, 300)) };
+    let relaxed = false;
+    if (!regex && terms.length >= 2 && interactive.length === 0 && cron.length === 0) {
+      for (const row of rows) {
+        const lower = row.text.toLowerCase();
+        const matchedTerms = terms.filter(term => lower.includes(term));
+        if (matchedTerms.length === 0) continue;
+        const at = Math.min(...matchedTerms.map(term => lower.indexOf(term)));
+        (scheduled(row) ? cron : interactive).push({ row, at, matched: matchedTerms.length });
+      }
+      relaxed = interactive.length > 0 || cron.length > 0;
+    }
+    const order = (a: typeof interactive[number], b: typeof interactive[number]) => (relaxed ? b.matched - a.matched : 0) || newer(a.row, b.row);
+    const hits = q.sessionId ? [...interactive, ...cron].sort(order) : [...interactive.sort(order), ...cron.sort(order)];
+    return { ...base, mode: "search" as const, ...(relaxed ? { relaxed: true } : {}), hasMore: hits.length > limit, messages: hits.slice(0, limit).map(({ row, at }) => message(row, at, 300)) };
   }
   const groups = new Map<string, HistoryRow[]>();
   for (const row of rows) {

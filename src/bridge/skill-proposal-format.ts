@@ -1,7 +1,8 @@
 import type { Locale } from "../i18n.js";
 import { hasUnsafeDisplayControl } from "./review.js";
 import { escapeUnsafeDisplayText } from "./review-format.js";
-import type { SkillProposal, SkillProposalAction } from "./skill-proposals.js";
+import type { SkillLedgerKind } from "./skill-ledger.js";
+import type { SkillLedgerEntryView, SkillProposal, SkillProposalAction } from "./skill-proposals.js";
 
 function proposalHasUnsafe(p: SkillProposal): boolean {
   return hasUnsafeDisplayControl(p.rationale) ||
@@ -152,6 +153,135 @@ export function formatSkillProposalDetails(
       `Expires: ${proposal.expiresAt}`,
     ];
     if (actionable) auditLines.push(`Manual approval: ${commandPrefix} approve ${proposal.proposalId} ${proposal.digest}`);
+    sections.push(auditLines.join("\n"));
+  }
+
+  return sections.join("\n\n");
+}
+
+const ledgerKindLabels: Record<Locale, Record<SkillLedgerKind, string>> = {
+  zh: { create: "新建技能", update: "修订技能", delete: "删除技能", rollback: "回滚技能" },
+  en: { create: "Create skill", update: "Update skill", delete: "Delete skill", rollback: "Rollback skill" },
+};
+
+const shortLedgerKindLabels: Record<Locale, Record<SkillLedgerKind, string>> = {
+  zh: { create: "新建", update: "修订", delete: "删除", rollback: "回滚" },
+  en: { create: "Create", update: "Update", delete: "Delete", rollback: "Rollback" },
+};
+
+function ledgerEntryHasUnsafe(entry: SkillLedgerEntryView): boolean {
+  return hasUnsafeDisplayControl(entry.rationale) ||
+    (entry.diffSummary !== undefined && hasUnsafeDisplayControl(entry.diffSummary)) ||
+    (entry.beforePreview !== undefined && hasUnsafeDisplayControl(entry.beforePreview.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n"))) ||
+    (entry.afterPreview !== undefined && hasUnsafeDisplayControl(entry.afterPreview.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n")));
+}
+
+function compactLedgerText(text: string, limit = 120): string {
+  const chars = Array.from(escapeUnsafeDisplayText(text).replace(/\s+/gu, " ").trim());
+  return chars.length > limit ? chars.slice(0, limit - 1).join("") + "…" : chars.join("");
+}
+
+function rollbackEffectText(entry: SkillLedgerEntryView, locale: Locale): string {
+  if (entry.beforeHash === "missing") {
+    return locale === "zh"
+      ? `删除新建技能 .agents/skills/${entry.name}/SKILL.md（目录变空时同步清理）`
+      : `Delete newly created .agents/skills/${entry.name}/SKILL.md (remove directory if empty)`;
+  }
+  if (entry.afterHash === "missing") {
+    return locale === "zh"
+      ? `重建目录并恢复被删除的 .agents/skills/${entry.name}/SKILL.md`
+      : `Recreate directory and restore deleted .agents/skills/${entry.name}/SKILL.md`;
+  }
+  return locale === "zh"
+    ? `恢复 .agents/skills/${entry.name}/SKILL.md 到变更前的旧版本`
+    : `Restore .agents/skills/${entry.name}/SKILL.md to the previous version`;
+}
+
+export function formatSkillLedgerSummary(entry: SkillLedgerEntryView, index: number, locale: Locale): string {
+  const badge = shortLedgerKindLabels[locale][entry.kind];
+  const shortId = entry.entryId.slice(0, 8);
+  const rollbackTag = entry.canRollback === undefined
+    ? ""
+    : locale === "zh"
+      ? ` · ${entry.canRollback ? "可回滚" : "不可回滚"}`
+      : ` · ${entry.canRollback ? "rollbackable" : "not rollbackable"}`;
+  return `${index + 1}. [${badge}] ${entry.name} · #${shortId} · ${entry.recordedAt}${rollbackTag}\n${compactLedgerText(entry.rationale)}`;
+}
+
+export function formatSkillLedgerDetails(
+  entry: SkillLedgerEntryView,
+  locale: Locale,
+  options: { commandPrefix?: string; telegramHint?: boolean; actionable?: boolean } = {},
+): string {
+  const commandPrefix = options.commandPrefix ?? "/skills";
+  const unsafe = ledgerEntryHasUnsafe(entry);
+  const actionable = (options.actionable ?? (entry.canRollback ?? false)) && !unsafe;
+  const telegramHint = (options.telegramHint ?? commandPrefix === "/skills") && actionable;
+  const kindLabel = ledgerKindLabels[locale][entry.kind];
+  const rollbackEffect = rollbackEffectText(entry, locale);
+  const sections: string[] = [];
+
+  if (unsafe) {
+    sections.push(locale === "zh"
+      ? "安全提示：该技能变更记录包含不允许的控制字符，已转义显示并禁用回滚，请在本机核查。"
+      : "Security notice: this skill history entry contains disallowed control characters. Escaped for display; rollback is disabled. Inspect locally.");
+  }
+
+  if (locale === "zh") {
+    const rollbackStatus = entry.canRollback === undefined
+      ? ""
+      : `\n回滚状态：${entry.canRollback ? "可回滚（当前磁盘内容匹配）" : "不可回滚（磁盘已变更或处于只读状态）"}`;
+    sections.push(`技能变更记录\n技能：${entry.name}\n类型：${kindLabel}（${entry.kind}）\n记录时间：${entry.recordedAt}${rollbackStatus}`);
+    sections.push(`理由：\n${escapeUnsafeDisplayText(entry.rationale)}`);
+    sections.push(`回滚将执行：\n${rollbackEffect}`);
+    if (entry.diffSummary) {
+      sections.push(`变更对比：\n${escapeUnsafeDisplayText(entry.diffSummary)}`);
+    } else if (entry.beforeHash === "missing" && entry.afterPreview !== undefined) {
+      sections.push(`变更后 SKILL.md（${Buffer.byteLength(entry.afterPreview, "utf8")} 字节）：\n${escapeUnsafeDisplayText(entry.afterPreview)}`);
+    } else if (entry.afterHash === "missing" && entry.beforePreview !== undefined) {
+      sections.push(`变更前 SKILL.md（${Buffer.byteLength(entry.beforePreview, "utf8")} 字节）：\n${escapeUnsafeDisplayText(entry.beforePreview)}`);
+    }
+    const auditHeader = telegramHint
+      ? "核对信息（一般直接点下方按钮即可，无需复制）："
+      : "核对信息：";
+    const auditLines = [
+      auditHeader,
+      `记录 ID：${entry.entryId}`,
+      `来源 ID：${entry.sourceId}`,
+      `变更前哈希：${entry.beforeHash}`,
+      `变更后哈希：${entry.afterHash}`,
+      `完整摘要（SHA-256）：${entry.digest}`,
+      `记录时间：${entry.recordedAt}`,
+    ];
+    if (actionable) auditLines.push(`手动回滚：${commandPrefix} rollback ${entry.entryId} ${entry.digest}`);
+    sections.push(auditLines.join("\n"));
+  } else {
+    const rollbackStatus = entry.canRollback === undefined
+      ? ""
+      : `\nRollback status: ${entry.canRollback ? "Rollbackable (disk matches)" : "Not rollbackable (disk changed or read-only)"}`;
+    sections.push(`Skill change history\nSkill: ${entry.name}\nAction: ${kindLabel} (${entry.kind})\nRecorded: ${entry.recordedAt}${rollbackStatus}`);
+    sections.push(`Rationale:\n${escapeUnsafeDisplayText(entry.rationale)}`);
+    sections.push(`Rollback effect:\n${rollbackEffect}`);
+    if (entry.diffSummary) {
+      sections.push(`Diff preview:\n${escapeUnsafeDisplayText(entry.diffSummary)}`);
+    } else if (entry.beforeHash === "missing" && entry.afterPreview !== undefined) {
+      sections.push(`After SKILL.md (${Buffer.byteLength(entry.afterPreview, "utf8")} bytes):\n${escapeUnsafeDisplayText(entry.afterPreview)}`);
+    } else if (entry.afterHash === "missing" && entry.beforePreview !== undefined) {
+      sections.push(`Before SKILL.md (${Buffer.byteLength(entry.beforePreview, "utf8")} bytes):\n${escapeUnsafeDisplayText(entry.beforePreview)}`);
+    }
+    const auditHeader = telegramHint
+      ? "Verification details (usually just tap a button below; no need to copy):"
+      : "Verification details:";
+    const auditLines = [
+      auditHeader,
+      `Entry ID: ${entry.entryId}`,
+      `Source ID: ${entry.sourceId}`,
+      `Before hash: ${entry.beforeHash}`,
+      `After hash: ${entry.afterHash}`,
+      `Complete digest (SHA-256): ${entry.digest}`,
+      `Recorded: ${entry.recordedAt}`,
+    ];
+    if (actionable) auditLines.push(`Manual rollback: ${commandPrefix} rollback ${entry.entryId} ${entry.digest}`);
     sections.push(auditLines.join("\n"));
   }
 

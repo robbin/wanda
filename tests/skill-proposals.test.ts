@@ -14,6 +14,7 @@ import {
   SKILL_PROPOSALS_FILENAME, SKILL_PROPOSAL_TTL_MS, SkillProposalService,
   skillProposalDigest, type SkillProposal, type SkillProposalResult,
 } from "../src/bridge/skill-proposals.js";
+import { SKILL_LEDGER_FILENAME } from "../src/bridge/skill-ledger.js";
 import {
   buildSkillDiff, formatSkillProposalDetails, formatSkillProposalSummary,
 } from "../src/bridge/skill-proposal-format.js";
@@ -346,7 +347,7 @@ test("create approval checks full digest, atomically writes private file, then r
   for (const path of [dirname(f.skills), f.skills, dirname(f.path())]) assert.equal(lstatSync(path).mode & 0o777, 0o700);
   assert.equal(lstatSync(f.path()).mode & 0o777, 0o600);
   assert.deepEqual(readdirSync(dirname(f.path())), ["SKILL.md"]);
-  assert.deepEqual(readdirSync(f.state), [SKILL_PROPOSALS_FILENAME]);
+  assert.deepEqual(readdirSync(f.state).sort(), [SKILL_LEDGER_FILENAME, SKILL_PROPOSALS_FILENAME].sort());
   err(s.approve(p.proposalId, p.digest), "not_pending");
 });
 for (const [encoding, original] of [["LF", body()], ["CRLF", body().replace(/\n/g, "\r\n")],

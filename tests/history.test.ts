@@ -426,3 +426,55 @@ test("search read failures close descriptors and return a quiet empty result", t
   mockFs(t, "readSync", (() => { throw new Error(h.root + " private"); }) as typeof fs.readSync);
   assert.deepEqual(h.search("needle").matches, []); assert.deepEqual(output, []); for (const fd of descriptors) assert.throws(() => fs.fstatSync(fd));
 });
+test("multi-term searchHistory prefers strict AND and falls back to ranked OR with context and limit", t => {
+  const h = fixture(t);
+  h.put("2026-02.jsonl",
+    record("reply for single", { role: "assistant", sessionId: "s1" }) +
+    record("alpha only oldest", { role: "user", sessionId: "s1" }) +
+    record("alpha beta pair", { role: "user", sessionId: "s2" }) +
+    record("answer for pair", { role: "assistant", sessionId: "s2" }) +
+    record("beta only newer", { role: "user", sessionId: "s3" }) +
+    record("beta alpha reversed", { role: "user", sessionId: "s4" })
+  );
+  // Strict AND matches regardless of word order, no relaxed flag.
+  const strict = h.search("alpha beta");
+  assert.equal("relaxed" in strict, false);
+  assert.deepEqual(strict.matches.map(m => m.excerpt), ["beta alpha reversed", "alpha beta pair"]);
+
+  // Zero strict AND hits -> relaxed OR ranked by matched count desc then scan reverse order, preserving neighbor context.
+  const relaxed = h.search("alpha beta missing");
+  assert.equal(relaxed.relaxed, true);
+  assert.equal(relaxed.hasMore, false);
+  assert.deepEqual(relaxed.matches.map(m => m.excerpt), [
+    "beta alpha reversed",
+    "alpha beta pair",
+    "beta only newer",
+    "alpha only oldest",
+  ]);
+  assert.equal(relaxed.matches[1]!.contextRole, "assistant");
+  assert.equal(relaxed.matches[1]!.contextExcerpt, "answer for pair");
+  assert.equal(relaxed.matches[3]!.contextRole, "assistant");
+  assert.equal(relaxed.matches[3]!.contextExcerpt, "reply for single");
+
+  // Month filter works with relaxed OR.
+  h.put("2026-01.jsonl", record("alpha old month"));
+  const monthRelaxed = h.search("2026-01 alpha missing");
+  assert.equal(monthRelaxed.relaxed, true);
+  assert.deepEqual(monthRelaxed.matches.map(m => m.excerpt), ["alpha old month"]);
+
+  // Regex, single term, deduplicated single term, and total-miss never set relaxed.
+  for (const q of ["/alpha.*missing/", "missing", "missing missing", "missing1 missing2"]) {
+    const res = h.search(q);
+    assert.equal(res.matches.length, 0);
+    assert.equal("relaxed" in res, false);
+  }
+
+  // Enforces MAX_HISTORY_MATCHES and sets hasMore on relaxed overflow.
+  const h2 = fixture(t);
+  h2.put("2026-02.jsonl", Array.from({ length: MAX_HISTORY_MATCHES + 2 }, (_, i) => record(`alpha item-${i}`)).join(""));
+  const capped = h2.search("alpha missing");
+  assert.equal(capped.relaxed, true);
+  assert.equal(capped.matches.length, MAX_HISTORY_MATCHES);
+  assert.equal(capped.hasMore, true);
+  assert.equal(capped.matches[0]!.excerpt, `alpha item-${MAX_HISTORY_MATCHES + 1}`);
+});

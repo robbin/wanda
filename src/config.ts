@@ -49,6 +49,9 @@ const envSchema = z.object({
   STALL_RECOVERY_ENABLED: z.enum(["true", "false"]).default("false"),
   STALL_TIMEOUT_SECONDS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(10).max(3600)).default(300),
   STALL_MAX_RETRIES: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(0).max(10)).default(3),
+  REVIEW_AUTO_ENABLED: z.enum(["true", "false"]).default("false"),
+  REVIEW_AUTO_INTERVAL_MINUTES: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(15).max(10080)).default(360),
+  REVIEW_AUTO_MAX_RUNS_PER_DAY: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(24)).default(4),
 });
 const brainEnvSchema = envSchema.pick({
   DEFAULT_CWD: true, STATE_FILE: true, ALLOWED_CWD_ROOTS: true, AGY_BINARY: true,
@@ -93,6 +96,7 @@ export interface Config {
   allowedCwdRoots: string[]; agyBinary: string; processPerSession: boolean;
   cancelTimeoutMs: number; startupTimeoutMs: number; quietNoticeMs: number;
   stallRecoveryEnabled: boolean; stallTimeoutMs: number; stallMaxRetries: number;
+  reviewAutoEnabled: boolean; reviewAutoIntervalMinutes: number; reviewAutoMaxRunsPerDay: number;
 }
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(), options: { readOnly?: boolean } = {}): Config {
   const parsed = envSchema.safeParse(env);
@@ -115,5 +119,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
     processPerSession: e.AGY_PROCESS_PER_SESSION === "true", cancelTimeoutMs: e.CANCEL_TIMEOUT_MS,
     startupTimeoutMs: e.STARTUP_TIMEOUT_MS, quietNoticeMs: e.QUIET_NOTICE_MS,
     stallRecoveryEnabled: e.STALL_RECOVERY_ENABLED === "true", stallTimeoutMs: e.STALL_TIMEOUT_SECONDS * 1000,
-    stallMaxRetries: e.STALL_MAX_RETRIES };
+    stallMaxRetries: e.STALL_MAX_RETRIES,
+    reviewAutoEnabled: e.REVIEW_AUTO_ENABLED === "true",
+    reviewAutoIntervalMinutes: e.REVIEW_AUTO_INTERVAL_MINUTES,
+    reviewAutoMaxRunsPerDay: e.REVIEW_AUTO_MAX_RUNS_PER_DAY };
 }

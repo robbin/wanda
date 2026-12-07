@@ -26,7 +26,11 @@ test("Chinese two-character AND, punctuation, identifiers and mixed case; determ
   const h = setup(t); h.put(row("记忆 foo_bar API.v2", { ts: "2026-06-15T09:00:00Z" }) + row("记忆", { sessionId: "s2" }) + row("API.v2 记忆 foo_bar"));
   const hits = ok(h.query({ query: "记忆 foo_bar api.v2" }));
   assert.equal(hits.messages!.length, 2); assert.equal(hits.messages![0]!.ts, "2026-06-15T10:00:00.000Z");
-  assert.equal(ok(h.query({ query: "记忆 缺词" })).messages!.length, 0);
+  const relaxed = ok(h.query({ query: "记忆 缺词" }));
+  assert.equal(relaxed.relaxed, true); assert.equal(relaxed.messages!.length, 3);
+  const none = ok(h.query({ query: "缺词1 缺词2" }));
+  assert.equal(none.messages!.length, 0); assert.equal("relaxed" in none, false);
+  assert.equal("relaxed" in hits, false);
   assert.equal(ok(h.query({ query: "记忆", sessionId: "s2" })).messages!.length, 1);
   assert.equal(ok(h.query({ query: "记忆", excludeSessionId: "s1" })).messages!.length, 1);
   assert.equal(ok(h.query({ query: "记忆", excludeSessionId: null })).messages!.length, 3);
@@ -150,4 +154,45 @@ test("CLI parsing, human and JSON output, explicit env file; no state or archive
   assert.doesNotMatch([...out, ...errors].join(""), /DO_NOT_RETAIN/);
   assert.deepEqual(readFileSync(resolve(h.history, "2026-06.jsonl")), before); assert.equal(readdirSync(h.root).includes("state.json"), false);
   assert.match(formatHistoryResult({ ...ok(h.query()), budgetReached: true }), /incomplete/);
+});
+test("multi-term search relaxes AND to OR only on zero strict hits, ranking by matched terms while preserving scheduled demotion", t => {
+  const h = setup(t);
+  h.put(
+    row("alpha only older", { v: 2, id: "a-old", origin: "interactive", ts: "2026-06-15T08:00:00Z" }) +
+    row("alpha beta older", { v: 2, id: "ab-old", origin: "interactive", ts: "2026-06-15T09:00:00Z" }) +
+    row("beta only newer", { v: 2, id: "b-new", origin: "interactive", ts: "2026-06-15T11:00:00Z" }) +
+    row("alpha beta newer", { v: 2, id: "ab-new", origin: "interactive", ts: "2026-06-15T10:00:00Z" }) +
+    row("alpha beta gamma cron", { v: 2, id: "cron-3", origin: "scheduled", kind: "scheduled", ts: "2026-06-15T11:30:00Z" }) +
+    row("gamma cron", { v: 2, id: "cron-1", origin: "scheduled", kind: "scheduled", ts: "2026-06-15T11:45:00Z" })
+  );
+  // Strict AND hit exists -> no relaxation.
+  const strict = ok(h.query({ query: "alpha beta" }));
+  assert.equal("relaxed" in strict, false);
+  assert.deepEqual(strict.messages!.map(m => m.anchor), ["ab-new", "ab-old", "cron-3"]);
+
+  // Zero strict AND hits across 4 terms -> relaxed OR, interactive bucket before cron bucket, each ranked by matched term count desc then newest.
+  const relaxed = ok(h.query({ query: "alpha beta gamma delta" }));
+  assert.equal(relaxed.relaxed, true);
+  assert.deepEqual(relaxed.messages!.map(m => m.anchor), ["ab-new", "ab-old", "b-new", "a-old", "cron-3", "cron-1"]);
+  assert.match(formatHistoryResult(relaxed), /Relaxed OR match \(no exact all-terms match\)/);
+  assert.doesNotMatch(formatHistoryResult(strict), /Relaxed OR match/);
+
+  // Fixed sessionId merges interactive + cron buckets, ranked by matched term count desc then newest.
+  const fixedSession = ok(h.query({ query: "alpha beta gamma delta", sessionId: "s1" }));
+  assert.equal(fixedSession.relaxed, true);
+  assert.deepEqual(fixedSession.messages!.map(m => m.anchor), ["cron-3", "ab-new", "ab-old", "cron-1", "b-new", "a-old"]);
+
+  // Regex, single term, and all-missing multi-term never set relaxed.
+  for (const query of ["/alpha.{0,10}delta/", "delta", "delta epsilon"]) {
+    const r = ok(h.query({ query }));
+    assert.equal(r.messages!.length, 0);
+    assert.equal("relaxed" in r, false);
+  }
+
+  // Excerpt centers around earliest matched term in relaxed mode.
+  const h2 = setup(t);
+  h2.put(row("x".repeat(500) + "secondterm" + "y".repeat(500) + "firstterm", { v: 2, id: "long", origin: "interactive" }));
+  const longRelaxed = ok(h2.query({ query: "firstterm secondterm missingterm" }));
+  assert.equal(longRelaxed.relaxed, true);
+  assert.match(longRelaxed.messages![0]!.text, /secondterm/);
 });
