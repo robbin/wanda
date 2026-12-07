@@ -251,6 +251,8 @@ const logEvents = new Set(["unauthorized_blocked", "outbound_file_blocked", "top
   "review_run_started", "review_run_completed", "review_run_failed", "review_state_invalid",
   "review_auto_started", "review_auto_skipped_limit", "review_auto_skipped_busy",
   "skill_proposal_state_invalid", "skill_ledger_state_invalid",
+  "cron_kv_state_invalid", "cron_output_state_invalid", "cron_broadcast_state_invalid", "cron_preflight_silent", "cron_preflight_failed",
+  "cron_incident_suppressed", "cron_incident_acked", "cron_quota_backoff", "cron_skipped_backoff",
   "cron_run_silent", "cron_run_failed", "cron_run_timeout", "cron_run_cancelled", "cron_skipped_busy", "cron_skipped_unapproved"]);
 export function safeLogs(raw: string, lines: number): string {
   return raw.trimEnd().split("\n").slice(-lines).map(line => {

@@ -35,14 +35,16 @@ export function readSafe(path: string, limit: number): { data: Buffer; stat: Sta
     const data = readFdBounded(fd, limit), length = data.length;
     verifyDirectories(dirs);
     const after = lstatSync(path), end = fstatSync(fd);
-    if (!same(after, stat) || !after.isFile() || after.isSymbolicLink() || after.nlink !== 1 || end.nlink !== 1 || end.size !== stat.size || end.mtimeMs !== stat.mtimeMs ||
+    if (!same(after, stat) || !after.isFile() || after.isSymbolicLink() || after.nlink !== 1 || end.nlink !== 1 || end.size !== stat.size || end.mtimeMs !== stat.mtimeMs || end.ctimeMs !== stat.ctimeMs ||
       length > limit || data.subarray(0, length).includes(0)) fail();
     // Reject malformed UTF-8 rather than silently repairing JSON/prompt contents.
     new TextDecoder("utf-8", { fatal: true }).decode(data.subarray(0, length));
     return { data: data.subarray(0, length), stat };
   } finally { close(fd); }
 }
-export function writePrivateJson(path: string, data: string): void {
+// Optional validated snapshot closes the gap between schema validation and atomicWrite.
+// { stat: undefined } explicitly means the destination was absent when validated.
+export function writePrivateJson(path: string, data: string, expected?: { stat?: Stats }): void {
   let dir: number | undefined;
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -52,6 +54,8 @@ export function writePrivateJson(path: string, data: string): void {
     verifyDirectories(dirs); fchmodSync(dir, 0o700);
     const before = optionalStat(path);
     if (before && (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1)) fail();
+    if (expected && (expected.stat ? !before || !same(expected.stat, before) || expected.stat.size !== before.size ||
+      expected.stat.mtimeMs !== before.mtimeMs || expected.stat.ctimeMs !== before.ctimeMs : before !== undefined)) fail();
     atomicWrite(path, data, dirs, before);
   } finally { close(dir); }
 }
@@ -61,7 +65,7 @@ export function atomicWrite(path: string, data: string, dirs: ReturnType<typeof 
   const verify = () => {
     verifyDirectories(dirs);
     const current = optionalStat(path);
-    if (before ? !current || !same(current, before) || !current.isFile() || current.isSymbolicLink() || current.nlink !== 1 || current.mtimeMs !== before.mtimeMs || current.size !== before.size : current !== undefined) fail();
+    if (before ? !current || !same(current, before) || !current.isFile() || current.isSymbolicLink() || current.nlink !== 1 || current.mtimeMs !== before.mtimeMs || current.ctimeMs !== before.ctimeMs || current.size !== before.size : current !== undefined) fail();
   };
   try {
     verify();

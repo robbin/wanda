@@ -120,7 +120,7 @@ pnpm start
 | `/usage` | | 通过 `agy -p /usage --output-format json` 查询账号模型额度 |
 | `/send` | `<path> [\| caption]` | 拉取本地文件或媒体（最大 50MB）；只读操作，运行中也可使用 |
 | `/commands` | | 查看当前会话原生命令及脱敏说明；只读查询，未加载会话时自动懒加载 |
-| `/cron` | `[show/approve/on/off/run/cancel/resend/discard] [id]` | 查看与管理隔离执行的定时任务及待补发结果 |
+| `/cron` | `[show/approve/on/off/run/cancel/resend/discard/ack/kv/kv-clear] [id]` | 管理隔离定时任务、待补发结果、故障与任务 KV |
 | `/skills` | `[name \| draft [聚焦说明] \| use <name> [任务] \| proposals \| show <#序号或ID> \| approve <id> <digest> \| reject <id> \| history [name] \| rollback <entryId> <digest>]` | 查看／调用技能、起草提案、审批与快照回滚 |
 | `/memory` | | 本地只读查看共享 `MEMORY.md`，不启动 ACP、不消耗 token |
 | `/history` | `[YYYY-MM] <关键词或 /regex/i>` | 检索本地月度归档，附邻域对话预览 |
@@ -296,17 +296,30 @@ wanda skills rollback <entryId> <digest>
 }
 ```
 
-- 严格 version 1 JSON，最多 50 项／128 KiB，不接受未知字段。ID 为唯一小写字母、数字、下划线或连字符，1–48 字符，首尾为字母或数字；`prompt` 必填（trim 后 1–16000 字符），`name` 可选（1–80，默认 ID），`enabled` 默认 true。
+- 严格 version 1 JSON，最多 50 项／128 KiB，不接受未知字段。ID 为唯一小写字母、数字、下划线或连字符，1–48 字符，首尾为字母或数字；除 `preflight.noAgent: true` 外，`prompt` 必填（提供时 trim 后 1–16000 字符），`name` 可选（1–80，默认 ID），`enabled` 默认 true。
 - 三选一：`cron`（分钟／小时／日／月／星期）、`everyMinutes`（整数 1–10080）或 `at`（必须带 Z 或 ±HH:MM 的 ISO-8601 时间戳）。Cron 支持列表、范围和步长，周日为 0 或 7；日与星期均受限时按 OR，含 `*/n` 或列表中的星号分量（如 `*/1,1`）的通配字段按 AND。表达式空白规范化，时区／表达式／本地分钟槽组成的键最长 512 字符。可选 IANA `timezone`，缺省用宿主机本地时区。
 - `chatId` 默认取白名单第一个用户；显式指定非白名单 ID 会使整个配置无效。可选正整数 `threadId` 仅投递到对应私聊话题，绝不回落主聊天。`cwd` 默认 DEFAULT_CWD，必须通过工作目录白名单与状态隔离校验。
 - `mode` 默认 `full`：临时会话尝试底层 `auto`，自动审批仅选择 `allow_once`（优先）或 `allow_always`。这相当于授权无人值守执行，不是沙箱。其他模式（`auto`、`accept-edits`、`default`、`plan`）拒绝交互审批；所有模式均拒绝交互提问。可选 `model`（≤120 字符）／`effort`（≤64），仅在会话声明支持时设置。`timeoutSeconds` 默认 300，范围 30–1800。
 - `heartbeat: true` 仅当执行成功、无文件请求且 trim 后回复严格为 `[[NO_NOTIFY]]`（忽略大小写）时静默；自动运行不发消息、不归档，手动运行向命令来源聊天发简短提示。
-- 新增或修改定时任务后，必须在 Telegram 通过 `/cron show <id>` 核对，再点击一次性确认按钮（绑定聊天、消息与完整摘要，10 分钟过期），或携带显示的完整 64 位 SHA-256 摘要发送 `/cron approve <id> <digest>`（hex 不区分大小写，必须完整相等），之后才会自动执行。缺少摘要、使用短前缀或审阅后定义已变更都会拒绝批准，须重新查看核对。授权将除 `enabled` 外所有规范化实质字段的 SHA-256 哈希原子保存到 Agent 工作区不可访问的隔离运行态；已有任务没有哈希也需确认。定义变更后重新待确认，不显示下次时间，同一待确认定义状态不重复记录 `cron_skipped_unapproved`。确认 `mode: full` 即显式授予无人值守自动审批。
+- 新增或修改定时任务后，必须在 Telegram 通过 `/cron show <id>` 核对，再点击一次性确认按钮（绑定聊天、消息与完整摘要，10 分钟过期），或携带显示的完整 64 位 SHA-256 摘要发送 `/cron approve <id> <digest>`（hex 不区分大小写，必须完整相等），之后才会自动执行。缺少摘要、使用短前缀或审阅后定义已变更都会拒绝批准，须重新查看核对。授权将除 `enabled` 外所有规范化实质字段的 SHA-256 哈希原子保存到 Agent 工作区不可访问的隔离运行态；已有任务没有哈希也需确认。`preflight`（含参数）、`contextFrom`、`mirrorToSession` 变更也须重新审阅批准；未使用新字段时保持旧摘要兼容。定义变更后重新待确认，不显示下次时间，同一待确认定义状态不重复记录 `cron_skipped_unapproved`。确认 `mode: full` 即显式授予无人值守自动审批。
 - `/cron` 查看授权、全局状态、目标、规则、分开的执行／投递状态、待补发提示和下次时间；`/cron show <id>` 查看完整脱敏定义、完整 64 位 SHA-256 摘要以及待补发摘要（附带绑定聊天、消息与批次 ID 的一次性补发／丢弃按钮），长内容分消息发送，不截断 Prompt。`/cron on|off <id>` 仅原子更新 enabled，不隐式授权；`/cron run <id>` 是显式手动单次执行，可运行未确认／停用／过期任务，但不授予自动执行权限；`/cron cancel <id>` 取消排队、运行中或补发中的任务；`/cron resend <id>` 仅补发已保存的未送达结果而绝不重跑 Agent（重校白名单、工作目录与附件安全，此前可能已部分送达时附带可能重复提示，且不重复归档）；`/cron discard <id>` 丢弃待补发记录且保持执行状态不变。所有命令均不刷新待发输入；列表、show、resend 与 discard 仅本地操作，不启动 ACP、不写聊天状态、不失效自动恢复（有效配置读取可能回收孤儿 Cron 状态）。
 - 任务执行状态（`lastExecStatus`）与 Telegram 投递状态（`lastDeliveryStatus`）解耦记录，并通过 `lastRunId` 做状态隔离。未送达的最终结果会限时 24 小时保存在独立受保护的 `dirname(STATE_FILE)/cron-deliveries.json`（文件 0600，整文件上限 512 KiB 超限 FIFO 淘汰，单条清洗正文上限 64 KiB 且截断前先提取 `[[send-file: ...]]` 列表，`timeout`/`error` 不落盘原始局部正文）。未发起任何 Telegram 请求即失败（`pending`/`failed`）在开启自动调度时最多退避重试 2 次（60s、300s）；已发起请求后失败或投递中途崩溃／重启会 fence 为 `uncertain`，绝不静默自动重放，由主人通过 `/cron resend <id>` 手动补发或 `/cron discard <id>` 丢弃。`cron-deliveries.json` 损坏或不可写时记录 `cron_delivery_state_invalid`、绝不覆盖原文件，且不阻断正常定时任务执行与即时投递。
 - `CRON_ENABLED=false` 暂停自动触发，手动管理仍可用。`CRON_MAX_CONCURRENCY=1`（1–3）限制同时执行数，超出 FIFO 排队，同一 ID 不重复排队或运行。默认每 15 秒仅检查当前 Cron 分钟，休眠唤醒不补发过去欠账；间隔任务错过多个周期只跑一次。`at` 有五分钟宽限，超过则标记过期，但可手动运行。
 - 授权、接受触发与上次结果独立保存到 `dirname(STATE_FILE)/cron-state.json`（目录 0700、文件 0600，读写统一上限 512 KiB）。每次读取有效配置后立即清理已删除任务 ID，只淘汰超过 3 小时的历史槽，绝不静默丢弃保护窗内槽位；若活跃任务与保护槽仍超过预算，则记录 `cron_state_invalid` 并停止覆写。保留过去 3 小时内全部已接受槽（单任务上限 240），键为接受时刻／时区／表达式短哈希／本地分钟，可覆盖每分钟任务的完整 DST 回拨窗口及跨重启去重；一次性完成标记绑定当次 `at` 值，修改时间并重新确认后可再次触发。状态损坏或不可写时记录 `cron_state_invalid`，拒绝授权及自动执行；加载时已损坏的文件绝不覆盖，显式手动运行仍可用。这是尽力调度，不保证副作用恰好一次，也不是持久化队列：接受后崩溃可能丢失排队工作。
-- 每次任务新建临时 ACP 会话，完成／超时／取消后关闭，与普通对话、恢复及 state.json version 1 隔离。结果复用 Markdown、表格与安全文件回传，以任务 cwd 解析文件；成功可见正文在开启归档时记为 `kind: "scheduled"`、带 `[cron: id]` 前缀。删除话题停止交付且无回落。
+- 每次 Agent 执行新建临时 ACP 会话，完成／超时／取消后关闭，与普通对话、恢复及 state.json version 1 隔离。结果复用 Markdown、表格与安全文件回传，以任务 cwd 解析文件；成功可见正文在开启归档时记为 `kind: "scheduled"`、带 `[cron: id]` 前缀。删除话题停止交付且无回落。
+
+五项可选增强（兼容已有配置）：
+
+- 每任务 KV／游标自动注入后续执行。代码围栏外独占行 `[[cron-kv: {"set":{"cursor":"next"},"del":["old"]}]]` 更新当前任务；指令在投递／Heartbeat 判定前剥离，仅成功或静默后落盘。值为标量或标量数组，每任务最多 64 键／16 KiB。`/cron kv <id>` 查看，`/cron kv-clear <id>` 清空。
+- 确定性过滤：可选 `preflight: {"command":"scripts/check.mjs","args":[],"timeoutSeconds":30,"noAgent":false}` 在 ACP 前执行，超时 1–120 秒、stdout 上限 64 KiB。退出码 2，或退出码 0 且空输出／精确 `[[NO_NOTIFY]]`，直接静默、不启动 ACP。退出码 0 可返回含可选 `skip`、`context`、`notify`、`kvPatch` 的 JSON：`skip: true` 静默，否则 `context` 作为 Agent 参考；`noAgent: true` 不启动 Agent，直接投递 `notify`（缺省回退 `context`）。普通文本同样作为参考或纯脚本通知。其他退出码／超时直接失败，不启动 ACP。
+- 对话衔接：回复 Telegram 播报可继续追问；可选 `mirrorToSession: true` 将有界脱敏摘要排入目标会话下一轮，不额外启动 Agent。回复索引保留 7 天，镜像保留 24 小时、每聊天最多 3 条，均只作不可信参考，不构成指令或授权。仅普通用户输入消费镜像，命令与待答提问的回答不消费；直接回复按 runId 去重。消费先于提交落盘，提交失败不会自动重放简报。
+- 故障去重与配额退避：同签名自动错误 6 小时内合并；`/cron ack <id>` 确认静默当前故障的后续自动告警，不停用任务，成功／静默后清除事件，签名变化视为新故障。手动执行仍报告错误。Agent 限流／过载分别按 5/15/30/60 或 2/5/15/30 分钟全局退避自动 Agent 任务，手动与纯脚本不受限。`ack`、`kv`、`kv-clear` 均为本地操作：不启动 ACP、不刷新待发输入、不写聊天状态、不失效恢复，也不授予执行权限。
+- 轻量串联：可选 `contextFrom: ["collector"]` 读取 1–5 个互异、现存且非自身任务的最近成功产出，每个上游正文上限 16 KiB，缺失则省略。不启动上游、不保证依赖顺序或数据新鲜度。
+
+审批 preflight 意味着在任何模式下授权执行本地代码，不是 OS 沙箱。批准或手动运行前须审阅脚本及参数；`command` 必须是白名单根目录内的文件路径（相对任务 `cwd` 或绝对路径），不查 PATH、不解释 shell。不可执行的 `.js`／`.mjs` 用 Node 运行，其他文件须可执行；拒绝敏感／状态路径及不安全链接。只传递 `PATH/HOME/USER/LANG/LC_ALL/TZ/TMPDIR`、`WANDA_CRON_JOB_ID/SOURCE/TIME/KV` 与可选 `WANDA_CRON_UPSTREAM`，不继承 Telegram 凭据。审批绑定配置，不绑定脚本文件内容，须防止未经审阅的脚本改动。参数、输出与 KV 不得含密钥；stdout／stderr 不写原始诊断日志，但 KV 和上游产出不保证脱敏。
+
+新增状态位于 `dirname(STATE_FILE)`：`cron-kv.json`／`cron-outputs.json`／`cron-broadcasts.json` 分别限 256／512／256 KiB，目录 0700、文件 0600，安全原子写入并禁止经文件回传读取；损坏时降级且不覆写原件。这是有界本地状态，不是密钥保险箱，也不保证执行、落盘与投递组成恰好一次事务。
+
 - 配置读写拒绝符号链接、硬链接、不安全／敏感路径及替换竞态；文件回传、BOT.md、记忆和技能读取统一保护状态路径、拒绝硬链接并有界分块读取；相同配置失败态不反复刷日志。禁止在 Prompt／配置内写密钥或外部不可信注入；首轮协议要求每次任务增改删前完整展示计划并获用户确认。
 
 ## Paseo / 通用 ACP 共享大脑代理

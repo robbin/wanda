@@ -1,8 +1,10 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { CronScheduler, SchedulesStore, jobDigest, type CronJob } from "../src/bridge/cron.js";
+import { CronScheduler, CronStateStore, SchedulesStore, jobDigest, type CronJob, type CronIncident } from "../src/bridge/cron.js";
+import { CronKvStore } from "../src/bridge/cron-kv.js";
+import { CronDeliveryStore, createPendingDelivery } from "../src/bridge/cron-delivery.js";
 import type { IsolatedTaskResult } from "../src/bridge/session-manager.js";
 import { t as text } from "../src/i18n.js";
 import { Watch } from "../src/acp/watch.js";
@@ -220,4 +222,247 @@ test("cron confirmation expires, is bounded to 128 and is removed on topic delet
   await h.message("/topic delete", 1, "private", 10);
   await h.callback(token, messageId, 1, undefined, 10);
   assert.equal(scheduler.listJobs().jobs[0]!.approved, false);
+});
+
+const incident = (overrides: Partial<CronIncident> = {}): CronIncident => ({
+  signature: "agent:error", count: 3, acked: false,
+  firstSeenAt: "2026-01-01T00:00:00.000Z", lastSeenAt: "2026-01-01T00:02:00.000Z", ...overrides,
+});
+function localScheduler(t: TestContext, h: ReturnType<typeof mockTelegram>, current?: CronIncident) {
+  if (current) assert.equal(new CronStateStore(h.stateFile).set("daily", { incident: current }), true);
+  const scheduler = new CronScheduler({ ...h.config, allowedIds: new Set([1]), cronEnabled: false, cronMaxConcurrency: 1 }, h.manager, h.ui.deliverScheduledResult);
+  t.after(() => scheduler.stop()); h.ui.setCronScheduler(scheduler); return scheduler;
+}
+function cronCard(h: ReturnType<typeof mockTelegram>) {
+  const buttons = (sends(h).at(-1)?.payload.reply_markup as { inline_keyboard?: { text: string; callback_data: string }[][] } | undefined)?.inline_keyboard?.flat() ?? [];
+  return { id: h.lastId(), buttons, token: buttons.find(b => b.callback_data.startsWith("ci:"))?.callback_data ?? "" };
+}
+const answer = (h: ReturnType<typeof mockTelegram>) => h.calls.filter(c => c.method === "answerCallbackQuery").at(-1)?.payload.text;
+const edits = (h: ReturnType<typeof mockTelegram>) => h.calls.filter(c => c.method === "editMessageText" || c.method === "editMessageReplyMarkup");
+
+for (const locale of ["en", "zh"] as const) test("cron list/show quota, new definition fields and local script authorization: " + locale, async t => {
+  const h = mockTelegram(t, {}, "normal", { locale, languageCode: locale });
+  const preflight = { command: "/Users/private/check.sh", args: ["--token", "split-secret", "password=inline-secret", "C:\\private\\config", "https://private.invalid/url", "ok\u202etext"], timeoutSeconds: 12, noAgent: true };
+  config(h, [job(h, { preflight, contextFrom: ["upstream"], mirrorToSession: false }), job(h, { id: "upstream" })]);
+  const state = new CronStateStore(h.stateFile), untilAt = new Date(Date.now() + 600000).toISOString();
+  assert.ok(state.set("daily", { incident: incident() }));
+  assert.ok(state.setQuotaBackoff({ until: untilAt, reason: "rate_limited", consecutive: 2, updatedAt: new Date().toISOString() }));
+  assert.ok(new CronKvStore(h.stateFile).applyPatch("daily", { set: { cursor: "next" } }));
+  const scheduler = localScheduler(t, h);
+  await h.message("/cron");
+  for (const expected of [text(locale, "cronKvCount", { count: 1 }), text(locale, "cronIncidentSignature", { signature: "agent:error" }),
+    text(locale, "cronIncidentCount", { count: 3 }), text(locale, "cronIncidentActive"), "/cron ack daily", untilAt, text(locale, "cronQuotaRateLimited")]) assert.ok(last(h).includes(expected), expected);
+  scheduler["state"].setQuotaBackoff({ until: untilAt, reason: "overloaded", consecutive: 2, updatedAt: new Date().toISOString() });
+  await h.message("/cron"); assert.ok(last(h).includes(text(locale, "cronQuotaOverloaded")));
+  scheduler["state"].setQuotaBackoff({ until: "2020-01-01T00:00:00Z", reason: "overloaded", consecutive: 2, updatedAt: "2020-01-01T00:00:00Z" });
+  await h.message("/cron"); assert.ok(!last(h).includes(text(locale, "cronQuotaOverloaded")));
+  await h.message("/cron show daily");
+  const details = last(h), card = cronCard(h);
+  for (const expected of ['"preflight"', '"command"', '"args"', '"timeoutSeconds": 12', '"noAgent": true', '"contextFrom"', '"upstream"', '"mirrorToSession": false', "oktext",
+    text(locale, "cronPreflightApprovalHint"), text(locale, "cronKvHint", { id: "daily" }), text(locale, "cronIncidentTimes", { first: incident().firstSeenAt, last: incident().lastSeenAt })]) assert.ok(details.includes(expected), expected);
+  assert.doesNotMatch(details, /split-secret|inline-secret|\/Users\/private|C:\\\\private|private.invalid|\u202e/);
+  assert.equal(card.buttons.find(b => b.callback_data.startsWith("ci:"))?.text, text(locale, "cronIncidentMuteButton"));
+  assert.equal(existsSync(h.stateFile), false);
+  await h.callback(card.buttons.find(b => b.callback_data.startsWith("ca:"))!.callback_data, card.id);
+  assert.ok(last(h).includes(text(locale, "cronPreflightApproved"))); assert.ok(last(h).includes(text(locale, "cronFullApproved")));
+  // Approval updates must retain the independent incident button until ci retires the card.
+  assert.ok(JSON.stringify(edits(h).at(-1)?.payload.reply_markup).includes(card.token));
+  await h.message("/cron approve daily " + jobDigest(scheduler.listJobs().jobs[0]!));
+  assert.ok(last(h).includes(text(locale, "cronPreflightApproved")));
+  await h.message("/cron show upstream"); assert.doesNotMatch(last(h), /"preflight"|"contextFrom"|"mirrorToSession"/);
+  assert.equal(h.launches(), 0); assert.equal(h.sent.length, 0);
+});
+
+for (const locale of ["en", "zh"] as const) test("ack/KV are local, recursively redacted, safely chunked and report real storage errors: " + locale, async t => {
+  const h = mockTelegram(t, {}, "normal", { locale, languageCode: locale, messageBatchMs: 60000 }); config(h, [job(h)]);
+  const scheduler = localScheduler(t, h, incident()), kv = new CronKvStore(h.stateFile);
+  assert.ok(kv.applyPatch("daily", { set: {
+    token: ["array-secret", "second-secret"],
+    json: JSON.stringify({ nested: { password: ["nested-secret", { value: "deep-secret" }], safe: "/Users/private/path", bidi: "to\u202eken=control-secret" } }),
+    values: ["password=value-secret", "C:\\private\\path", "https://private.invalid", "good"],
+    a: "🙂".repeat(1000), b: "中".repeat(1300), c: "z".repeat(4000),
+  } }));
+  await h.message("ordinary queued input"); const bytes = readFileSync(h.stateFile);
+  const start = sends(h).length;
+  await h.message("/cron kv daily"); const chunks = sends(h).slice(start), body = chunks.map(c => c.payload.text).join("");
+  assert.ok(chunks.length > 1); assert.ok(chunks.every(c => String(c.payload.text).length <= 4096 && String(c.payload.text).isWellFormed()));
+  assert.ok(body.includes(text(locale, "cronKvClearHint", { id: "daily" })));
+  assert.doesNotMatch(body, /array-secret|second-secret|nested-secret|deep-secret|control-secret|value-secret|private|\u202e/);
+  for (const command of ["ack", "kv", "kv-clear"]) {
+    await h.message(`/cron ${command} unknown`); assert.equal(last(h), text(locale, "cronMissing"));
+    await h.message(`/cron ${command} daily extra`); assert.equal(last(h), text(locale, "cronUsage"));
+  }
+  await h.message("/cron ack daily"); assert.equal(last(h), text(locale, "cronIncidentAcked", { id: "daily" }));
+  assert.equal(scheduler.getJob("daily").kind, "ok"); assert.equal(scheduler.listJobs().jobs[0]!.incident?.acked, true);
+  await h.message("/cron"); assert.ok(last(h).includes(text(locale, "cronIncidentMuted"))); assert.ok(!last(h).includes("/cron ack daily"));
+  await h.message("/cron show daily"); assert.equal(cronCard(h).token, "");
+  await h.message("/cron kv-clear daily"); assert.equal(last(h), text(locale, "cronKvCleared", { id: "daily" }));
+  await h.message("/cron kv daily"); assert.equal(last(h), text(locale, "cronKvEmpty", { id: "daily" }));
+  assert.ok(scheduler["state"].clearIncident("daily"));
+  await h.message("/cron ack daily"); assert.equal(last(h), text(locale, "cronIncidentNone"));
+  writeFileSync(resolve(h.stateFile, "..", "cron-kv.json"), "broken-kv");
+  for (const command of ["kv", "kv-clear"]) { await h.message(`/cron ${command} daily`); assert.equal(last(h), text(locale, "cronKvStateInvalid")); }
+  assert.equal(readFileSync(resolve(h.stateFile, "..", "cron-kv.json"), "utf8"), "broken-kv");
+  assert.ok(scheduler["state"].set("daily", { incident: incident() }));
+  writeFileSync(resolve(h.stateFile, "..", "cron-state.json"), "broken-state");
+  await h.message("/cron ack daily"); assert.equal(last(h), text(locale, "cronIncidentStateInvalid"));
+  assert.equal(scheduler.listJobs().jobs[0]!.incident?.acked, false);
+  assert.equal(readFileSync(resolve(h.stateFile, "..", "cron-state.json"), "utf8"), "broken-state");
+  assert.equal(h.launches(), 0); assert.equal(h.sent.length, 0); assert.deepEqual(readFileSync(h.stateFile), bytes);
+});
+
+for (const locale of ["en", "zh"] as const) test("failure and timeout incident notices carry localized signature-bound mute actions: " + locale, async t => {
+  const h = mockTelegram(t, {}, "normal", { locale }); config(h, [job(h)]); const scheduler = localScheduler(t, h, incident());
+  for (const status of ["error", "timeout"] as const) {
+    await h.ui.deliverScheduledResult(job(h, { threadId: 22 }), result(h, { status, text: "password=private-error" }),
+      { source: "scheduled", signal: new AbortController().signal, incident: incident() });
+    assert.ok(last(h).includes(text(locale, status === "error" ? "cronError" : "cronTimeout", { name: "Daily" })));
+    assert.ok(last(h).includes(text(locale, "cronIncidentSignature", { signature: "agent:error" })));
+    assert.ok(last(h).includes(text(locale, "cronIncidentCount", { count: 3 }))); assert.ok(last(h).includes("/cron ack daily"));
+    assert.doesNotMatch(last(h), /private-error/); assert.equal(sends(h).at(-1)!.payload.message_thread_id, 22);
+    const card = cronCard(h); assert.match(card.token, /^ci:[a-f0-9]{16}$/);
+    assert.equal(card.buttons[0]!.text, text(locale, "cronIncidentMuteButton"));
+    await h.callback(card.token, card.id, 1, undefined, 22);
+    assert.equal(scheduler.listJobs().jobs[0]!.incident?.acked, true);
+    assert.equal(last(h), text(locale, "cronIncidentAcked", { id: "daily" }));
+    assert.deepEqual(edits(h).at(-1)!.payload.reply_markup, { inline_keyboard: [] });
+    assert.equal(edits(h).at(-1)!.payload.text, text(locale, "cronIncidentAcked", { id: "daily" }));
+  }
+  await h.ui.deliverScheduledResult(job(h), result(h, { status: "error" }),
+    { source: "scheduled", signal: new AbortController().signal, incident: incident({ count: 1, acked: true }) });
+  assert.ok(last(h).includes(text(locale, "cronIncidentMuted"))); assert.ok(!last(h).includes(text(locale, "cronIncidentCount", { count: 1 })));
+  assert.equal(cronCard(h).token, ""); assert.equal(h.launches(), 0);
+});
+
+test("ci verifies chat/message/signature, consumes once, and retires all sibling card actions", async t => {
+  const h = mockTelegram(t, {}, "normal", { locale: "en", allowedIds: [1, 2] }); config(h, [job(h)]);
+  const scheduler = localScheduler(t, h, incident());
+  await h.message("/cron show daily", 1, "private", 10); const stale = cronCard(h);
+  for (const [user, messageId, thread] of [[2, stale.id, 10], [1, stale.id, 22], [1, stale.id + 1, 10], [999, stale.id, 10]])
+    await h.callback(stale.token, messageId!, user!, undefined, thread!);
+  assert.equal(edits(h).length, 0); assert.equal(scheduler.listJobs().jobs[0]!.incident?.acked, false);
+  assert.ok(scheduler["state"].set("daily", { incident: incident({ signature: "agent:timeout" }) }));
+  await h.callback(stale.token, stale.id, 1, undefined, 10);
+  assert.equal(last(h), text("en", "cronIncidentExpired")); assert.equal(scheduler.listJobs().jobs[0]!.incident?.acked, false);
+  assert.deepEqual(edits(h).at(-1)!.payload.reply_markup, { inline_keyboard: [] });
+  await h.callback(stale.buttons.find(b => b.callback_data.startsWith("ca:"))!.callback_data, stale.id, 1, undefined, 10);
+  assert.equal(scheduler.listJobs().jobs[0]!.approved, false);
+  await h.message("/cron show daily", 1, "private", 10); const fresh = cronCard(h), before = edits(h).length;
+  await Promise.all([h.callback(fresh.token, fresh.id, 1, "first", 10), h.callback(fresh.token, fresh.id, 1, "repeat", 10)]);
+  assert.equal(scheduler.listJobs().jobs[0]!.incident?.acked, true); assert.equal(edits(h).length, before + 1);
+  assert.equal(h.launches(), 0);
+});
+
+test("ci safely reports missing, invalid, absent incident and read-only state without accepting old actions", async t => {
+  for (const failure of ["missing", "invalid", "none", "readonly"] as const) {
+    const h = mockTelegram(t, {}, "normal", { locale: "zh" }); config(h, [job(h)]); const scheduler = localScheduler(t, h, incident());
+    await h.message("/cron show daily"); const card = cronCard(h);
+    if (failure === "missing") config(h, []);
+    if (failure === "invalid") writeFileSync(resolve(h.cwd, "schedules.json"), "broken");
+    if (failure === "none") scheduler["state"].clearIncident("daily");
+    if (failure === "readonly") writeFileSync(resolve(h.stateFile, "..", "cron-state.json"), "broken-state");
+    await h.callback(card.token, card.id);
+    assert.equal(last(h), text("zh", failure === "missing" ? "cronMissing" : failure === "invalid" ? "cronInvalid" : failure === "none" ? "cronIncidentNone" : "cronIncidentStateInvalid"));
+    assert.deepEqual(edits(h).at(-1)!.payload.reply_markup, { inline_keyboard: [] });
+    const count = edits(h).length; await h.callback(card.token, card.id); assert.equal(edits(h).length, count);
+    if (failure === "readonly") { assert.equal(scheduler.listJobs().jobs[0]!.incident?.acked, false); assert.equal(readFileSync(resolve(h.stateFile, "..", "cron-state.json"), "utf8"), "broken-state"); }
+    assert.equal(h.launches(), 0);
+  }
+});
+
+test("ci cap 128, ten-minute TTL and deletion prevent old tokens from becoming live", async t => {
+  const h = mockTelegram(t, {}, "normal", { locale: "en" }); config(h, [job(h)]); const scheduler = localScheduler(t, h, incident());
+  const cards: ReturnType<typeof cronCard>[] = [];
+  for (let i = 0; i < 129; i++) {
+    await h.ui.deliverScheduledResult(job(h), result(h, { status: "error" }), { source: "scheduled", signal: new AbortController().signal, incident: incident() }); cards.push(cronCard(h));
+  }
+  await h.callback(cards[0]!.token, cards[0]!.id); assert.equal(answer(h), text("en", "cronIncidentExpired")); assert.equal(edits(h).length, 0);
+  await h.callback(cards[1]!.token, cards[1]!.id); assert.equal(scheduler.listJobs().jobs[0]!.incident?.acked, true);
+  assert.ok(scheduler["state"].set("daily", { incident: incident() }));
+  const clock = t.mock.method(Date, "now", () => Date.parse("2099-01-01T00:00:00Z"));
+  await h.callback(cards.at(-1)!.token, cards.at(-1)!.id); assert.equal(answer(h), text("en", "cronIncidentExpired")); clock.mock.restore();
+  assert.equal(scheduler.listJobs().jobs[0]!.incident?.acked, false);
+  await h.message("/cron show daily", 1, "private", 10); const deleted = cronCard(h);
+  await h.manager.deleteChat("1:10"); const count = edits(h).length;
+  await h.callback(deleted.token, deleted.id, 1, undefined, 10); assert.equal(edits(h).length, count);
+  assert.equal(scheduler.listJobs().jobs[0]!.incident?.acked, false);
+  // A fresh card after deletion remains usable; the deleted card does not revive.
+  await h.message("/cron show daily", 1, "private", 10); const fresh = cronCard(h);
+  await h.callback(deleted.token, deleted.id, 1, undefined, 10); assert.equal(scheduler.listJobs().jobs[0]!.incident?.acked, false);
+  await h.callback(fresh.token, fresh.id, 1, undefined, 10); assert.equal(scheduler.listJobs().jobs[0]!.incident?.acked, true);
+});
+
+for (const kind of ["notice", "show"] as const) test("chat deletion during in-flight " + kind + " cannot resurrect incident actions", async t => {
+  let hook: (() => Promise<void>) | undefined;
+  const h = mockTelegram(t, {}, "normal", { locale: "en", api: async method => { if (method === "sendMessage" && hook) { const run = hook; hook = undefined; await run(); } } });
+  config(h, [job(h)]); const scheduler = localScheduler(t, h, incident());
+  hook = () => h.manager.deleteChat("1:10");
+  if (kind === "show") await h.message("/cron show daily", 1, "private", 10);
+  else await h.ui.deliverScheduledResult(job(h, { threadId: 10 }), result(h, { status: "error" }), { source: "scheduled", signal: new AbortController().signal, incident: incident() });
+  const card = cronCard(h); assert.ok(card.token);
+  await h.callback(card.token, card.id, 1, undefined, 10); assert.equal(answer(h), text("en", "cronIncidentExpired"));
+  assert.equal(scheduler.listJobs().jobs[0]!.incident?.acked, false); assert.equal(edits(h).length, 0);
+});
+
+for (const stop of ["abort", "shutdown"] as const) test("in-flight incident send after " + stop + " never installs an actionable token", async t => {
+  let hook: (() => void) | undefined;
+  const h = mockTelegram(t, {}, "normal", { locale: "en", api: method => { if (method === "sendMessage" && hook) { const run = hook; hook = undefined; run(); } } });
+  config(h, [job(h)]); const scheduler = localScheduler(t, h, incident()), controller = new AbortController();
+  hook = stop === "abort" ? () => controller.abort() : () => h.ui.abortPendingOperations();
+  assert.equal(await h.ui.deliverScheduledResult(job(h), result(h, { status: "error" }), { source: "scheduled", signal: controller.signal, incident: incident() }), "cancelled");
+  const card = cronCard(h); assert.ok(card.token);
+  await h.callback(card.token, card.id); assert.equal(scheduler.listJobs().jobs[0]!.incident?.acked, false); assert.equal(edits(h).length, 0);
+  if (stop === "abort") assert.equal(answer(h), text("en", "cronIncidentExpired"));
+});
+
+for (const first of ["ci", "cr"] as const) test("incident and pending delivery card interactions retire only intended actions: " + first, async t => {
+  const h = mockTelegram(t, {}, "normal", { locale: "en" }); config(h, [job(h)]);
+  assert.ok(new CronDeliveryStore(h.stateFile).set(createPendingDelivery(job(h), result(h), "0123456789abcdef", "scheduled", Date.now())));
+  const scheduler = localScheduler(t, h, incident());
+  await h.message("/cron show daily"); const card = cronCard(h), discard = card.buttons.find(b => b.callback_data.startsWith("cr:d:"))!, approve = card.buttons.find(b => b.callback_data.startsWith("ca:"))!;
+  if (first === "cr") {
+    await h.callback(discard.callback_data, card.id);
+    assert.ok(JSON.stringify(edits(h).at(-1)!.payload.reply_markup).includes(card.token));
+    assert.ok(JSON.stringify(edits(h).at(-1)!.payload.reply_markup).includes(approve.callback_data));
+    assert.equal(scheduler.listJobs().jobs[0]!.pendingDelivery, undefined);
+  }
+  await h.callback(card.token, card.id);
+  assert.equal(scheduler.listJobs().jobs[0]!.incident?.acked, true);
+  assert.deepEqual(edits(h).at(-1)!.payload.reply_markup, { inline_keyboard: [] });
+  const count = edits(h).length;
+  await h.callback(approve.callback_data, card.id); await h.callback(discard.callback_data, card.id);
+  assert.equal(edits(h).length, count); assert.equal(scheduler.listJobs().jobs[0]!.approved, false);
+  if (first === "ci") assert.ok(scheduler.listJobs().jobs[0]!.pendingDelivery);
+  assert.equal(h.launches(), 0);
+});
+
+test("incident notice without an attached scheduler fails closed", async t => {
+  const h = mockTelegram(t, {}, "normal", { locale: "en" });
+  await h.ui.deliverScheduledResult(job(h), result(h, { status: "error" }), { source: "scheduled", signal: new AbortController().signal, incident: incident() });
+  const card = cronCard(h); assert.ok(card.token); await h.callback(card.token, card.id);
+  assert.equal(answer(h), text("en", "cronIncidentExpired")); assert.deepEqual(edits(h).at(-1)!.payload.reply_markup, { inline_keyboard: [] });
+  assert.equal(existsSync(resolve(h.stateFile, "..", "cron-state.json")), false); assert.equal(h.launches(), 0);
+});
+
+for (const locale of ["en", "zh"] as const) test("cron redacts credentials after removing zero-width/control/Bidi obfuscation: " + locale, async t => {
+  const h = mockTelegram(t, {}, "normal", { locale });
+  const preflight = { command: "to\u200bken=command-secret", args: ["--to\u200bken", "arg-secret", "pass\u0001word=control-secret", "p\u202eassword=bidi-secret", "\ud800"], timeoutSeconds: 10, noAgent: true };
+  config(h, [job(h, { name: "to\u200bken=name-secret", prompt: "api_\u200bkey=prompt-secret", preflight, mode: "plan" })]);
+  const kv = new CronKvStore(h.stateFile);
+  assert.ok(kv.applyPatch("daily", { set: {
+    escaped: String.raw`{"pa\u200bssword":["nested-secret"],"safe":"to\u202eken=value-secret"}`,
+    twice: JSON.stringify(String.raw`{"api_\u200bkey":"deep-secret"}`),
+  } }));
+  const scheduler = localScheduler(t, h);
+  for (const command of ["/cron", "/cron show daily", "/cron kv daily"]) {
+    const before = sends(h).length; await h.message(command);
+    const body = sends(h).slice(before).map(c => c.payload.text).join("\n");
+    assert.doesNotMatch(body, /name-secret|prompt-secret|command-secret|arg-secret|control-secret|bidi-secret|nested-secret|value-secret|deep-secret|[\u200b\u202e\u0001]|\\ud800/);
+    assert.ok(body.isWellFormed());
+  }
+  await h.message("/cron approve daily " + jobDigest(scheduler.listJobs().jobs[0]!));
+  assert.ok(last(h).includes(text(locale, "cronPreflightApproved"))); assert.ok(!last(h).includes(text(locale, "cronFullApproved")));
+  await h.ui.deliverScheduledResult(job(h, { name: "to\u200bken=delivery-secret" }), result(h, { status: "error" }), { source: "scheduled", signal: new AbortController().signal });
+  assert.doesNotMatch(last(h), /delivery-secret|\u200b/);
+  assert.equal(h.launches(), 0); assert.equal(existsSync(h.stateFile), false);
 });
