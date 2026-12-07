@@ -45,24 +45,62 @@ Paseo / 其他 ACP 宿主     <-- stdio  --> wanda acp-proxy   <-- stdio ACP -->
 
 - 一台保持开机的 macOS 或 Linux 电脑，已安装 Node.js >= 24（仅源码开发需要 `pnpm`）
 - 已在终端完成登录的官方 Google Antigravity CLI（`agy >= 1.5.15`）
-- 来自 `@BotFather` 的 Telegram Bot Token 与你自己的数字 User ID（可通过 `@userinfobot` 获取）
+- 一个 Telegram 账号
 
-### 一键安装到 `~/.wanda`（推荐）
+### 1. 获取 Bot Token 和 User ID
+
+Wanda 启动前必须配置 Bot Token 和允许访问的数字 User ID，缺少任一项都无法运行：
+
+1. 在 Telegram 中打开 `@BotFather`，发送 `/newbot`，按提示创建机器人并复制生成的 Bot Token。
+   - 可选：如需在私聊中使用多话题，可在 `@BotFather` 的机器人设置里开启 Threaded Mode。
+2. 在 Telegram 中打开 `@userinfobot`，发送任意消息获取自己的纯数字 User ID（允许多个用户时用英文逗号分隔）。
+
+### 2. 一键安装到 `~/.wanda`（推荐）
+
+执行下面这一行脚本即可安装独立运行时和 `wanda` CLI（已有本地克隆可直接运行 `bash install.sh --local .`）：
 
 ```sh
-# 1. 安装（已有本地克隆可直接运行 bash install.sh --local .）
 curl -fsSL https://raw.githubusercontent.com/robbin/wanda/main/install.sh | bash
+```
 
-# 2. 初始化 ~/.wanda/.env（0600）与隔离目录
+如果安装后终端提示找不到 `wanda` 命令，将 `~/.local/bin` 加入 `PATH`（例如写入 `~/.zshrc` 或 `~/.bashrc`）：
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+### 3. 配置 Bot Token 和 User ID
+
+运行 `wanda init`，按交互提示依次填入 `TELEGRAM_BOT_TOKEN` 和 `TELEGRAM_ALLOWED_USER_IDS`：
+
+```sh
 wanda init
+```
 
-# 3. 自检并安装后台常驻服务（macOS launchd / Linux systemd --user）
+也可以直接手动编辑 `~/.wanda/.env`（权限保持 `chmod 600`），至少填好这两项：
+
+```dotenv
+TELEGRAM_BOT_TOKEN=123456789:AA...
+TELEGRAM_ALLOWED_USER_IDS=123456789
+```
+
+如果本机 `agy` 安装在非系统默认路径，建议在 `~/.wanda/.env` 中将 `AGY_BINARY` 设为绝对路径（即 `which agy` 的输出），避免后台常驻服务找不到命令。
+
+### 4. 自检与启动
+
+```sh
+# 检查 Node >= 24、agy >= 1.5.15、.env 必填项与目录隔离
 wanda doctor
+
+# 方式一：先在前台试跑
+wanda run
+
+# 方式二：安装并启动后台常驻服务（macOS launchd / Linux systemd --user）
 wanda install
 wanda status
 ```
 
-如需先在前台试跑，执行 `wanda run`。随后在 Telegram 私聊中找到你的 Bot，发送 `/help` 或 `/status` 即可使用。
+启动后在 Telegram 私聊中找到你的 Bot，发送 `/help` 或 `/status` 即可确认联通。
 
 ### 从源码开发运行
 
@@ -71,6 +109,7 @@ git clone https://github.com/robbin/wanda.git
 cd wanda
 pnpm install --frozen-lockfile
 cp .env.example .env && chmod 600 .env
+# 编辑 .env，填入必填的 TELEGRAM_BOT_TOKEN 和 TELEGRAM_ALLOWED_USER_IDS
 pnpm build && pnpm start    # 调试可直接 pnpm dev
 ```
 

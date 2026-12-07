@@ -45,24 +45,62 @@ Read [PHILOSOPHY.md](./PHILOSOPHY.md) for the full design philosophy, compoundin
 
 - Always-on macOS or Linux machine with Node.js >= 24 (`pnpm` is only needed for source development)
 - Signed-in official Google Antigravity CLI (`agy >= 1.5.15`)
-- A Telegram bot token from `@BotFather` and your numeric Telegram user ID (e.g. via `@userinfobot`)
+- Telegram account
 
-### Install into `~/.wanda` (Recommended)
+### 1. Prepare Your Telegram Bot Token and User ID
+
+Wanda requires both a Bot Token and an allowlisted numeric User ID before it can start:
+
+1. Open `@BotFather` in Telegram, send `/newbot`, and follow the prompts to copy your Bot Token.
+   - Optional: enable Threaded Mode for your bot in `@BotFather` if you want private-chat topics.
+2. Open `@userinfobot` in Telegram and send any message to get your numeric User ID (multiple allowed users can be comma-separated).
+
+### 2. Install into `~/.wanda` (Recommended)
+
+Install the standalone runtime and `wanda` CLI with a single command (or run `bash install.sh --local .` from a local clone):
 
 ```sh
-# 1. Install (or run `bash install.sh --local .` from a local clone)
 curl -fsSL https://raw.githubusercontent.com/robbin/wanda/main/install.sh | bash
+```
 
-# 2. Initialize ~/.wanda/.env (0600) and isolated directories
+If `wanda` is not found in your shell afterward, add `~/.local/bin` to your `PATH` (for example in `~/.zshrc` or `~/.bashrc`):
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+### 3. Configure Bot Token and User ID
+
+Run `wanda init` and enter your `TELEGRAM_BOT_TOKEN` and `TELEGRAM_ALLOWED_USER_IDS` when prompted:
+
+```sh
 wanda init
+```
 
-# 3. Verify and start the background user service (launchd / systemd --user)
+You can also edit `~/.wanda/.env` (`chmod 600`) directly—at minimum, set:
+
+```dotenv
+TELEGRAM_BOT_TOKEN=123456789:AA...
+TELEGRAM_ALLOWED_USER_IDS=123456789
+```
+
+If `agy` is installed outside standard system paths, set `AGY_BINARY` in `~/.wanda/.env` to its absolute path (output of `which agy`) so background services can locate it.
+
+### 4. Verify and Start
+
+```sh
+# Check Node >= 24, agy >= 1.5.15, .env credentials, and directory isolation
 wanda doctor
+
+# Option A: test in the foreground first
+wanda run
+
+# Option B: install and start the background user service (launchd / systemd --user)
 wanda install
 wanda status
 ```
 
-To test in the foreground first, run `wanda run`. Then open your bot in Telegram private chat and send `/help` or `/status`.
+Open your bot in Telegram private chat and send `/help` or `/status` to verify the connection.
 
 ### Development from Source
 
@@ -71,6 +109,7 @@ git clone https://github.com/robbin/wanda.git
 cd wanda
 pnpm install --frozen-lockfile
 cp .env.example .env && chmod 600 .env
+# Edit .env and fill in TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_USER_IDS
 pnpm build && pnpm start    # or `pnpm dev`
 ```
 
