@@ -157,6 +157,7 @@ wanda mcp
 | 文档 | 内容说明 |
 | --- | --- |
 | [PHILOSOPHY.zh-CN.md](./PHILOSOPHY.zh-CN.md) | 产品设计哲学、三层边界与工程铁律 |
+| [docs/usage-guide.zh-CN.md](./docs/usage-guide.zh-CN.md) | 裸用 Agent CLI 与 Wanda 的使用边界及日常资产沉淀节奏 |
 | [docs/reference.zh-CN.md](./docs/reference.zh-CN.md) | 全部功能规格、环境变量表、ACP 代理与后台运维细则 |
 | [TODO.md](./TODO.md) | 已完成里程碑与第一、第二梯队演进清单 |
 | [docs/memory-design.md](./docs/memory-design.md) | 记忆治理、历史 schema v2 与增量复盘详细设计 |

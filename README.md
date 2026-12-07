@@ -157,6 +157,7 @@ Full environment variables, service options, and migration steps from `agy-teleg
 | Document | Purpose |
 | --- | --- |
 | [PHILOSOPHY.md](./PHILOSOPHY.md) | Product philosophy, three-layer boundaries, and engineering tenets |
+| [docs/usage-guide.md](./docs/usage-guide.md) | When to use raw agent CLIs vs. Wanda, plus daily asset-compounding habits |
 | [docs/reference.md](./docs/reference.md) | Complete feature specs, environment variables, ACP proxy, and service ops |
 | [TODO.md](./TODO.md) | Delivered milestones and prioritized Tier 1 / Tier 2 roadmap |
 | [docs/memory-design.md](./docs/memory-design.md) | Detailed design for memory governance, history schema v2, and review flow |

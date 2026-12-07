@@ -1,6 +1,6 @@
 # Wanda 产品设计哲学
 
-[English](./PHILOSOPHY.md) | 简体中文 · [README](./README.zh-CN.md) · [演进路线](./TODO.md)
+[English](./PHILOSOPHY.md) | 简体中文 · [README](./README.zh-CN.md) · [使用边界指南](./docs/usage-guide.zh-CN.md) · [演进路线](./TODO.md)
 
 ## Agent 时代真正有复利的资产
 

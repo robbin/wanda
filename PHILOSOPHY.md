@@ -1,6 +1,6 @@
 # Wanda Design Philosophy
 
-English | [简体中文](./PHILOSOPHY.zh-CN.md) · [README](./README.md) · [Roadmap](./TODO.md)
+English | [简体中文](./PHILOSOPHY.zh-CN.md) · [README](./README.md) · [Usage Guide](./docs/usage-guide.md) · [Roadmap](./TODO.md)
 
 ## What Actually Compounds in the Agent Era
 
