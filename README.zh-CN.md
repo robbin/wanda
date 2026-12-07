@@ -2,21 +2,22 @@
 
 [English](./README.md) | 简体中文 · [产品设计哲学](./PHILOSOPHY.zh-CN.md) · [演进路线](./TODO.md) · [详细参考手册](./docs/reference.zh-CN.md)
 
-面向本机原生 Agent CLI 的轻量 Personal Bot 中枢与共享大脑——当前已完整支持官方 Google Antigravity CLI（`agy acp`），下一步将接入 Pi Agent（`pi --mode rpc`）。
+面向本机原生 Agent CLI 的轻量 Personal Bot 中枢，专注沉淀 AI 时代真正有复利的个人数据资产：性格与偏好、长期记忆、习惯打磨出的专属技能、完整历史归档、独立凭据、常规定时任务与协作偏好。
 
-Wanda 不做 UI/UX，也不重复造 Agent loop，只专注把中间的 Personal Bot 层做好：长期记忆管理、Bot 专属技能自进化、独立凭据与安全边界、定时任务与事件响应，以及 Telegram 与 Paseo 双端共享上下文。
+Wanda 不把精力浪费在做 UI/UX 上，也不重复造 Agent loop，只守住中间这层干净的本地大脑——当前已完整支持官方 Google Antigravity CLI（`agy acp`），下一步将接入 Pi Agent（`pi --mode rpc`）。即使五年后底层模型、CLI 和客户端都换代，你的个人数据资产依然完全握在自己手里，随时可修改、可迁移。
 
 ## 三层架构
 
 ```text
-Agent loop (agy / pi)  <--->  Personal Bot (Wanda)  <--->  交互入口 (Telegram / Paseo)
+Agent loop (agy / pi)  <--->  Personal Bot 中枢 (Wanda)  <--->  交互入口 (Telegram / Paseo)
 
 Telegram（手机 / 桌面端） <-- 长轮询 --> Wanda（~/.wanda） <-- stdio ACP --> 官方 agy CLI
 Paseo / 其他 ACP 宿主     <-- stdio  --> wanda acp-proxy   <-- stdio ACP --> 官方 agy CLI
 ```
 
-- 无需公网服务器、反向代理、额外 API Key，也不依赖任何非官方私有协议。
-- 极致精简：仅 `grammy` 和 `zod` 两个生产依赖，统一收口在 `~/.wanda/` 下，日常运行无需 `pnpm` 或源码目录：
+- 上层不做 UI/UX：手机端日常触达、碎片交流与长会话走 Telegram，桌面端干重活按任务开独立 session 走 Paseo，双端共享同一大脑。
+- 底层不造 Agent loop：模型适配、订阅复用、工具调用、MCP 和通用技能全部交给 `agy` 与后续的 `pi`，Wanda 零 LLM SDK 依赖。
+- 中间层极致精简：无需公网服务器或反向代理，仅 `grammy` 和 `zod` 两个生产依赖，统一收口在 `~/.wanda/` 下：
 
 ```text
 ~/.wanda/
@@ -24,10 +25,10 @@ Paseo / 其他 ACP 宿主     <-- stdio  --> wanda acp-proxy   <-- stdio ACP -->
 ├── bin/wanda       # CLI 入口（同时软链到 ~/.local/bin/wanda）
 ├── .env            # 凭据与配置（0600，与工作区严格隔离）
 ├── state/          # 受保护桥接状态（state.json、cron-*、skill-*，0700）
-└── workspace/      # 共享大脑（BOT.md、MEMORY.md、history/、schedules.json、.agents/skills/）
+└── workspace/      # 个人大脑资产（BOT.md、MEMORY.md、history/、schedules.json、.agents/skills/）
 ```
 
-完整的设计取舍与边界定义见 [PHILOSOPHY.zh-CN.md](./PHILOSOPHY.zh-CN.md)。
+完整的设计理念、复利个人资产视角与边界定义见 [PHILOSOPHY.zh-CN.md](./PHILOSOPHY.zh-CN.md)。
 
 ## 核心能力速览
 

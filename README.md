@@ -2,21 +2,22 @@
 
 English | [简体中文](./README.zh-CN.md) · [Design Philosophy](./PHILOSOPHY.md) · [Roadmap](./TODO.md) · [Detailed Reference](./docs/reference.md)
 
-A lightweight, local Personal Bot layer and shared brain for native coding agent CLIs — currently powered by the official Google Antigravity CLI (`agy acp`), with Pi Agent (`pi --mode rpc`) planned next.
+A lightweight, local Personal Bot hub built to capture and compound what matters most in the agent era: your personal data assets—preferences, long-term memory, self-evolving skills, conversation archives, isolated credentials, recurring schedules, and collaboration habits.
 
-Wanda does not build UI/UX and does not reinvent an agent loop. It focuses strictly on the personal bot layer in the middle: long-term memory, self-evolving bot skills, isolated credentials and safety boundaries, scheduled tasks, and shared context across Telegram and Paseo.
+Wanda does not spend energy building UI/UX or reinventing an agent loop. It sits cleanly in the middle—currently powered by the official Google Antigravity CLI (`agy acp`), with Pi Agent (`pi --mode rpc`) planned next—so your local filesystem brain stays durable, editable, and portable even as models, CLIs, and frontends evolve.
 
 ## Architecture
 
 ```text
-Agent loop (agy / pi)  <--->  Personal Bot (Wanda)  <--->  UI / Entry (Telegram / Paseo)
+Agent loop (agy / pi)  <--->  Personal Bot Hub (Wanda)  <--->  UI / Entry (Telegram / Paseo)
 
 Telegram (Phone / Desktop)  <-- long polling -->  Wanda (~/.wanda)  <-- stdio ACP -->  Official agy CLI
 Paseo / other ACP hosts     <-- stdio        -->  wanda acp-proxy   <-- stdio ACP -->  Official agy CLI
 ```
 
-- Zero public server, reverse proxy, extra API keys, or unofficial protocols.
-- Minimal footprint: only two production dependencies (`grammy` and `zod`), installed neatly under `~/.wanda/`:
+- Top layer (Telegram + Paseo): mobile check-ins, proactive pushes, and long threads on Telegram; focused per-task desktop sessions on Paseo—both sharing one brain.
+- Bottom layer (`agy` + upcoming `pi`): model auth, subscriptions, tool execution, MCP, and general skills stay in native local agent CLIs—zero LLM SDKs inside Wanda.
+- Middle layer (Wanda): only two production dependencies (`grammy` and `zod`), no public server or reverse proxy, neatly isolated under `~/.wanda/`:
 
 ```text
 ~/.wanda/
@@ -24,10 +25,10 @@ Paseo / other ACP hosts     <-- stdio        -->  wanda acp-proxy   <-- stdio AC
 ├── bin/wanda       # CLI launcher (symlinked into ~/.local/bin/wanda)
 ├── .env            # Credentials and config (0600, isolated from workspace)
 ├── state/          # Protected bridge state (state.json, cron-*, skill-*, 0700)
-└── workspace/      # Shared brain (BOT.md, MEMORY.md, history/, schedules.json, .agents/skills/)
+└── workspace/      # Personal brain (BOT.md, MEMORY.md, history/, schedules.json, .agents/skills/)
 ```
 
-Read [PHILOSOPHY.md](./PHILOSOPHY.md) for the full design rationale and strict scope boundaries.
+Read [PHILOSOPHY.md](./PHILOSOPHY.md) for the full design philosophy, compounding-asset rationale, and strict scope boundaries.
 
 ## Core Capabilities
 

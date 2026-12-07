@@ -2,55 +2,64 @@
 
 English | [简体中文](./PHILOSOPHY.zh-CN.md) · [README](./README.md) · [Roadmap](./TODO.md)
 
-## One Sentence
+## What Actually Compounds in the Agent Era
 
-Wanda does not spend energy building UI/UX, nor does it reinvent an agent loop. It focuses entirely on doing one thing exceptionally well: being the personal bot layer in the middle.
+Models turn over every few months. Agent CLIs and chat clients will keep changing too. In the agent era, what truly compounds in value over years of daily use is not a specific frontend or a single model API—it is the personal data asset you accumulate while working with agents:
+
+1. Your personality, communication preferences, and strengths;
+2. Long-term memory distilled across sessions;
+3. Dedicated skills refined from your recurring habits and workflows;
+4. A complete, searchable archive of your conversation history;
+5. Your routinely used credentials and per-role isolation boundaries;
+6. Your recurring schedules (which directly reflect the matters you regularly care about);
+7. Your collaboration style and routing preferences (which tool, model, or role handles which kind of work).
+
+Wanda exists for one reason: to capture, protect, and continuously compound this personal data asset in a form that stays clean, transparent, and completely yours.
+
+## The Three-Layer Split: Focus Everything on the Middle Layer
+
+To protect that long-term asset, Wanda does not spend energy building UI/UX, nor does it reinvent an agent loop. It focuses strictly on doing the personal bot hub in the middle exceptionally well:
 
 ```text
-Agent loop (agy / pi)  <--->  Personal Bot (Wanda)  <--->  UI / Entry (Telegram / Paseo)
+Agent loop (agy / pi)  <--->  Personal Bot Hub (Wanda)  <--->  UI / Entry (Telegram / Paseo)
 ```
 
-## Why This Three-Layer Split
+### No Custom UI/UX on Top: Telegram + Paseo
 
-Modern personal AI setups tend to break down when one project tries to own everything—chat clients, desktop dashboards, model SDKs, tool runtimes, memory, scheduling, and multi-bot routing. Wanda deliberately draws sharp boundaries and lets each layer do what it is already best at:
+Telegram owns mobile life—daily check-ins, proactive notifications, quick exchanges, and long-running private threads. Paseo owns desktop heavy lifting—simple, restrained, and purpose-built for opening a clean session per real piece of work. Both share the exact same Wanda brain. There is no need to build another half-baked web dashboard or desktop shell.
 
-### 1. UI / Entry Layer: Telegram + Paseo
+### No Custom Agent Loop Underneath: `agy` + `pi`
 
-- Telegram handles mobile life: push notifications, daily check-ins, quick questions, voice-keyboard input, and long-running private chats (with Threaded Mode topics when you want parallel tracks).
-- Paseo handles desktop heavy lifting: clean, restrained, and purpose-built for opening a dedicated session per real piece of work.
-- Both surfaces connect to the same Wanda brain (`BOT.md`, `MEMORY.md`, skills, and archived history). Wanda has no need to build another half-baked web dashboard or Electron shell.
+Model adapters, subscription reuse, tool calling, sandboxing, MCP servers, and general skill loading belong to native local coding agent CLIs.
 
-### 2. Agent Loop Layer: Local Native Agent CLIs (`agy` today, `pi` next)
+Today, Wanda integrates natively with the official Google Antigravity CLI (`agy acp`), letting you use your local Gemini / Antigravity subscription directly with zero extra API keys or unofficial protocols. Next, adding Pi Agent (`pi --mode rpc`) brings GPT subscriptions, DeepSeek, Grok, and nearly every other mainstream model into the same thin architecture. Wanda never has to chase dozens of vendor SDKs and OAuth flows, yet still gives you every model you want.
 
-- Tool calling, sandboxing, MCP servers, general skills, context management, and provider authentication belong to the underlying coding agent CLI, not the bot daemon.
-- Today, Wanda integrates natively with the official Google Antigravity CLI (`agy acp`), letting you use your Gemini / Antigravity subscription directly with zero unofficial protocols and zero extra API keys.
-- Next, Wanda will add a pluggable backend interface with Pi Agent (`pi --mode rpc`) as the second backend—bringing GPT subscriptions, DeepSeek, Grok, and nearly every other mainstream model into the same lightweight architecture without adding a single LLM SDK to Wanda.
-- Complex toolchains (MCP servers, shared coding skills, model auth) stay configured once at the `agy` / `pi` layer.
+### What Wanda Owns in the Middle
 
-### 3. The Personal Bot Layer: What Wanda Owns
-
-With both ends delegated to specialized tools, Wanda concentrates 100% of its complexity budget on the things that actually make an assistant feel personal, reliable, and yours:
+With the fast-moving outer layers delegated to specialized tools, Wanda invests 100% of its effort in your durable personal hub:
 
 - Long-term memory governance: bounded `MEMORY.md`, redacted monthly history archives, cross-session recall, and human-reviewed incremental proposals.
-- Bot-specific skill self-evolution: proposal-first drafting, supporting files, usage observation, read-only audits, and content-addressed rollback ledgers.
-- Isolated credentials and safety boundaries: strict state/workspace separation, path allowlists, sensitive-file guards, and digest-bound confirmations.
-- Proactive automation: resilient Cron schedules, zero-cost preflight filtering, per-job KV state, decoupled delivery, and event-driven triggers.
-- Heterogeneous multi-bot collaboration (roadmap): independent per-profile bots that can each run a different agent backend and model, delegating tasks to one another by strength—and even participating in multi-bot conversations.
+- Self-evolving bot skills: proposal-first drafting, supporting scripts and references, usage telemetry, read-only audits, and content-addressed snapshot rollback.
+- Per-role credentials and safety boundaries: strict state/workspace separation, path allowlists, sensitive-file guards, and full-digest confirmation flows.
+- Proactive schedules and event response: isolated Cron jobs, zero-cost preflight filtering, per-job KV state, decoupled delivery, durable tasks, and local event triggers.
+- Heterogeneous multi-bot collaboration (roadmap): independent per-profile bots powered by different agent backends and models, delegating tasks to each other by strength—and even holding multi-bot conversations.
 
-## Why Build Your Own Instead of Using an Existing Platform
+## Why Build a Custom Personal Bot System
 
-- Heavy all-in-one personal agent suites (such as Hermes) pack UI, model routing, tool runtimes, plugin marketplaces, dozens of chat adapters, and coordination boards into one monolith. They are capable, but heavy to operate, upgrade, and debug.
-- Hosted closed bots (such as Grok Bot) are convenient out of the box, but cannot be deeply customized around your local machine, private files, and evolving personal workflows.
-- For someone with the ability to DIY, owning a thin, transparent, deeply customized middle layer gives the best of both worlds: full sovereignty over memory, skills, schedules, and workflows, while riding the fastest-moving local agent engines underneath.
+- Heavy all-in-one personal agent suites (such as Hermes) pack UI, model routing, tool runtimes, plugin ecosystems, dozens of chat adapters, and task boards into a single monolith. They are capable, but heavy to operate, upgrade, and debug.
+- Closed hosted bots (such as Grok Bot) are convenient out of the box, but cannot be deeply customized around your local environment, private files, and evolving workflows.
+- For someone with the ability to DIY, owning a thin, transparent, deeply customized personal bot layer in the middle is the optimal long-term choice: you ride the best local engines and cleanest existing interfaces while keeping complete sovereignty over your data asset.
 
-## Engineering Tenets
+## Five Engineering Tenets
 
-1. Keep the core radically thin: minimal runtime dependencies (`grammy` and `zod`), zero embedded LLM SDKs, zero duplicated tool runtimes.
-2. Human-in-the-loop by default: mutating long-term memory, modifying skills, or authorizing unattended scheduled tasks requires explicit review and digest-bound confirmation—the bot never silently rewrites its own brain.
-3. Process isolation over in-process multitenancy: multi-profile means one independent Node process per bot. Let the OS enforce isolation of tokens, environment variables, memory, and failure domains rather than fighting cross-profile state leaks in memory.
-4. Plain local files are durable assets: `BOT.md`, `MEMORY.md`, `schedules.json`, `.agents/skills/`, and `history/YYYY-MM.jsonl` are readable, inspectable, auditable, and portable across machines and decades.
-5. Know what not to build: Wanda explicitly stays out of custom web/desktop UIs, general-purpose LLM API gateways, audio transcription/TTS pipelines, all-in-one multi-platform chat bridges, and team collaboration boards.
+1. Keep the core radically thin: minimal production dependencies (`grammy` and `zod`), zero embedded LLM SDKs, and no duplicated tool runtimes or MCP layers.
+2. Human-in-the-loop by default: mutating long-term memory, modifying skills, or authorizing unattended schedules requires explicit review and digest-bound confirmation—the bot never silently rewrites its own brain.
+3. Process isolation over in-process multitenancy: multi-profile means one independent Node process per bot. Let the OS isolate tokens, environment variables, memory, and blast radius instead of fighting cross-profile leaks in memory.
+4. Plain local files are durable assets: `BOT.md`, `MEMORY.md`, `schedules.json`, `.agents/skills/`, and `history/YYYY-MM.jsonl` remain readable, auditable, hand-editable, and portable—never locked inside an opaque database.
+5. Know what not to build: no custom web/desktop UIs, no general-purpose LLM API routing gateways, no audio transcription/TTS pipelines, no multi-platform chat sprawl, and no team collaboration boards.
 
-## Long-Term Horizon
+## Built to Evolve Over Years
 
-Models will change, agent CLIs will evolve, and chat clients will come and go. By keeping Wanda focused strictly on the personal bot layer—memory, self-evolving skills, credentials isolation, schedules/events, and multi-bot collaboration—your personal workflow stays durable, legible, and completely under your control.
+What makes this architecture compelling is how gracefully it ages. Five years from now—even after underlying agent CLIs are replaced by stronger successors, desktop clients change, and models turn over several generations—your clean filesystem brain, long-term memory, personal skills, schedules, and collaboration protocols remain entirely in your hands: ever closer to your habits, always editable, and always portable.
+
+That is your most valuable data asset in the AI era.
