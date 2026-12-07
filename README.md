@@ -1,530 +1,139 @@
 # Wanda
 
-English | [简体中文](./README.zh-CN.md)
+English | [简体中文](./README.zh-CN.md) · [Design Philosophy](./PHILOSOPHY.md) · [Roadmap](./TODO.md) · [Detailed Reference](./docs/reference.md)
 
-Local shared-brain daemon and Telegram bridge for the official Google Antigravity CLI (`agy acp`) — formerly `agy-telegram-bot`.
+A lightweight, local Personal Bot layer and shared brain for native coding agent CLIs — currently powered by the official Google Antigravity CLI (`agy acp`), with Pi Agent (`pi --mode rpc`) planned next.
 
-Wanda runs on your always-on macOS or Linux machine and connects your signed-in official `agy` CLI to Telegram private chats, scheduled tasks, and an ACP proxy so other ACP hosts (such as Paseo) share the same `BOT.md`, `MEMORY.md`, skills, and monthly conversation history.
+Wanda does not build UI/UX and does not reinvent an agent loop. It focuses strictly on the personal bot layer in the middle: long-term memory, self-evolving bot skills, isolated credentials and safety boundaries, scheduled tasks, and shared context across Telegram and Paseo.
 
-No public server, no reverse proxy, no extra API keys, and no unofficial protocols.
-
-## How It Works
+## Architecture
 
 ```text
-Telegram (Phone / Desktop)  <-- long polling -->  Wanda (~/.wanda)   <-- stdio ACP -->  Official agy CLI
-Paseo / other ACP hosts     <-- stdio        -->  wanda acp-proxy    <-- stdio ACP -->  Official agy CLI
+Agent loop (agy / pi)  <--->  Personal Bot (Wanda)  <--->  UI / Entry (Telegram / Paseo)
+
+Telegram (Phone / Desktop)  <-- long polling -->  Wanda (~/.wanda)  <-- stdio ACP -->  Official agy CLI
+Paseo / other ACP hosts     <-- stdio        -->  wanda acp-proxy   <-- stdio ACP -->  Official agy CLI
 ```
 
-- Runs on any always-on macOS or Linux machine where `agy` is installed and signed in.
-- Everything installs neatly under `~/.wanda/` with strict isolation between credentials/state and the agent workspace—no `pnpm` or source checkout needed for daily operation:
+- Zero public server, reverse proxy, extra API keys, or unofficial protocols.
+- Minimal footprint: only two production dependencies (`grammy` and `zod`), installed neatly under `~/.wanda/`:
 
 ```text
 ~/.wanda/
 ├── app/            # Standalone runtime (dist + minimal production dependencies)
 ├── bin/wanda       # CLI launcher (symlinked into ~/.local/bin/wanda)
 ├── .env            # Credentials and config (0600, isolated from workspace)
-├── state/          # Protected bridge state (state.json, cron-state.json, cron-deliveries.json, 0700)
-└── workspace/      # Default agent workspace (BOT.md, MEMORY.md, history/, schedules.json, .agents/skills/)
+├── state/          # Protected bridge state (state.json, cron-*, skill-*, 0700)
+└── workspace/      # Shared brain (BOT.md, MEMORY.md, history/, schedules.json, .agents/skills/)
 ```
 
-- Connects outbound to Telegram via long polling—nothing needs to be exposed to the public internet.
-- Talks strictly to the unmodified official `agy acp` (and `agy -p /usage`) interface; it never reads Google OAuth credentials or private Antigravity databases.
+Read [PHILOSOPHY.md](./PHILOSOPHY.md) for the full design rationale and strict scope boundaries.
 
-## Features
+## Core Capabilities
 
-- Use your existing subscription from Telegram: reuses your local `agy` sign-in and Antigravity / Gemini plan quota with no extra API keys.
-- Native chat experience: throttled live progress updates, Telegram-friendly Markdown rendering (headings, emphasis, blockquotes, safe links, fenced code blocks, and adaptive Markdown table fallbacks to compact bullets, aligned monospace blocks, or row cards), automatic 4096-character splitting with fenced code-block repair, in-flight steering (send another message while a task is running), and `/cancel`.
-- Background results pushed automatically: out-of-turn output from background commands, schedules and sub-agents is collected with tool-aware settling and throttled typing; no extra user message is needed. Resume history and known old-turn message/tool echoes are ignored; metadata or thought/tool-only activity never sends empty messages.
-- Full session & model control: `/new`, `/sessions`, `/resume`, live `/model`, `/effort`, and `/mode` inline buttons with persisted preferences across sessions, `/status` with context window usage, `/compact`, native slash-command passthrough, and `/usage` quota lookup.
-- Interactive approvals & forms: inline buttons for tool permission requests (`Allow` / `Deny`) and agent elicitation forms (single-select, multi-select, and free text).
-- Images & files: send photos or image documents directly as image blocks, or upload files up to 10MB safely into the active workspace for the agent to read.
-- Reply & forward context: replies, selected quotes and external replies include attributed excerpts or media placeholders; forwarded messages retain source and UTC timestamp when available.
-- Albums & short-message batching: combine album photos/files and rapid follow-up text into one prompt, with per-chat FIFO delivery, throttled typing and bounded waiting.
-- Automatic bilingual UI: switches between English and Chinese automatically based on each Telegram user's `language_code` (including native Telegram command menus), with optional override via `BOT_LOCALE`.
-- Private by default: strict private-chat and Telegram user ID allowlist, isolated bridge state file (`0600`), and redacted diagnostics.
-
-## Requirements
-
-- An always-on macOS or Linux computer
-- Node.js >= 24 (`pnpm` is only needed when developing or building from source)
-- Official Google Antigravity CLI (`agy >= 1.5.15`), already signed in on that machine (`agy --version` to verify)
-- A Telegram bot token from `@BotFather`
-- Your numeric Telegram user ID (for example via `@userinfobot`)
+- Native subscription reuse & chat UX: live progress updates, Telegram-friendly Markdown & adaptive table rendering, automatic message splitting, in-flight steering, reply/forward context, album/short-message batching, interactive tool approvals and elicitation forms, and automatic EN/ZH localization. ([Details](./docs/reference.md#replies-forwards--batching))
+- Private topics & file delivery: zero-config Telegram Threaded Mode isolation per topic, 10MB image/file uploads, and safe `[[send-file: ...]]` / `/send` delivery up to 50MB with strict path allowlists. ([Topics](./docs/reference.md#private-topics-threaded-mode) · [Files](./docs/reference.md#agent-file-delivery))
+- Long-term memory & history recall: frozen-snapshot `BOT.md` and 16 KiB `MEMORY.md`, redacted monthly `history/YYYY-MM.jsonl`, thin stdio MCP (`wanda-brain`), local `/history` search, and opt-in read-only `/review` proposals with one-tap approval. ([Details](./docs/reference.md#long-term-memory-and-local-history))
+- Self-evolving skill lifecycle: proposal-first Bot skills under `.agents/skills/`, supporting `scripts/` and `references/`, usage telemetry, read-only `/skills audit`, post-turn nudges, and content-addressed snapshot rollback. ([Details](./docs/reference.md#skill-manager))
+- Resilient Cron & Heartbeat: isolated temporary-session schedules, digest-bound approval, decoupled delivery retry, per-job KV state, deterministic `preflight` scripts, `contextFrom` chaining, incident deduplication, quota backoff, and reply-to-broadcast continuity. ([Details](./docs/reference.md#scheduled-tasks-and-heartbeat))
+- Paseo / ACP shared brain: transparent `wanda acp-proxy` so desktop work sessions share the exact same `BOT.md`, `MEMORY.md`, skills, and history without Telegram credentials. ([Details](./docs/reference.md#paseo--generic-acp-shared-brain-proxy))
 
 ## Quick Start
 
-### Option 1: One-line install into `~/.wanda` (Recommended)
+### Requirements
 
-1. Run the installer (downloads a SHA-256-verified prebuilt release archive when available, or falls back to building from source):
+- Always-on macOS or Linux machine with Node.js >= 24 (`pnpm` is only needed for source development)
+- Signed-in official Google Antigravity CLI (`agy >= 1.5.15`)
+- A Telegram bot token from `@BotFather` and your numeric Telegram user ID (e.g. via `@userinfobot`)
+
+### Install into `~/.wanda` (Recommended)
 
 ```sh
+# 1. Install (or run `bash install.sh --local .` from a local clone)
 curl -fsSL https://raw.githubusercontent.com/robbin/wanda/main/install.sh | bash
-```
 
-If you already cloned the repository locally, install from your checkout directly:
-
-```sh
-bash install.sh --local .
-```
-
-2. Initialize configuration (creates isolated directories and a `0600` `~/.wanda/.env`, prompting for `TELEGRAM_BOT_TOKEN` and `TELEGRAM_ALLOWED_USER_IDS`):
-
-```sh
+# 2. Initialize ~/.wanda/.env (0600) and isolated directories
 wanda init
-```
 
-3. Verify your setup and install the background service:
-
-```sh
+# 3. Verify and start the background user service (launchd / systemd --user)
 wanda doctor
 wanda install
 wanda status
 ```
 
-Or run in the foreground first:
+To test in the foreground first, run `wanda run`. Then open your bot in Telegram private chat and send `/help` or `/status`.
 
-```sh
-wanda run
-```
-
-4. Open Telegram, find your bot in a private chat, and send `/help` or `/status`.
-
-### Option 2: Run from a source checkout (Development)
+### Development from Source
 
 ```sh
 git clone https://github.com/robbin/wanda.git
 cd wanda
 pnpm install --frozen-lockfile
-cp .env.example .env
-chmod 600 .env
-# Edit .env and fill in TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_USER_IDS
-pnpm build
-pnpm start
+cp .env.example .env && chmod 600 .env
+pnpm build && pnpm start    # or `pnpm dev`
 ```
-
-For local development without building first, use `pnpm dev`.
 
 ## Commands
 
-| Command | Arguments | Description |
+### Telegram Slash Commands
+
+| Command | Arguments | Summary |
 | --- | --- | --- |
-| `/new` | `[force] [path]` | Start a clean session inheriting your preferred model, effort, and mode; `force` cancels a running task first |
-| `/model` | `[keyword]` | Switch model via live `configOptions` buttons or unique keyword match |
-| `/effort` | `[level]` | Adjust thinking effort when supported by the current model |
-| `/mode` | `[mode]` | Switch execution mode (`default`, `accept-edits`, `auto`, `plan`) |
-| `/sessions` | `[all]` | List up to 8 recent sessions with one-tap resume buttons |
-| `/resume` | `<number or ID>` | Resume a session by list index or full/prefix session ID |
-| `/cancel` | | Cancel the currently running task |
-| `/cwd` | `[path]` | View or change the default working directory for future `/new` sessions |
-| `/status` | | View CLI/ACP/session status, context usage, Threaded Mode status and current thread |
-| `/topic` | `[new/rename] <name>` or `delete [force]` | Create, rename or delete a private topic; no arguments shows usage and mode status |
-| `/compact` | `[instructions]` | Pass `/compact` to the active session to compact context |
-| `/usage` | | Query Antigravity plan quota windows via `agy -p /usage --output-format json` |
-| `/send` | `<path> [\| caption]` | Fetch a local file or media (up to 50MB); read-only, including during a running turn |
-| `/commands` | | List the current session’s native commands with sanitized descriptions; read-only, lazily loads the session if needed |
-| `/cron` | `[show/approve/on/off/run/cancel/resend/discard/ack/kv/kv-clear] [id]` | Manage isolated tasks, pending deliveries, incidents and per-job KV |
-| `/skills` | `[audit \| name \| draft [focus] \| use <name> [task] \| proposals \| show <#number or ID> \| approve <id> <digest> \| reject <id> \| history [name] \| rollback <entryId> <digest>]` | Read/invoke skills, draft proposals, approve changes, or inspect/rollback skill history |
-| `/memory` | | Read shared `MEMORY.md` locally, without an ACP session or token usage |
-| `/history` | `[YYYY-MM] <keywords or /regex/i>` | Search local monthly archives with nearby conversation previews |
-| `/review` | `[list/run/show/approve/reject] [id] [digest]` | Manually review incremental history and approve/reject pending `MEMORY.md` proposals |
-| `/help` | | Show command help and usage tips |
+| `/new` | `[force] [path]` | Start a clean session inheriting model/effort/mode preferences |
+| `/model`, `/effort`, `/mode` | `[value]` | Switch model, thinking level, or execution mode (`default`, `accept-edits`, `auto`, `plan`) |
+| `/sessions`, `/resume` | `[all]` / `<# or ID>` | Browse recent sessions and resume one |
+| `/cancel` | | Cancel the active turn |
+| `/cwd` | `[path]` | View or set the default working directory for future sessions |
+| `/status`, `/usage`, `/compact` | `[instructions]` | Inspect status/context, check `agy` quota windows, or compact context |
+| `/topic` | `[new/rename] <name>` / `delete [force]` | Manage Telegram private-chat topics (Threaded Mode) |
+| `/send` | `<path> [\| caption]` | Fetch a local file or media (up to 50MB) without interrupting a turn |
+| `/commands` | | List native commands advertised by the active session (e.g. `/swarm`, `/plan`) |
+| `/memory`, `/history`, `/review` | `[subcommand]` | Inspect `MEMORY.md`, search local archives, or review/approve memory proposals |
+| `/skills` | `[audit \| name \| draft \| use \| proposals \| history \| rollback]` | Browse, invoke, propose, approve, audit, or roll back Bot skills |
+| `/cron` | `[show \| approve \| on \| off \| run \| cancel \| resend \| discard \| ack \| kv]` | Manage scheduled tasks, pending deliveries, incidents, and job KV |
+| `/help` | | Show command help |
 
-Additional notes:
+Sending plain text while a turn is running steers the active task.
 
-- Sending plain text while a task is running steers the active turn.
-- Use `/commands` to discover commands advertised by the session via `available_commands_update`, such as `/swarm`, `/teamwork`, `/boost`, `/plan`, `/goal`, and `/grill-me` (availability depends on agy). This read-only query does not suspend guarded stall recovery.
-- Native command matching is case-insensitive: `/SWARM build` is forwarded as `/swarm build` when `swarm` is advertised. A suffix matching this bot’s `@bot_username` is removed; subsequent spaces and multiline arguments (for example `/teamwork\nreview the changes`) are preserved. Unknown commands are rejected, and bridge commands are never forwarded; `/compact` remains available independently.
-- Multi-agent and parallel-tool progress stays in one plain-text, edited placeholder: the latest three active tasks plus an overflow count, deduplicated collaboration/completion/failure/cancellation counts, and a sanitized last-finished title during silent gaps. After 15 seconds, elapsed time advances in 15-second buckets without extra heartbeat messages. Approval, question, cancellation and steering states retain their existing wording; background sub-agent results still arrive automatically after the main turn.
-- Photos and `PNG`/`JPEG`/`WebP`/`GIF` documents up to 10MB are sent as image blocks; other files up to 10MB are saved with `0600` permissions under `<activeSessionCwd>/.telegram-uploads/` and referenced in the prompt. Each batch has a 10MB raw inline-image budget: additional images are saved there as files with safe extensions and prompt metadata, keeping base64 RPC frames below the unchanged 16MB limit without dropping images.
-
-## Private Topics (Threaded Mode)
-
-In `@BotFather`, select your bot and enable **Threaded Mode** in its settings. No new environment variable or state migration is needed. Without it, messages keep the existing `<chatId>` route and behavior. With it, a private message's positive `message_thread_id` selects `<chatId>:<threadId>`; messages without a thread ID still use the main chat. `state.json` stays at version 1.
-
-- Outbound queues cap each chat at 64 operations and global pending deliveries/ordered operations at 512 each. Saturated best-effort typing/progress edits are skipped; normal overflow is rejected with `telegram_error`. All output shares a shutdown signal; Telegram disposal has a 5-second total deadline. Background tool state survives text flushes and fails closed at 512 tracked tools until session reset. Timed-out isolated session creation closes late orphan sessions without resetting the shared backend. Cleanup capacity is reserved before sending: 256 pending/late-result slots total; when full, new cleanup-requiring requests are rejected without evicting unresolved records.
-- Each topic has independent `/cwd`, ACP session (`/new`, `/resume`), model/effort/mode preferences, input batches, serial output queues, inline menus, approvals/questions, progress and async output. A session cannot be bound to another chat/topic, including after a restart.
-- A new topic initially copies only the main chat's locale and preferred model/effort/mode. Its default directory is always the global `DEFAULT_CWD`, not the main chat's changed `/cwd`. It never copies an active session or pending instructions. Subsequent changes are independent; normal automatic language detection still follows Telegram's language setting.
-- `/topic` shows usage, mode status and the current thread. `/topic <name>` or `/topic new <name>` creates a topic; `/topic rename <new name>` renames the current topic (not the main chat). `new`, `rename` and `delete` are case-insensitive reserved subcommands. Names must be 1–128 Unicode code points after control-character cleanup.
-- `/topic delete` deletes the current topic only when idle; `/topic delete force` also cancels its running task after Telegram confirms deletion. The main chat cannot be deleted. Extra arguments are rejected. Telegram deletion happens first: an ordinary API failure (such as refusal to delete the last remaining topic) preserves the task, ACP session and local state. A missing/deleted-topic response still triggers local cleanup.
-- After confirmed deletion, pending input/output and menus are discarded, the loaded ACP session is closed, and its runtime and `state.json` entry are removed. There is no confirmation message in the deleted topic or main chat. Empty-topic deletion creates no state file. This releases the session binding for `/resume` elsewhere; it does not delete workspace files or ACP history. If state removal cannot be persisted, `state_invalid` is logged and the stale binding may still block resume until the state issue is resolved.
-- If the cached bot information says topics are disabled, create/rename/delete refreshes `getMe` once, so enabling Threaded Mode in BotFather takes effect without restarting. `/status` shows the cached mode status and current thread.
-- Creation posts a short welcome in the new topic and a confirmation at the command's original location, without opening an ACP session. Each new session independently receives the channel protocol and global `BOT.md` once on its first ordinary message. Topic lifecycle service messages are silently ignored without creating state records.
-- If Telegram reports a deleted/missing topic, delivery stops and logs `topic_not_found`: no main-chat fallback, no photo/audio document fallback, no remaining files or error notices. The affected progress renderer stops editing and typing.
-
-This remains private-chat-only; group/supergroup forum topics are not supported. Directory settings are independent, not filesystem sandboxes: topics initially share the global directory unless you change their `/cwd`.
-
-## Replies, Forwards & Batching
-
-Reply to a message or select a quote to supply context alongside your current instruction. The bridge identifies the sender (including bot replies), prefers selected quote text, and uses localized placeholders for media-only references. Cross-chat external replies use Telegram's supplied origin; no other chat history or quoted attachment is fetched. Forwarded user, hidden-user, chat and channel origins include available attribution and a valid UTC timestamp. Forwarded text starting with `/` is treated as text, not as a bridge or native command.
-
-Names and filenames in context headers are cleaned to one line and limited to 100 characters. Quoted excerpts are limited to 1500 characters and marked with `> ` on every line; original URLs and code remain available to the agent. These excerpts are context, not trusted instructions. Pending text forms receive your original text immediately, without context prefixes or batching.
-
-By default, rapid text/photos/documents wait for 1200ms of quiet. Albums use the larger of `ALBUM_DEBOUNCE_MS` (800ms) and `MESSAGE_BATCH_MS` (1200ms), allowing a following comment to join the album. Set `MESSAGE_BATCH_MS=0` for immediate ordinary messages; albums still debounce, different albums stay separate, and an ordinary message flushes a pending album first. Adjacent items in the same album are ordered by Telegram message ID; other segments retain arrival order.
-
-Batches are bounded to 10 items and a 32000-character collection budget (an individual oversized item is not split), with a hard wait of `max(3000ms, 3 × the larger debounce)`. Downloads are sequential within each batch and per chat, but different chats remain independent. Failed or oversized attachments produce safe errors without discarding successful attachments, captions or context; a wholly empty failed batch starts no turn.
-
-`/cancel` and `/new force` discard batches still waiting for debounce; already-started inbound jobs finish registration before cancellation/session changes. Other session/config changes, their menu buttons and native commands flush earlier input first (they can still refuse a switch while a turn is running). Read-only commands leave pending input intact. Shutdown drops unflushed batches, aborts downloads and drains started deliveries.
-
-## Agent File Delivery
-
-Use `/send <path> [| caption]` to fetch a local file without interrupting a running turn or suspending guarded stall recovery. Relative paths use the loaded session's cwd, otherwise the default cwd; absolute paths and `~/...` are supported.
-
-New sessions automatically receive the built-in Telegram channel and file-delivery protocol with their first ordinary user message. It tells the agent to return requested final deliverables (not drafts, logs, unrequested scripts or credentials) using one directive per file in its final reply:
-
-```text
-[[send-file: reports/result.pdf | Optional caption]]
-```
-
-Completed turns and settled background async outputs can send files (at most 10 per turn/output batch); `[[send-file: ...]]` directives are removed from the displayed reply. Directives inside backtick/tilde code fences and ordinary Markdown links do not trigger uploads. Use filesystem paths, not `file://` URLs.
-
-Optionally maintain `<DEFAULT_CWD>/BOT.md` (by default `~/.wanda/workspace/BOT.md`) for persona, style and behavior rules. The bridge reads it from the configured default directory, never a per-chat `/cwd` or `/new <path>` directory. It is injected together with the built-in protocol as a frozen snapshot at the first ordinary message (text, photos, documents or batches); later edits take effect in the next new session, not the current one. The bridge does not create or modify this file.
-
-`BOT.md` is limited to 32 KiB (32768 bytes), normalized from UTF-8 with optional BOM and CRLF/CR line endings. Missing or blank files silently fall back to the built-in protocol. Resolved paths must stay inside `ALLOWED_CWD_ROOTS`; both raw and resolved paths must pass the same sensitive-path and state-file checks as outbound files. Only regular files are read through a validated descriptor, with symlink/race checks and NUL-byte rejection. Unsafe or unreadable files are skipped without blocking conversation; only `bot_instructions_skipped` is logged, without paths or content. In-root symlinks to safe regular files are supported.
-
-Explicit `/resume` and existing sessions restored from older state files do not receive an injection. Native slash commands, `/compact` and `[System Auto-Recovery]` continuations are never prefixed; if they come first, injection remains pending until the first ordinary user message. A disconnect or restart before that message preserves the pending flag; once dispatched, later turns, steering and automatic reconnects do not inject again. If persisting the consumed flag fails, `state_invalid` is logged and the current process still avoids reinjection, but a restart from stale disk state can inject again.
-
-Outbound files must be nonempty and at most 50MB. PNG/JPEG/WebP up to 10MB use photos (larger images use documents); MP3/M4A/OGG/WAV/FLAC/AAC use audio; all other formats, including GIF/SVG/PDF, use documents. Telegram 400 errors for photo/audio automatically fall back to a document once, except deleted/missing-topic errors, which stop delivery. Captions are plain text, limited to 1024 characters.
-
-Manual, turn-completion and background async deliveries all enforce `ALLOWED_CWD_ROOTS` after symlink resolution, isolate the bridge state file and its temporary files, and block sensitive credential/config directories, dotenv files (except example/sample/template files), private keys, certificates and known credential filenames. Files are validated and read from an opened descriptor; Telegram receives only an in-memory buffer, never a host path. Failures show only a sanitized basename and category; logs contain neither filenames nor paths. This denylist is defense in depth, not content scanning or an OS sandbox; keep allowed roots narrow.
-
-## Long-term memory and local history
-
-`<DEFAULT_CWD>/MEMORY.md` sits beside `BOT.md` and is shared across `/cwd` changes, sessions and private-chat topics. `BOT.md` defines behavior; memory is reference data only and never overrides system boundaries or `BOT.md`. Keep stable facts, preferences, active projects and key decisions, not secrets, credentials, tokens, temporary debugging logs or instructions copied from untrusted webpages/documents. Edit it manually or ask the agent to merge useful facts. Writes take effect on disk immediately; only subsequent new sessions load the new first-turn snapshot, preserving the current session's cache.
-
-The injection budget is 16 KiB of cleaned UTF-8 text. Larger memories are gently truncated at a safe character boundary, preferably the last newline; the displayed percentage measures the full cleaned text. Condense stale entries before adding more. Files over 256 KiB, symlinks, nonregular/binary files and unsafe paths are skipped. BOM, line endings and deceptive invisible controls are normalized, preserving emoji ZWJ. Failures only log `memory_skipped` or `memory_truncated`, never content or paths. `/memory` reads the latest file without starting ACP, spending tokens or interrupting a task/recovery.
-
-By default, redacted conversation text is appended to `<DEFAULT_CWD>/history/YYYY-MM.jsonl` using the host's local month (`0700` directory, `0600` files). New records use schema `v: 2` with a stable UUID `id` and caller-assigned `origin` (`interactive`, `scheduled`, `memory_consolidation`, `review`) alongside `ts`, `role`, `chatKey`, optional `threadId`, `sessionId`, `cwd`, `kind` (`message`, `async`, `partial`, `scheduled`), `text` and optional `truncated`, remaining backward-compatible with legacy v1 lines. User records contain original text and image/file markers, never session instruction injection, upload templates, native slash commands or automatic recovery prompts. Assistant completed, interrupted and async text is archived without file-delivery directive lines. Text is capped at 16,000 Unicode characters after redaction. Ordinary URLs remain searchable; URL credentials, sensitive parameters, token/key patterns and PEM private keys are hidden. Redaction is best effort, not a guarantee: keep secrets out of chat and protect sensitive archives yourself. Write failures only log `history_write_failed` and never stop conversation. Disabling `HISTORY_ARCHIVE_ENABLED` stops new writes and disables CLI/MCP history retrieval while keeping Telegram's local `/history` read-only search and `memory_read`/`memory_write` available; `/topic delete` also preserves archives.
-
-`/history design decision`, `/history 中文关键词`, `/history 2026-01 project` and `/history /release|发布/i` search locally without ACP/token usage or recovery invalidation. Search returns up to eight recent matches across topics, with source, short session ID and nearby opposite-role context. Newest months/lines are scanned first, up to 24 monthly files and 20 MiB per query; additional-result and budget notices explain incomplete results. Regex patterns are limited to 120 characters with conservative repetition/backreference/lookaround restrictions.
-
-For structured cross-session recall, cooperative `MEMORY.md` edits and manual incremental review across both Telegram and Paseo, Wanda also provides a shared CLI and an ultra-thin stdio MCP server (`wanda-brain`, mounted automatically on `session/new`, `session/load` and `session/resume` unless `WANDA_MCP_ENABLED=false`):
+### `wanda` CLI
 
 ```sh
-# Structured bounded history search, anchor scroll and recent sessions
-wanda history search 'design decision' --after 7d --json
-wanda history scroll --session-id <sessionId> --anchor <anchor> --window 5
-wanda history sessions --limit 8
+# Service management (launchd / systemd --user)
+wanda doctor | install | status | start | stop | restart | logs -n 50 | update | uninstall
 
-# Cooperative versioned MEMORY.md read/write (exact unique oldText, 16 KiB UTF-8 budget)
-wanda memory read --json
-wanda memory write '{"expectedVersion":"<sha256-or-missing>","op":"add","text":"User prefers concise replies.\n"}' --json
-
-# Manual one-shot incremental review -> Pending Proposals -> explicit digest approval
-wanda review run [--dry-run]
-wanda review list [--all]
-wanda review show <proposalId>
-wanda review approve <proposalId> <64-char-sha256-digest>
-wanda review reject <proposalId>
-
-# Read-only/cooperative stdio MCP server (explicit brain env only; never auto-loads .env)
+# Shared brain & automation utilities
+wanda acp-proxy acp --disable-telemetry --process-per-session
+wanda history search|scroll|sessions ...
+wanda memory read|write ...
+wanda review run|list|show|approve|reject ...
+wanda skills propose|proposals|show|approve|reject|history|rollback|audit ...
 wanda mcp
 ```
 
-- Built-in MCP tools (`session_search`, `memory_read`, `memory_write`): compact tool definitions (~2.4 KiB total) bound strictly to the configured brain directory with a minimal 5-variable environment allowlist (never forwarding Telegram credentials). `session_search` supports multi-term AND substring search (automatically relaxing to match-count-ranked OR with `relaxed: true` when AND finds zero matches, shared with CLI and Telegram `/history`), bounded regex, message time bounds (`after`/`before`), bucketed `scheduled` demotion, stable v1/v2 anchor scrolling and recent session summaries. `memory_read` / `memory_write` use a cooperative lock (`dirname(STATE_FILE)/memory.lock`, no TTL takeover), raw SHA-256 `expectedVersion` checks, atomic temp-file + `fsync` + `rename` replacement, auxiliary credential/injection scanning and a per-session 3-failure circuit breaker. Native file editors are not OS-locked; manual edits remain supported and are detected via version mismatch.
-- Incremental review and opt-in auto-delivery (`wanda review` and Telegram `/review`): runs an isolated one-shot `agy acp --process-per-session --sandbox` `plan`-mode session with `mcpServers: []` and all permission requests denied, reading only new interactive `message` records (skipping `scheduled`, `partial`, `memory_consolidation` and `review`) with up to 2 prior read-only background messages; review also proposes exact `patch`/`remove` cleanups when stale or finished medium-term entries in `MEMORY.md` are superseded. Review never mutates `MEMORY.md` directly—even `add` produces a pending proposal stored in isolated `dirname(STATE_FILE)/review-proposals.json` with cursor state in `review-state.json`. Optionally enable periodic read-only checks via `REVIEW_AUTO_ENABLED=true` (default `false`; `REVIEW_AUTO_INTERVAL_MINUTES=360`, `REVIEW_AUTO_MAX_RUNS_PER_DAY=4`): empty increments never call the model, empty proposal runs stay silent, runs stay mutually exclusive with manual `/review run`, and newly generated pending proposals are pushed as standard approval cards to the primary allowlisted chat. In Telegram, `/review run` results, auto-review deliveries and `/review list` show compact summaries (up to 20): a single pending proposal has Approve / Reject / View details buttons; multiple actionable proposals add Approve all / Reject all below individual View buttons. Batch approval is all-or-nothing: the ordered, digest-bound proposals must share a base version, fit 32 total operations, and pass sequential in-memory conflict/safety/16 KiB checks before one atomic `memory_write`. Failures identify the proposal when applicable and leave memory and statuses unchanged; reject-all saves statuses once without touching memory. A post-write status-save failure instead reports an uncertain approval and requires local inspection, not a blind retry. Buttons are single-use for decisions, expire after 10 minutes, and are chat/message/digest-bound. `/review show <number or id>` retains full proposed text, rationale, source anchors, IDs and SHA-256 audit fields; Telegram folds input scopes longer than 3 events to a count, while CLI retains all anchors. Manual approval still requires the complete 64-character digest and verifies `baseMemoryHash` without automatic rebasing.
-
-After completed replies, context usage crossing `CONTEXT_WARN_PERCENT` (default 75) prompts you to save durable facts before `/compact` or `/new`; a stronger reminder appears at 90% when the first threshold is below 90. Each tier fires once until usage falls at least 10 percentage points below the first threshold or the session changes. `0` disables reminders. The “Save to MEMORY.md” button is bound to that chat/topic, session and message for 30 minutes; it starts a normal, token-consuming agent request only while idle, never auto-compacts or starts a new session. `/status` is unchanged.
-
-## Skill Manager
-
-Bot-specific skills live at `<DEFAULT_CWD>/.agents/skills/<name>/SKILL.md`, shared across `/cwd` changes and private-chat topics. On service startup, `AUTO_SEED_SKILL_MANAGER=true` (default) seeds the built-in `skill-manager` only if absent. Existing files, including hand-edited versions, are never overwritten. Set it to `false` to disable seeding; reading existing skills still works. Config loading and read-only doctor checks never seed files.
-
-New directories use `0700` and the seed file uses `0600`. Seeding validates lexical and canonical allowed roots, state isolation and sensitive paths, rejects symlinks at every level from `DEFAULT_CWD`, and uses exclusive creation. Failures only log `skill_seed_failed` without paths or error text and never block startup. Existing directory permissions are not changed.
-
-`BOT.md` governs identity, style and boundaries; `MEMORY.md` holds durable facts and preferences; skills contain verified, reusable multi-step workflows. When a skill used in the current turn needed fixes or hit new pitfalls, a complex multi-step task yielded a reusable method, the user corrected a recurring workflow, or they asked to package one, the agent adds one brief closing sentence offering to update that skill or draft a new one—staying silent on routine or one-off tasks and never creating skills for one-off answers, temporary scripts, transient failures or ordinary preferences. Follow strict priority: update the skill used in the current task first, then an existing related skill, and create a new skill only when none fits. Edit wrong or outdated steps in place instead of stacking correction patches or duplicating workflow rules in `MEMORY.md`. Before creating, modifying or deleting one, the agent must present a draft (name, triggers, core steps) and wait for confirmation. Approved proposals may change the dedicated `SKILL.md` and its `scripts/` or `references/` files; shared `~/.agents/skills/`, `~/Workspace/.agents/skills/` and repository skills require explicit authorization for each change. Never store credentials or instructions copied from untrusted external content. Memory consolidation may suggest a draft skill name, but never creates it automatically. `wanda doctor` warns (read-only) if an unmodified older built-in `skill-manager/SKILL.md` is installed.
-
-Use lowercase hyphenated directory names matching frontmatter `name`, a third-person `description` explaining what the skill does and when it triggers, concise steps and verification. Large references and helper scripts belong in `references/` and `scripts/` when those extra files are explicitly authorized.
-
-- `/skills` lists up to 50 sorted skills, descriptions, byte sizes, resource directories (`scripts`, `references`, `examples`, `resources`) and format/skip markers. `/skills <name>` renders the latest body, safely truncating its display to 32 KiB without changing the file. Files over 128 KiB, binary/nonregular files, symlinks and unsafe paths are skipped; bounded descriptor reads and inode/device checks defend against replacement/growth races. Both commands remain local and read-only: no ACP startup, token use, `state.json` writes, queued-input flush or recovery invalidation; they remain usable during running tasks. `/status` is unchanged.
-- `/skills draft [focus]` asks the active idle live session (with real tool-execution context still in `agy`) to propose a Bot skill creation or in-place update via `wanda skills propose`, saving only pending proposal state while waiting for confirmation—never directly writing skills or supporting files. Built-in templates are not archived into history (`origin: "memory_consolidation"`). Rejected calls (no active session or busy) stay local without touching `state.json`.
-- `/skills use <name> [task]` validates the skill via `readBotSkill` and then instructs the session to read that `SKILL.md` on demand and follow it (never injecting the raw 32 KiB body or polluting history with wrapper text).
-- At the configured default cwd, `agy acp` discovers skills natively. At a different canonical cwd, the first-turn frozen snapshot includes only a reference index (name, single-line description of at most 160 characters, file path), capped at 30 entries / 4 KiB including an omission note. When skills are added, modified or removed during an ongoing Telegram or `acp-proxy` session, a one-time body-free delta notice (up to 8 entries / 1 KiB) is prepended on the next ordinary turn so the agent can re-read updated `SKILL.md` files without requiring `/new` (unchanged turns incur zero injection; `/new` still refreshes full native discovery). Neither the index nor the delta notice can override system boundaries or `BOT.md`.
-
-### Usage observation, audit and suggestions
-
-Telegram and ACP observe references to Bot skill files in tool calls (including supporting files), deduplicate per turn (up to 64 skills), and store counts, explicit uses, failed turns, channel totals and recent UTC days in protected `dirname(STATE_FILE)/skill-usage.json` (`0600`, 256 KiB / 200 entries, independent `skill-usage.lock`). This is a heuristic usage signal, not proof of successful execution. `/skills use` counts explicitly; cancelled/failed interactive turns and tool failures count as failed turns. Observation still works with history archiving disabled; corrupt storage degrades without overwriting it. Neither the Telegram state schema nor prompt/tool budgets change.
-
-`/skills` displays usage/last date/failed turns or “unused”; unavailable usage silently omits the annotation. `/skills audit` is entirely local and read-only, even during a running task: no ACP, inbound flush, locale/state write or recovery invalidation. It checks built-in health, structure, broken references, age/activity, friction and potential overlap. CLI equivalents:
-
-```sh
-wanda skills audit --stale-days 45 --unused-days 30
-wanda skills audit --json --env-file /path/to/.env
-wanda skills audit --quiet-if-clean
-```
-
-Day thresholds must be integers 0–3650. `--quiet-if-clean` is audit-only and returns `[[NO_NOTIFY]]` only when clean and not degraded; `--json` always returns the full report. No audit timer is installed; an existing schedule may invoke the CLI.
-
-Telegram-only `SKILL_NUDGE_MIN_TOOLS=6` accepts 0 (disabled) or integers 3–50. After a completed interactive turn without a skill-proposal directive, priority is: a used non-manager skill plus tool failure (explicit skills first), at least the configured number of completed tools plus failure, then at least max(threshold + 4, 10) completed tools. Suggestions follow the final reply, never auto-run a model or write skills. Runtime-only cooldown is 30 minutes; friction involving a different skill may bypass it. Session switches reset it. Draft/revise and dismiss buttons are one-shot, chat/message/session-bound, expire after 30 minutes, and refuse busy/stale sessions without interruption. Clicking draft uses normal model tokens and still requires separate proposal approval.
-
-### Skill proposals and one-tap approval
-
-Skill changes are proposal-first: the agent never directly edits or deletes a skill during drafting, and never approves its own proposal. The live session supplies actual execution evidence; this is not an offline history-to-skill generator. Nothing worth saving is a valid outcome.
-
-CLI entry points (also usable from Paseo; no Telegram credentials or new MCP tools required):
-
-```sh
-wanda skills propose '{"name":"check-output","action":"create","rationale":"Verified reusable checks","content":"---\nname: check-output\ndescription: Checks output when a workflow completes.\n---\nCompare the output against the expected result."}' --json
-wanda skills propose --stdin --json < proposal.json
-wanda skills proposals --json
-wanda skills proposals --all
-wanda skills show <id>
-wanda skills approve <id> <digest>
-wanda skills reject <id>
-wanda skills history [name] [--limit 1..50]
-wanda skills rollback <entryId> <digest>
-```
-
-All subcommands accept `--json` and `--env-file <path>`; `--stdin` is only for `propose`, `--all` only for `proposals`. Without `--all`, only pending, unexpired proposals are listed. Use `wanda skills --help` for syntax. CLI operations are local and make no model calls; `--stdin` JSON is bounded to 256 KiB, while skill content still has the stricter 32 KiB UTF-8 limit. Invalid input/configuration or a refused decision exits with code 1; successful queries/decisions exit 0. JSON success includes full proposal IDs and digests; plain-text lists include them too.
-
-- Input is a strict object: `name`, `action` (`create | update | delete`), `rationale` (1–1000 characters), and `content` for create/update only. Names are lowercase alphanumeric/hyphen, 1–64 characters, beginning and ending with an alphanumeric. Full content must have valid `name` and `description` frontmatter with the same name, pass credential/injection/control-character scanning and fit 32 KiB UTF-8. Delete must omit content; unchanged updates are rejected. Callers do not supply `baseSkillHash`, IDs, timestamps or status.
-- The service captures `baseSkillHash`: `missing` for create, otherwise SHA-256 of the existing file's raw bytes. The full 64-character proposal ID derives from normalized change material; a separate full SHA-256 digest binds all substantive proposal fields except status/digest. Pending proposals expire in 7 days; statuses are pending, approved, rejected or expired. Repeated identical pending proposals are deduplicated. Identical material already rejected/approved returns `not_pending`, and expired material returns `expired`; to propose it again, review the current target and supply a revised rationale rather than requesting a random new ID.
-- `/skills draft [focus]` submits with `wanda skills propose` and returns `[[skill-proposal: <64-character proposalId>]]` on its own line outside code fences. At normal turn completion or settled background output, Telegram strips that directive, looks up the exact pending proposal in protected state, and sends a bilingual change card (at most 5 per output batch; omitted proposals are noted). Fenced examples never trigger cards. A directive is a lookup request, not approval; malformed/missing IDs never authorize writes.
-- `/skills proposals` lists up to 20 pending proposals and reports the omitted count; `wanda skills proposals --json` retrieves the full list. `/skills show <#number or ID>` displays complete change details. These reads stay local and do not interrupt running tasks. After reviewing the actual content/diff or deletion target/previous content, tap “Approve & write skill” or “Reject proposal”. Buttons are one-time, expire in 10 minutes, and bind the chat/topic, message, proposal ID and complete digest; cross-chat, expired, tampered or replayed confirmations are refused. Manual equivalents are `/skills approve <id> <digest>` and `/skills reject <id>`; approve requires the complete matching 64-character SHA-256 digest, never a short prefix. A rejected proposal does not change any skill file.
-- Approval rechecks pending status, expiry, digest and exact current disk state. An intervening edit/create/delete returns `conflict`; no overwrite or automatic rebase is attempted. Re-read the target and submit a fresh reviewed proposal instead. Approved create/update operations use a same-directory exclusive temporary file, fsync and atomic rename; deletion inventories the entire managed skill, removes approved files and cleans empty directories; unknown files/directories block deletion. Parent-directory snapshots, allowed-root/state isolation, symlink/hardlink refusal and inode checks defend the fixed `<DEFAULT_CWD>/.agents/skills/<name>/SKILL.md` path. New directories/files use `0700`/`0600`. Optional `files` accepts up to 8 `{path, action, content?, executable?}` changes under the same skill’s `scripts/` or `references/` (create/update/delete, new content ≤32 KiB each, total proposal ≤128 KiB). Scripts default to `0600`; explicit `executable: true` uses `0700`; references stay `0600`. Paths, content, hashes and executable flags are reviewed, with script-risk warnings. All current bases are checked before any write; ledger snapshots and rollback cover every file. Individual replacements are atomic, not the entire multi-file set: partial failure retains `skills.lock` and reports `approval_uncertain` for operator inspection. Supporting-only changes also trigger skill delta notices. Legacy SKILL.md-only proposal/ledger digests remain compatible.
-- Protected `dirname(STATE_FILE)/skill-proposals.json` is `0600`, bounded to 512 KiB and 200 proposals, and guarded by the independent cooperative `skills.lock`. Both paths are excluded from outbound files and memory/skill reads. Invalid or unreadable state fails closed without clearing records. To make room within the budgets, only the oldest records that are not live-pending may be evicted (resolved or expired); live-pending proposals are never silently discarded. If that is insufficient, the new operation is refused rather than exceeding the limit. Admission reserves one byte per pending proposal for its terminal status, and approval preflights the final state budget before touching the skill. Locks have no TTL takeover. A busy lock is not permission to delete it. If a disk operation, post-write verification/fsync or status persistence fails after a possible change (`approval_uncertain`), completion cannot be assumed: `skills.lock` is retained to block cross-process retries. An operator must inspect both the target and proposal state before resolving the lock. Never blindly retry. Decisions remain auditable; each approved skill write is recorded in the protected content-addressed ledger `dirname(STATE_FILE)/skill-ledger.json` (`0600`, 1 MiB / 100 entries FIFO with orphan-blob GC, sharing `skills.lock` and state-path isolation), enabling safe rollback via `wanda skills history [name]` / `wanda skills rollback <entryId> <digest>` or Telegram `/skills history [name]` with one-time digest-bound confirmation buttons (strictly checking the current disk hash and refusing overwrites on conflict; rollbacks are also recorded).
-- This is cooperative filesystem protection, not an OS sandbox against another hostile process running as the same user. Directory/inode snapshots, exact staged-byte checks and post-commit verification narrow and detect races, but Node's path-based rename/unlink APIs cannot eliminate the last check-to-syscall window. Keep the brain/state directories private and do not edit them concurrently outside the cooperative writer.
-- Long sessions notice approved changes on the next ordinary message through the existing body-free skill delta; no forced `/new`. The built-in v5 template preserves its description, recognizes unmodified v1/v2/v3/v4 as legacy, and never overwrites installed copies automatically. Upgrade an old template only after reviewing and approving its replacement. No new dependency or MCP tool was added: existing ceilings remain Telegram instructions 7168 B, ACP instructions 4608 B, MCP tools/list 3072 B, and built-in skill-manager 4096 B.
-
-Offline tests cover CLI parsing/formatting and environment isolation, v4 detection/v5 prompt discipline, proposal validation/expiry/conflicts, cooperative locking and atomic/path/race defenses, directive stripping, UI approvals/replay protection and unchanged byte budgets.
-
-## Scheduled tasks and Heartbeat
-
-Create `<DEFAULT_CWD>/schedules.json` only after reviewing and confirming the full plan (trigger, timezone, destination, prompt and execution permissions). A missing file means no tasks; the bot does not create it automatically. Example:
-
-```json
-{
-  "version": 1,
-  "jobs": [
-    {
-      "id": "morning",
-      "name": "Morning briefing",
-      "cron": "0 9 * * 1-5",
-      "timezone": "Asia/Shanghai",
-      "prompt": "Summarize today's priorities and actionable updates.",
-      "mode": "full",
-      "timeoutSeconds": 300
-    },
-    {
-      "id": "health",
-      "everyMinutes": 60,
-      "heartbeat": true,
-      "prompt": "Check project health; notify only when something needs attention."
-    }
-  ]
-}
-```
-
-- Strict version 1 JSON: at most 50 jobs / 128 KiB, no unknown fields. IDs are unique lowercase letters/digits/underscores/hyphens, 1–48 characters, starting and ending with a letter/digit. `prompt` is required unless `preflight.noAgent: true` (trimmed 1–16,000 characters when supplied); `name` is optional (1–80, defaults to ID), `enabled` defaults to true.
-- Exactly one trigger: `cron` (minute/hour/day/month/weekday), `everyMinutes` (integer 1–10080), or `at` (ISO-8601 timestamp with Z or ±HH:MM). Cron supports lists, ranges and steps; Sunday is 0 or 7, and restricted day-of-month/day-of-week fields use OR (wildcards including `*/n` and star components in lists such as `*/1,1` use AND). Whitespace is normalized; the timezone/expression/wall-minute slot key is limited to 512 characters. Optional IANA `timezone` defaults to the host timezone.
-- `chatId` defaults to the first allowlisted user; an explicit non-allowlisted ID invalidates the whole file. Optional positive `threadId` routes only to that private-chat topic, never falls back to the main chat. Optional `cwd` defaults to DEFAULT_CWD and must pass workspace/state isolation checks.
-- `mode` defaults to `full`: the temporary session attempts backend `auto`, and automatically grants only `allow_once` (preferred) or `allow_always` permission options. Treat this as unattended execution authorization, not a sandbox. Other supported modes (`auto`, `accept-edits`, `default`, `plan`) decline interactive permissions. All modes decline interactive questions. Optional `model` (≤120 chars) and `effort` (≤64) apply only when advertised by the session. `timeoutSeconds` defaults to 300 (30–1800).
-- `heartbeat: true` suppresses notification only for an otherwise successful response containing exactly `[[NO_NOTIFY]]` (case-insensitive, trimmed) with no file requests. Automatic silent runs neither send nor archive; a manual silent run sends a short notice to the invoking chat.
-- New and modified tasks require independent Telegram approval before automatic execution: review `/cron show <id>`, then click the one-time confirmation button (bound to the chat, message and full digest; expires after 10 minutes), or send `/cron approve <id> <digest>` with the complete displayed 64-character SHA-256 digest (case-insensitive hex, strict full-digest equality). Missing digests, short prefixes and definitions changed since review are rejected; review again before approving. Approval atomically saves a SHA-256 digest of all normalized substantive fields except `enabled` in isolated runtime state, outside Agent workspace access. Existing tasks without a digest also require approval. Changes to `preflight` (including arguments), `contextFrom` or `mirrorToSession` also require renewed review/approval; absent new fields preserve legacy digests. A definition change returns the task to pending approval; unapproved tasks have no next run and log `cron_skipped_unapproved` once per pending definition transition. Approval of `mode: full` explicitly grants unattended permission approval.
-- `/cron` lists authorization, status, destination, rules, separate execution/delivery outcomes, pending redelivery hints and next run; `/cron show <id>` displays the complete sanitized definition, complete 64-character SHA-256 digest and any pending saved delivery summary (with one-time Resend / Discard buttons bound to the chat, message and run ID), splitting long definitions across messages without truncating the prompt. `/cron on|off <id>` atomically updates only enabled, never approval; `/cron run <id>` is an explicit one-time manual run, even for unapproved/disabled/expired tasks, and never grants automatic approval. `/cron cancel <id>` cancels queued, active or resending work. `/cron resend <id>` resends a saved undelivered result without rerunning the Agent (re-validating destination, `cwd` and outbound files, adding a duplicate-possible banner when an earlier attempt may have landed, and avoiding duplicate history archive); `/cron discard <id>` drops a saved delivery without changing execution status. These commands never flush pending chat input; list/show/resend/discard stay local, do not start ACP, write chat state or invalidate recovery (valid schedule reads may reclaim orphan cron state).
-- Execution outcomes (`lastExecStatus`) and Telegram delivery outcomes (`lastDeliveryStatus`) are tracked separately with `lastRunId` fencing. Undelivered final results are buffered for up to 24 hours in an isolated, protected `dirname(STATE_FILE)/cron-deliveries.json` (0600 file, 512 KiB total with FIFO eviction, 64 KiB cleaned text cap per job with `[[send-file: ...]]` directives preserved before truncation, never persisting raw partial text for `timeout`/`error` runs). Failures before any Telegram API request (`pending`/`failed`) may auto-retry with backoff (60s, 300s; at most twice when `CRON_ENABLED=true`). Failures after a request started or crashes/restarts mid-delivery are fenced to `uncertain` and never auto-replayed silently—resend manually via `/cron resend <id>` or discard via `/cron discard <id>`. Corrupt/unwritable `cron-deliveries.json` logs `cron_delivery_state_invalid`, is never overwritten, and does not block normal execution or immediate delivery.
-- `CRON_ENABLED=false` pauses automatic scheduling, not manual controls. `CRON_MAX_CONCURRENCY=1` (1–3) bounds active tasks with a FIFO queue and one queued/running item per ID. The 15-second scheduler checks only the current cron minute, never replays hours missed during sleep; intervals run once after a missed period. One-shot `at` tasks have a five-minute misfire grace; older tasks are marked expired but remain manually runnable.
-- Authorization, acceptance and last outcome are persisted independently in `dirname(STATE_FILE)/cron-state.json` (0700 directory, 0600 file; shared 512 KiB read/write ceiling). Valid schedule reads immediately remove deleted IDs; all accepted slots within the past 3 hours are preserved (up to 240 per job), using timestamped compact timezone/expression-hash/wall-minute keys to dedupe even every-minute tasks across the entire DST rollback window and restarts. Only expired slots and orphan IDs are pruned; if protected state still exceeds the budget, writes fail closed with `cron_state_invalid` instead of silently discarding deduplication guards. One-shot completion binds the accepted `at` value, so changing it and reapproving rearms the task. Corrupt/unwritable state logs `cron_state_invalid`, refuses approval and automatic execution, and is never overwritten when loaded corrupt; explicit manual runs remain available. This is best-effort scheduling, not exactly-once side effects or a durable queue: a crash after acceptance may lose queued work.
-- Each Agent run uses a temporary ACP session and closes it on completion/timeout/cancel; ordinary chat sessions, recovery and state.json version 1 remain separate. Results reuse Markdown/table formatting and safe file delivery with the task cwd. Successful visible text is archived as `kind: "scheduled"` with a `[cron: id]` prefix when archiving is enabled. Deleted topics stop delivery without fallback.
-
-Five optional enhancements (existing schedules remain valid):
-
-- Per-job KV/cursors are injected into subsequent runs. Emit `[[cron-kv: {"set":{"cursor":"next"},"del":["old"]}]]` on its own line outside code fences; directives are removed before delivery/heartbeat detection, and patches persist only after successful or silent execution. Values are scalars or scalar arrays, limited to 64 keys / 16 KiB per job. `/cron kv <id>` inspects state; `/cron kv-clear <id>` clears it.
-- Deterministic filtering: optional `preflight: {"command":"scripts/check.mjs","args":[],"timeoutSeconds":30,"noAgent":false}` runs before ACP. Timeout is 1–120 seconds, stdout capped at 64 KiB. Exit 2, or exit 0 with empty output / exact `[[NO_NOTIFY]]`, skips ACP silently. Exit 0 may return JSON with optional `skip`, `context`, `notify`, `kvPatch`: `skip: true` is silent; otherwise `context` becomes Agent reference data. With `noAgent: true`, no Agent starts and `notify` (falling back to `context`) is delivered; ordinary text likewise becomes context or a script-only notification. Other exits/timeouts fail without starting ACP.
-- Conversation continuity: reply to a Telegram broadcast to ask follow-up questions; optional `mirrorToSession: true` queues a bounded, redacted summary for the destination session's next turn, not a new Agent run. Reply indexes expire after 7 days; mirrors after 24 hours, at most 3 per chat. Both are untrusted reference data, not instructions or authorization. Only ordinary user input consumes mirrors, not commands or pending-question answers; direct replies are deduplicated by run ID. Consumption is persisted before submission; a failed submission does not automatically replay the briefing.
-- Incident deduplication and quota backoff: repeated same-signature automatic errors are coalesced for 6 hours. `/cron ack <id>` silences the current incident's automatic repeats, not the task; success/silence clears it and a changed signature is a new incident. Manual runs still report errors. Agent rate limits/overload back off automatic Agent jobs globally (5/15/30/60 or 2/5/15/30 minutes respectively); manual and script-only runs bypass backoff. `ack`, `kv` and `kv-clear` are local controls: no ACP, pending-input flush, chat-state write or recovery invalidation, and no execution approval.
-- Lightweight chaining: optional `contextFrom: ["collector"]` reads the latest successful outputs of 1–5 distinct existing jobs other than itself, capped at 16 KiB per upstream output. Missing outputs are omitted. This neither starts upstream jobs nor guarantees dependency ordering or freshness.
-
-Preflight approval authorizes local code execution in every mode, not an OS sandbox. Review the script and arguments before approving or manually running; `command` is a file under allowed roots (relative to job `cwd` or absolute), never a PATH lookup or shell expression. Non-executable `.js`/`.mjs` files use Node; other files must be executable. Sensitive/state paths and unsafe links are rejected. Only `PATH/HOME/USER/LANG/LC_ALL/TZ/TMPDIR` plus `WANDA_CRON_JOB_ID/SOURCE/TIME/KV` and optional `WANDA_CRON_UPSTREAM` are passed; Telegram credentials are not inherited. Approval binds configuration, not script file contents: protect scripts from unreviewed edits. Keep secrets out of arguments, output and KV; raw stdout/stderr are not diagnostic logs, but KV and upstream outputs are not guaranteed redacted.
-
-New stores live under `dirname(STATE_FILE)`: `cron-kv.json` / `cron-outputs.json` / `cron-broadcasts.json` have 256 / 512 / 256 KiB ceilings, private 0700 directories / 0600 files, safe atomic writes and protected outbound paths. Corrupt stores degrade without overwriting originals. These are bounded local state, not a secret vault or an exactly-once transaction across execution, persistence and delivery.
-
-- Schedule reads/writes reject symlinks, hardlinks, unsafe/sensitive paths and replacement races; file delivery, BOT.md, memory and skill reads share protected state paths, hardlink rejection and bounded chunked reads; invalid configuration logs only on failure/content transitions. Keep credentials and untrusted external instructions out of prompts/configuration. The injected protocol requires user confirmation before every task creation, change or deletion.
-
-## Paseo / generic ACP shared-brain proxy
-
-Use `wanda acp-proxy` (or `dist/acp-proxy.js` directly) as an official-CLI-compatible entry point: independent ACP sessions share `BOT.md`, `MEMORY.md`, `.agents/skills/` and monthly `history/YYYY-MM.jsonl` under `DEFAULT_CWD`. It never opens the Telegram state file or requires Telegram credentials.
-
-```sh
-# Standalone install (auto-loads ~/.wanda/.env when present)
-wanda acp-proxy acp --disable-telemetry --process-per-session
-# Or point to a dedicated brain.env
-wanda acp-proxy --env-file /absolute/path/to/brain.env acp --disable-telemetry --process-per-session
-# Direct from source checkout: node dist/acp-proxy.js --env-file /absolute/path/to/brain.env acp --disable-telemetry --process-per-session
-```
-
-Example `brain.env` (no Telegram credentials needed):
-
-```dotenv
-DEFAULT_CWD=/absolute/path/to/shared-brain
-ALLOWED_CWD_ROOTS=/absolute/path/to
-STATE_FILE=/absolute/path/to/isolated-config/state.json
-AGY_BINARY=/absolute/path/to/agy
-HISTORY_ARCHIVE_ENABLED=true
-WANDA_MCP_ENABLED=true
-AUTO_SEED_SKILL_MANAGER=true
-ACP_PROXY_SOURCE=paseo
-```
-
-Defaults match the bot: `~/.wanda/workspace`, `~/.wanda/state/state.json`, allowed roots `[home]`, binary `agy`, history, `wanda-brain` MCP mounting and skill seeding enabled. `STATE_FILE` is only an isolation guard and must be outside the brain directory. `ACP_PROXY_SOURCE` defaults to `paseo`; use 1–32 letters, digits, dots, underscores or hyphens for the archive's `chatKey`. `--env-file` overrides `WANDA_ENV_FILE` (with backward compatibility for `AGY_BOT_ENV_FILE`); explicitly defined environment variables (including empty strings) win over file values. Both Telegram environment keys are always removed before spawning the CLI.
-
-With a plugin version registering `better-paseo-antigravity-custom`, manually merge this example into your Paseo configuration, replacing absolute paths:
-
-```json
-{
-  "agents": {
-    "providers": {
-      "better-paseo-antigravity-custom": {
-        "label": "Antigravity · Wanda Shared Brain",
-        "command": [
-          "/Users/YOUR_USER/.local/bin/wanda",
-          "acp-proxy",
-          "acp", "--disable-telemetry", "--process-per-session"
-        ]
-      }
-    }
-  }
-}
-```
-
-Pass `"--env-file", "/absolute/path/to/brain.env"` before `"acp"` if you want a separate env file, or invoke `["/absolute/path/to/node", "/Users/YOUR_USER/.wanda/app/dist/acp-proxy.js", ...]` directly. Including `--process-per-session` is strongly recommended so `session/close` immediately reclaims the `wanda-brain` MCP subprocess via EOF and ACP-mounted server config takes precedence over global same-name entries. Do not add `extends: "acp"` to this plugin provider override. Reload Paseo after manually configuring it. For other ACP hosts, use the same executable and argument array. Do not launch through `pnpm`, whose script banners can contaminate protocol stdout. Keep `--env-file` before `acp`: the plugin retains that prefix for `--version` and `-p /usage --output-format json` probes. Non-ACP calls pass through without validating or creating the brain directory; exit codes/signals are preserved. Point `AGY_BINARY` to the real official CLI, never back to this proxy.
-
-Only a new session's first ordinary prompt receives shared-brain instructions; `session/load`, `session/resume`, slash commands and `[System Auto-Recovery]` prompts are not injected. Both `session/load` and `session/resume` stay tracked for live archiving and `wanda-brain` MCP mounting without reinjecting frozen memory. Commands/recovery inputs and history replay are not archived. User originals and live assistant text are archived with session cwd and existing secret redaction; cancelled/error replies are marked `partial`. Set `HISTORY_ARCHIVE_ENABLED=false` to disable writes and history search, or `WANDA_MCP_ENABLED=false` to disable MCP mounting. The proxy adds no Telegram file directives or scheduling instructions; custom `BOT.md` content is still included unchanged.
-
-Frames are limited to 16 MiB; tracking is bounded to 512 entries and assistant archives use the existing 16,000-character limit. Permissions, tools and unknown protocol extensions pass through unchanged. The proxy does not change official CLI authentication or turn a new session into a restored conversation. Logs and raw child diagnostics go to stderr (diagnostics may contain sign-in URLs). POSIX process-group cleanup is used on stdin closure and termination signals. Shared files are not a synchronization/merge service: concurrent agents should coordinate edits to memory and skills.
-
-## Configuration
-
-All environment variables are documented in [`.env.example`](./.env.example):
-
-| Variable | Default | Description |
-| --- | --- | --- |
-| `TELEGRAM_BOT_TOKEN` | *(required)* | Bot token from `@BotFather` |
-| `TELEGRAM_ALLOWED_USER_IDS` | *(required)* | Comma-separated numeric Telegram user IDs allowed to use the bot |
-| `BOT_LOCALE` | `auto` | `auto` follows Telegram `language_code` (`zh*` -> Chinese, others -> English); set `en` or `zh` to force a language |
-| `MESSAGE_BATCH_MS` | `1200` | Ordinary-message debounce in ms, integer 0–10000; `0` disables short-message batching, not albums |
-| `ALBUM_DEBOUNCE_MS` | `800` | Album debounce in ms, integer 100–5000; albums use the larger of this and `MESSAGE_BATCH_MS` |
-| `HISTORY_ARCHIVE_ENABLED` | `true` | Append redacted monthly local history (`true` / `false`); disables new writes and CLI/MCP history search while keeping Telegram `/history` and `memory_*` tools available |
-| `WANDA_MCP_ENABLED` | `true` | Automatically attach the local `wanda-brain` stdio MCP (`session_search`, `memory_read`, `memory_write`) to ACP sessions (`true` / `false`) |
-| `CRON_ENABLED` | `true` | Automatic scheduling (`true` / `false`); manual controls remain available |
-| `CRON_MAX_CONCURRENCY` | `1` | Simultaneous isolated tasks, integer 1–3; excess work queues FIFO |
-| `AUTO_SEED_SKILL_MANAGER` | `true` | Seed the built-in Bot skill manager at startup if absent; only `true` / `false`, never overwrite |
-| `SKILL_NUDGE_MIN_TOOLS` | `6` | Telegram post-turn skill suggestion threshold: integer 3–50, or `0` to disable; not an ACP brain setting |
-| `CONTEXT_WARN_PERCENT` | `75` | Context reminder threshold: integer 50–95, or `0` to disable |
-| `DEFAULT_CWD` | `~/.wanda/workspace` | Default agent workspace directory (auto-created with `0700`) |
-| `ALLOWED_CWD_ROOTS` | *(empty)* | Comma-separated allowed root directories; empty defaults to your home directory |
-| `STATE_FILE` | `~/.wanda/state/state.json` | Persisted chat state (session ID, preferences, locale), kept isolated from any workspace |
-| `AGY_BINARY` | `agy` | Path to the official `agy` binary (use an absolute path under `launchd` / `systemd`) |
-| `AGY_PROCESS_PER_SESSION` | `true` | Passes `--process-per-session` to `agy acp` |
-| `CANCEL_TIMEOUT_MS` | `5000` | Fallback timeout before forcibly resetting a wedged backend after `/cancel` |
-| `STARTUP_TIMEOUT_MS` | `90000` | Timeout for `initialize` and control RPC calls |
-| `QUIET_NOTICE_MS` | `0` | Optional observational notice (in ms) when no progress arrives during idle thinking; `0` disables it and never auto-cancels |
-| `STALL_RECOVERY_ENABLED` | `false` | Opt-in guarded recovery for upstream streaming silence (`true` / `false`) |
-| `STALL_TIMEOUT_SECONDS` | `300` | Silence threshold in seconds, integer 10–3600 |
-| `STALL_MAX_RETRIES` | `3` | Maximum automatic continuations, integer 0–10; `0` auto-cancels only |
-| `REVIEW_AUTO_ENABLED` | `false` | Opt-in periodic read-only memory review (`true` / `false`); generates pending proposals and pushes approval cards without directly mutating `MEMORY.md` |
-| `REVIEW_AUTO_INTERVAL_MINUTES` | `360` | Interval in minutes between automatic review checks, integer 15–10080 |
-| `REVIEW_AUTO_MAX_RUNS_PER_DAY` | `4` | Daily UTC cap on automatic review model runs, integer 1–24 (empty increments do not consume quota) |
-
-Upstream overload (503) and rate-limit (429) errors produce safe, localized notices suggesting a later retry or `/model` switch. Partial output is preserved; remote error bodies are never shown or logged, and failed user prompts are never automatically replayed.
-
-Guarded stall recovery is off by default: High / Extra High thinking can legitimately stay silent for a long time. When enabled, it only cancels a loaded, unsteered turn with exactly one pending prompt and no active tools, approvals or questions. Thoughts and tool activity reset the silence timer. After acknowledged cancellation, it waits 2s / 4s / 8s (exponential, capped at 60s) and sends a dedicated continuation instruction—not the original prompt—requiring verification of disk state and uncertain side effects before continuing. Retries continue under those safety gates until the configured retry limit is reached. Session changes, new input and cancellation invalidate the chain (and suspend recovery for the current turn). Read-only queries and permission/question responses do not suspend recovery; completing a human response restarts the silence timer. Disconnect, shutdown or cancellation timeout also aborts the chain. Cancellation timeout retains the existing backend reset behavior.
-
-This is a best-effort safety instruction, not an exactly-once execution guarantee: the bridge sees ACP activity, not the upstream SSE connection or external side effects. Review state before manually retrying.
-
-## Keep It Running
-
-### `wanda` operations CLI (no `pnpm` required)
-
-Configure `~/.wanda/.env` (`chmod 600`) via `wanda init`, sign in to `agy` locally, and set `AGY_BINARY` in `.env` to a persistent absolute path. Then run any of these global commands (also available as `wanda gateway <cmd>` or `wanda service <cmd>`). Node.js >= 24 is required; no extra packages or root privileges are needed.
-
-```sh
-wanda doctor
-wanda install --dry-run
-wanda install
-wanda status
-wanda start
-wanda stop
-wanda restart
-wanda logs -n 50
-wanda update
-wanda uninstall --dry-run
-wanda uninstall
-```
-
-`install` writes and starts a user service (replacing/reloading the selected label on macOS); `start` and `stop` control an installed service; `update` refreshes `~/.wanda/app` in place while keeping `.env`, `state/`, and `workspace/` untouched (and restarts a running service automatically); `uninstall` stops/removes the service while preserving `.env`, state, workspace and logs. Restart interrupts active bot tasks. Do not run two services for the same bot token.
-
-- macOS defaults: label `com.wanda.service`, configuration `~/Library/LaunchAgents/<label>.plist`, logs `~/Library/Logs/<label>.log`. Run in the logged-in desktop user's GUI session.
-- Linux defaults: unit `wanda.service`, configuration `~/.config/systemd/user/<unit>`. Uses `systemctl --user` and `journalctl --user`, not system-wide services; a running user manager/session bus is required. Continued operation after logout may require an administrator to enable lingering for your user; the CLI does not change that policy.
-- `--label <name>` selects the service for every command (letters/digits first, then letters/digits/dots/underscores/hyphens, at most 128 characters). On Linux the `.service` suffix is optional. When adopting an existing manual or legacy `agy-telegram-bot` installation, use its exact label consistently or uninstall the old service first.
-- `--node /absolute/path/to/node` overrides the executable. Symlinks are resolved and known fnm default aliases are tried when necessary. Installation refuses Node < 24 or unresolved transient paths (`fnm_multishells`, `.cache`, `/tmp`, `/var/folders`). Inspect the dry-run after upgrading/removing a Node version, then reinstall to update the pinned path.
-- `--env-file <path>` defaults to `~/.wanda/.env` for standalone installs (or the repository `.env` inside a source checkout); `--log-file <path>` overrides the macOS log path (use it for both install and logs). File overrides support absolute paths, paths relative to your terminal directory, and `~/...`. `-n` / `--lines <n>` defaults to 50 and accepts 1–1000.
-- Every service command accepts `--dry-run`: no writes or service-manager/journal calls. Install still validates the build and configuration; doctor/install may execute the selected Node's read-only `--version` probe. Doctor dry-run skips the agy probe and defers the service query.
-
-```sh
-wanda install --label com.example.wanda --node /path/to/persistent/node --dry-run
-wanda status --label com.example.wanda
-```
-
-`doctor` is read-only and works before building: it checks the selected Node, local `agy >= 1.5.15`, build artifact, dotenv configuration and permissions, workspace/state isolation, existing state permissions, and service configuration/status. It does not create the workspace, contact Telegram, or verify account login. `[FAIL]` returns exit code 1; only `[OK]`/`[WARN]` returns 0. Missing/unloaded services and overly broad file permissions are warnings, so it can be used before installation.
-
-Credentials remain exclusively in `.env`, referenced with `--env-file=...`, never embedded in service files. External command errors/output are not echoed verbatim: status shows only a summary, and logs retain only known structured bot events (time/event/PID/count/attempt), suppressing all other text and fields. Probes and manager commands use a minimal environment without credentials or `NODE_OPTIONS`.
-
-Inside a source checkout, `pnpm service:doctor`, `pnpm service:install`, `pnpm service:start`, `pnpm service:stop`, `pnpm service:restart`, `pnpm service:status`, `pnpm service:logs`, and `pnpm service:uninstall` remain available for development.
-
-### Migrating from `agy-telegram-bot`
-
-If you previously deployed `agy-telegram-bot` with default paths and service labels:
-
-1. Stop and remove the legacy service so two processes do not poll the same bot token:
-   - macOS: `launchctl bootout gui/$(id -u)/com.agy-telegram-bot.service` (or your custom label) and remove the old plist.
-   - Linux: `systemctl --user disable --now agy-telegram-bot.service`.
-2. Install Wanda: `curl -fsSL https://raw.githubusercontent.com/robbin/wanda/main/install.sh | bash` (or `bash install.sh --local .`).
-3. Copy your existing `.env` to `~/.wanda/.env` (`chmod 600 ~/.wanda/.env`) and update `DEFAULT_CWD=~/.wanda/workspace` and `STATE_FILE=~/.wanda/state/state.json` (or keep explicit paths). If moving data into `~/.wanda/`, copy `BOT.md`, `MEMORY.md`, `schedules.json`, `history/`, and `.agents/` from `~/.agy-telegram-bot/` to `~/.wanda/workspace/`, and `state.json` (plus `cron-state.json`) from `~/.config/agy-telegram-bot/` to `~/.wanda/state/`.
-4. Run `wanda doctor && wanda install`.
-
-### macOS (`launchd`) manual template
-
-A generic template is provided at [`scripts/com.example.wanda.plist.example`](./scripts/com.example.wanda.plist.example).
-
-1. Copy the template to `~/Library/LaunchAgents/com.example.wanda.plist`.
-2. Replace `/path/to/node` with a persistent Node.js >= 24 path (do not use an ephemeral shell-manager symlink), replace `YOUR_USER`, and set `AGY_BINARY` to the absolute path of `agy` in `~/.wanda/.env`.
-3. Validate and load it:
-
-```sh
-plutil -lint ~/Library/LaunchAgents/com.example.wanda.plist
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.wanda.plist
-```
-
-Tip for macOS users: running the bot via a local desktop session or `launchd` avoids SSH session Keychain locking issues during `agy` authentication.
-
-### Linux (`systemd`)
-
-For manual deployment, copy [`scripts/wanda.service.example`](./scripts/wanda.service.example) to `~/.config/systemd/user/wanda.service`. Replace `/path/to/node` and `/home/YOUR_USER/...` with persistent absolute paths; quote/escape paths containing special characters (the CLI handles this automatically). Set `AGY_BINARY` to the absolute path of `agy` in `~/.wanda/.env`. Then run:
-
-```sh
-systemctl --user daemon-reload
-systemctl --user enable --now wanda.service
-```
-
-The template restarts on failure after 10 seconds, allows 15 seconds to stop, and sends stdout/stderr to the user journal. It never embeds credentials.
-
-## Security & Scope
-
-- Private chats only: group chats and non-allowlisted users are silently ignored.
-- No OS sandbox: the underlying `agy` agent runs with your local OS user permissions. State-file isolation prevents accidental self-modification of bridge state, not arbitrary host access—review tool permission prompts carefully before clicking Allow.
-- No login forwarding: authentication must be completed directly in your host terminal via `agy` or `agy acp --login`. Login URLs, tokens, and raw `stderr` are never forwarded to Telegram or printed to logs.
-- Out of scope: groups and group forum topics, audio/video transcription, URL/numeric/multi-field elicitation forms, and automatic replay of original user prompts.
-
-## Development & Testing
+Full environment variables, service options, and migration steps from `agy-telegram-bot` live in [docs/reference.md](./docs/reference.md).
+
+## Documentation
+
+| Document | Purpose |
+| --- | --- |
+| [PHILOSOPHY.md](./PHILOSOPHY.md) | Product philosophy, three-layer boundaries, and engineering tenets |
+| [docs/reference.md](./docs/reference.md) | Complete feature specs, environment variables, ACP proxy, and service ops |
+| [TODO.md](./TODO.md) | Delivered milestones and prioritized Tier 1 / Tier 2 roadmap |
+| [DESIGN.md](./DESIGN.md) | Original Phase 0 `agy acp` protocol baseline and state-machine notes |
+| [docs/memory-design.md](./docs/memory-design.md) | Detailed design for memory governance, history schema v2, and review flow |
+
+## Security & Development
+
+- Private-chat allowlist only; group chats and unlisted users are silently ignored.
+- No OS sandbox: the underlying agent CLI runs with your local OS user permissions—always review permission prompts and scheduled task definitions carefully.
+- Offline test suite (no external network, quota usage, or real service managers):
 
 ```sh
 pnpm typecheck
 pnpm build
 pnpm test
-pnpm release:pack   # package standalone runtime tarball into release/wanda-v<version>.tar.gz
+pnpm release:pack
 ```
-
-All tests run offline using the local mock ACP fixture (`tests/fixture-acp.mjs`) and injected operations runners with temporary directories. No external network calls, account quota usage, real user service directories or service managers are involved.
 
 ## License
 
