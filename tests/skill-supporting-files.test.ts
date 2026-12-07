@@ -9,6 +9,7 @@ import { appendLedgerEntry, checkedLedgerStore, makeSkillLedgerEntry, ledgerEntr
 import { buildSkillDiff, formatSkillProposalDetails, formatSkillProposalSummary, formatSkillLedgerDetails, formatSkillLedgerSummary } from "../src/bridge/skill-proposal-format.js";
 import { canonicalReview } from "../src/bridge/review.js";
 import { snapshotBotSkills, MAX_SKILL_BYTES, MAX_SKILL_FILE_BYTES, BUILTIN_SKILL_MANAGER_MD, LEGACY_BUILTIN_SKILL_MANAGER_HASHES } from "../src/bridge/skills.js";
+import { auditBotSkills } from "../src/bridge/skill-audit.js";
 import { fixture, body, ok, error, sha, epoch } from "./skill-lifecycle-helpers.js";
 
 const create = (files?: SkillProposalFileInput[]) => ({ name: "demo", action: "create", rationale: "Verified procedure", content: body(), ...(files ? { files } : {}) });
@@ -346,4 +347,37 @@ test("multi-file precommit hook drift changes no managed targets", t => {
   error(s.approve(p.proposalId, p.digest), "conflict");
   assert.equal(f.read("references/guide.md"), "Verified reference\n");
   assert.equal(existsSync(resolve(f.state, "skills.lock")), false);
+});
+
+test("non-strict scans ignore real __pycache__ dirs and .DS_Store files, while delete and symlinked/wrong-type caches fail closed", t => {
+  const f = fixture(t); f.approve(create([script(), ref()]));
+  const baseline = snapshotBotSkills(f.options);
+  assert.ok(baseline?.has("demo"));
+  mkdirSync(f.path("scripts/__pycache__"));
+  writeFileSync(f.path("scripts/__pycache__/check.cpython-312.pyc"), Buffer.from([0, 1, 2, 0xff]));
+  writeFileSync(f.path("references/.DS_Store"), Buffer.from([0, 0, 0, 1]));
+
+  // Snapshots, read-only audits, and supporting-file updates stay healthy and deterministic.
+  const withCache = snapshotBotSkills(f.options);
+  assert.equal(withCache?.get("demo")?.digest, baseline!.get("demo")!.digest);
+  const report = auditBotSkills(f.options, { now: epoch });
+  assert.equal(report.degraded, false);
+  const p = ok(f.service.propose(update([{ ...ref(), action: "update", content: "Updated reference\n" }]))).proposal!;
+  ok(f.service.approve(p.proposalId, p.digest));
+
+  // Strict delete still refuses unmanaged cache artifacts rather than blindly deleting them.
+  error(f.service.propose({ name: "demo", action: "delete", rationale: "retire" }), "skill_unavailable");
+
+  // Symlinked or wrong-type cache names always fail closed even in non-strict scans.
+  const fLink = fixture(t); fLink.approve(create([script()]));
+  mkdirSync(resolve(fLink.root, "ext"));
+  symlinkSync(resolve(fLink.root, "ext"), fLink.path("scripts/__pycache__"));
+  assert.equal(snapshotBotSkills(fLink.options), undefined);
+
+  const fWrong = fixture(t); fWrong.approve(create([script(), ref()]));
+  writeFileSync(fWrong.path("scripts/__pycache__"), "not a dir");
+  assert.equal(snapshotBotSkills(fWrong.options), undefined);
+  unlinkSync(fWrong.path("scripts/__pycache__"));
+  mkdirSync(fWrong.path("references/.DS_Store"));
+  assert.equal(snapshotBotSkills(fWrong.options), undefined);
 });

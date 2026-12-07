@@ -93,10 +93,13 @@ export function enumerateSkillSupportingFiles(options: MemoryOptions, name: stri
     const entries = readdirSync(path).sort();
     for (const leaf of entries) {
       const child = relative + "/" + leaf;
-      if (!isValidSkillSupportingPath(child) || seen.has(child.toLowerCase())) unsafe();
-      seen.add(child.toLowerCase());
       const stat = lstatSync(resolve(root, child));
       if (stat.isSymbolicLink()) unsafe();
+      // Non-strict scans (snapshots, read-only audits, updates) ignore OS/runtime caches,
+      // while strict mode (delete) still fails closed so unmanaged caches are never silently removed.
+      if (!strict && ((leaf === "__pycache__" && stat.isDirectory()) || (leaf === ".DS_Store" && stat.isFile()))) continue;
+      if (!isValidSkillSupportingPath(child) || seen.has(child.toLowerCase())) unsafe();
+      seen.add(child.toLowerCase());
       if (stat.isDirectory()) {
         if (child.split("/").length >= 4) unsafe();
         walk(child);
