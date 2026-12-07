@@ -159,7 +159,6 @@ wanda mcp
 | [PHILOSOPHY.zh-CN.md](./PHILOSOPHY.zh-CN.md) | 产品设计哲学、三层边界与工程铁律 |
 | [docs/reference.zh-CN.md](./docs/reference.zh-CN.md) | 全部功能规格、环境变量表、ACP 代理与后台运维细则 |
 | [TODO.md](./TODO.md) | 已完成里程碑与第一、第二梯队演进清单 |
-| [DESIGN.md](./DESIGN.md) | 早期 Phase 0 `agy acp` 协议实测基线与状态机设计 |
 | [docs/memory-design.md](./docs/memory-design.md) | 记忆治理、历史 schema v2 与增量复盘详细设计 |
 
 ## 安全边界与开发测试

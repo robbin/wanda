@@ -159,7 +159,6 @@ Full environment variables, service options, and migration steps from `agy-teleg
 | [PHILOSOPHY.md](./PHILOSOPHY.md) | Product philosophy, three-layer boundaries, and engineering tenets |
 | [docs/reference.md](./docs/reference.md) | Complete feature specs, environment variables, ACP proxy, and service ops |
 | [TODO.md](./TODO.md) | Delivered milestones and prioritized Tier 1 / Tier 2 roadmap |
-| [DESIGN.md](./DESIGN.md) | Original Phase 0 `agy acp` protocol baseline and state-machine notes |
 | [docs/memory-design.md](./docs/memory-design.md) | Detailed design for memory governance, history schema v2, and review flow |
 
 ## Security & Development

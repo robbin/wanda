@@ -7,7 +7,6 @@ release/
 *.log
 .agent-progress.md
 tests/.tmp-*/
-DESIGN.md
 scripts/*.plist
 scripts/*.plist.example
 !scripts/com.example.wanda.plist.example
