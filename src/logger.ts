@@ -5,7 +5,7 @@ export type LogEvent = "unauthorized_blocked" | "outbound_file_blocked" | "topic
   "startup_failed" | "started" | "stopped" | "state_invalid" | "stall_detected" | "stall_recovery" |
   "review_run_started" | "review_run_completed" | "review_run_failed" | "review_state_invalid" |
   "review_auto_started" | "review_auto_skipped_limit" | "review_auto_skipped_busy" |
-  "skill_proposal_state_invalid" | "skill_ledger_state_invalid" |
+  "skill_proposal_state_invalid" | "skill_ledger_state_invalid" | "skill_usage_state_invalid" |
   "cron_kv_state_invalid" | "cron_output_state_invalid" | "cron_broadcast_state_invalid" |
   "cron_preflight_silent" | "cron_preflight_failed" | "cron_incident_suppressed" | "cron_incident_acked" | "cron_quota_backoff" | "cron_skipped_backoff" |
   "cron_delivery_state_invalid" | "cron_delivery_failed" | "cron_delivery_uncertain" | "cron_delivery_resent" | "cron_delivery_discarded" | "cron_config_invalid" | "cron_state_invalid" | "cron_run_started" | "cron_run_completed" | "cron_run_silent" |

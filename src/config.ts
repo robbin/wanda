@@ -33,6 +33,8 @@ const envSchema = z.object({
   CRON_MAX_CONCURRENCY: z.string().regex(/^[1-3]$/).transform(Number).default(1),
   HISTORY_ARCHIVE_ENABLED: z.enum(["true", "false"]).default("true"),
   WANDA_MCP_ENABLED: z.enum(["true", "false"]).default("true"),
+  SKILL_NUDGE_MIN_TOOLS: z.string().regex(/^\d+$/).transform(Number)
+    .pipe(z.number().int().refine(value => value === 0 || (value >= 3 && value <= 50))).default(6),
   CONTEXT_WARN_PERCENT: z.string().regex(/^\d+$/).transform(Number)
     .pipe(z.number().int().refine(value => value === 0 || (value >= 50 && value <= 95))).default(75),
   BOT_LOCALE: z.enum(["auto", "en", "zh"]).default("auto"),
@@ -90,7 +92,7 @@ export interface Config {
   cronEnabled: boolean; cronMaxConcurrency: number;
   locale: LocalePreference;
   autoSeedSkillManager: boolean;
-  historyArchiveEnabled: boolean; contextWarnPercent: number; mcpEnabled: boolean;
+  historyArchiveEnabled: boolean; contextWarnPercent: number; mcpEnabled: boolean; skillNudgeMinTools: number;
   messageBatchMs: number; albumDebounceMs: number;
   token: string; allowedIds: Set<number>; defaultCwd: string; stateFile: string;
   allowedCwdRoots: string[]; agyBinary: string; processPerSession: boolean;
@@ -112,7 +114,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
   if (within(canonicalPath(stateFile), canonicalPath(defaultCwd))) throw new UiError(UiErrorCode.CwdContainsState);
   if (!roots.some(r => within(canonicalPath(defaultCwd), r))) throw new Error("默认目录不在允许范围内");
   if (!options.readOnly) mkdirSync(defaultCwd, { recursive: true, mode: 0o700 });
-  return { mcpEnabled: e.WANDA_MCP_ENABLED === "true", cronEnabled: e.CRON_ENABLED === "true", cronMaxConcurrency: e.CRON_MAX_CONCURRENCY, autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true", historyArchiveEnabled: e.HISTORY_ARCHIVE_ENABLED === "true", contextWarnPercent: e.CONTEXT_WARN_PERCENT, messageBatchMs: e.MESSAGE_BATCH_MS, albumDebounceMs: e.ALBUM_DEBOUNCE_MS, locale: e.BOT_LOCALE, token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids),
+  return { skillNudgeMinTools: e.SKILL_NUDGE_MIN_TOOLS, mcpEnabled: e.WANDA_MCP_ENABLED === "true", cronEnabled: e.CRON_ENABLED === "true", cronMaxConcurrency: e.CRON_MAX_CONCURRENCY, autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true", historyArchiveEnabled: e.HISTORY_ARCHIVE_ENABLED === "true", contextWarnPercent: e.CONTEXT_WARN_PERCENT, messageBatchMs: e.MESSAGE_BATCH_MS, albumDebounceMs: e.ALBUM_DEBOUNCE_MS, locale: e.BOT_LOCALE, token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids),
     defaultCwd: options.readOnly && !existsSync(defaultCwd)
       ? canonicalPath(defaultCwd) : validateCwd(defaultCwd, roots, stateFile, home), stateFile,
     allowedCwdRoots: roots, agyBinary: e.AGY_BINARY,

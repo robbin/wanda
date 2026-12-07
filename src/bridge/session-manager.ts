@@ -12,6 +12,7 @@ import { MAX_TURN_TEXT_CHARS, TurnTracker, turnText, type ActiveTurn, type TurnO
 import { parseQuestionForm, questionTextTarget, type PendingQuestion } from "./questions.js";
 import { t, UiError, UiErrorCode, documentPrompt, resolveLocale, type Locale, type CardStatus, type NoticeCode } from "../i18n.js";
 import { saveUpload, UPLOAD_FAILED } from "./uploads.js";
+import { extractSkillNamesFromToolUpdate, recordSkillUsage } from "./skill-usage.js";
 import { extractSkillProposalDirectives } from "./skill-proposals.js";
 import { extractCronKvDirectives, type CronKvPatch } from "./cron-kv.js";
 import { prepareOutboundFile, extractOutboundFiles, type OutboundFile } from "./outbound-files.js";
@@ -44,6 +45,7 @@ export interface PendingApproval {
 }
 export type BridgeEvent =
   | { kind: "chat-deleted"; chatKey: string }
+  | { kind: "skill-nudge"; chatKey: string; sessionId: string; reason: "skill_friction" | "complex_recovery" | "complex_workflow"; skillName?: string; completedTools: number; failedTools: number }
   | { kind: "context-warning"; chatKey: string; sessionId: string; tier: 1 | 2; usage: ContextUsage & { percent: number } }
   | { kind: "async-output"; chatKey: string; text: string }
   | { kind: "async-typing"; chatKey: string }
@@ -68,6 +70,7 @@ const RESERVED_COMMANDS = new Set([
 interface Runtime {
   state: ChatState; loaded: boolean; options: AcpConfigOption[]; version: number; tracker: TurnTracker;
   archiveOrigin: HistoryOrigin; // Original turn source; retained for automatic continuation, never persisted.
+  lastSkillNudgeAt?: number; lastSkillNudgeSkill?: string;
   skillSnapshot?: SkillSnapshot; // Session-local, never part of state schema v1.
   skillSnapshotPending?: SkillSnapshot; skillSnapshotEpoch: number;
   contextUsage?: ContextUsage; contextWarnTier: 0 | 1 | 2; lastTurnUsage?: unknown; availableCommands: Map<string, AvailableCommand>;
@@ -159,7 +162,7 @@ export class SessionManager {
   private stopping = false;
   private sessionInstructionsEnabled: boolean;
   constructor(readonly client: AcpClient, private store: StateStore,
-    private config: Pick<Config, "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "locale" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled">> & RecoveryOptions & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean }) {
+    private config: Pick<Config, "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "locale" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "skillNudgeMinTools">> & RecoveryOptions & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean }) {
     this.sessionInstructionsEnabled = config.sessionInstructions ?? true;
     client.configureBrain?.(config);
     this.asyncOutput = new AsyncOutputBuffer({
@@ -224,6 +227,8 @@ export class SessionManager {
         }
         if (runtime.tracker.activeTurn) {
           this.asyncOutput.recordTurnUpdate(chatKey, id, update);
+          if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")
+            runtime.tracker.recordSkills(extractSkillNamesFromToolUpdate(this.config.defaultCwd, update, this.config.allowedCwdRoots));
           runtime.tracker.update(update);
           this.watch.activity(id, this.busy(runtime));
         } else this.asyncOutput.observe(chatKey, id, update);
@@ -275,6 +280,11 @@ export class SessionManager {
         this.recovery.settled(chatKey, turn, outcome);
         this.archive(chatKey, "assistant", outcome === "completed" ? "message" : "partial", extractOutboundFiles(extractSkillProposalDirectives(turnText(turn)).text).text, turn.sessionId, origin);
         this.emit({ kind: "turn-end", chatKey, turn, outcome });
+        if (origin === "interactive") {
+          try { recordSkillUsage(this.memoryOptions(), { skills: [...turn.usedSkills], explicitSkills: [...turn.explicitSkills],
+            channel: "telegram", waitForLock: false, hadFailure: outcome !== "completed" || turn.failedTools > 0 }); } catch { /* Best-effort observation. */ }
+          if (outcome === "completed") this.nudgeSkill(chatKey, turn);
+        }
         if (outcome === "completed") this.warnContext(chatKey, turn.sessionId);
       }) };
       this.runtimes.set(chatKey, r);
@@ -290,6 +300,22 @@ export class SessionManager {
       role, kind, origin, text, chatKey, threadId: parseChatKey(chatKey).threadId,
       sessionId: sessionId ?? state?.activeSessionId, cwd: state?.activeSessionCwd,
     });
+  }
+  private nudgeSkill(chatKey: string, turn: ActiveTurn): void {
+    const r = this.runtimes.get(chatKey), min = this.config.skillNudgeMinTools ?? 6;
+    if (!min || !r?.loaded || r.state.activeSessionId !== turn.sessionId || extractSkillProposalDirectives(turnText(turn)).proposalIds.length > 0) return;
+    const skillName = [...turn.explicitSkills, ...turn.usedSkills].find(name => name !== "skill-manager");
+    const reason = skillName && turn.failedTools >= 1 ? "skill_friction" :
+      turn.completedTools >= min && turn.failedTools >= 1 ? "complex_recovery" :
+      turn.completedTools >= Math.max(min + 4, 10) ? "complex_workflow" : undefined;
+    if (!reason) return;
+    const selected = reason === "skill_friction" ? skillName : undefined;
+    const now = Date.now();
+    if (r.lastSkillNudgeAt !== undefined && now - r.lastSkillNudgeAt < 30 * 60 * 1000 &&
+      !(reason === "skill_friction" && selected !== r.lastSkillNudgeSkill)) return;
+    r.lastSkillNudgeAt = now; r.lastSkillNudgeSkill = selected;
+    this.emit({ kind: "skill-nudge", chatKey, sessionId: turn.sessionId, reason,
+      ...(selected ? { skillName: selected } : {}), completedTools: turn.completedTools, failedTools: turn.failedTools });
   }
   private warnContext(chatKey: string, sessionId: string): void {
     const r = this.runtimes.get(chatKey), warn = this.config.contextWarnPercent ?? 75;
@@ -316,6 +342,7 @@ export class SessionManager {
   // Invalidate synchronously, before queued controls, downloads or other awaits.
   userInput(chatKey: string): void { this.recovery.invalidate(chatKey, this.runtimes.get(chatKey)?.state.activeSessionId); }
   private clearMetadata(r: Runtime): void {
+    r.lastSkillNudgeAt = undefined; r.lastSkillNudgeSkill = undefined;
     r.skillSnapshot = undefined; r.skillSnapshotPending = undefined; r.skillSnapshotEpoch++;
     r.contextWarnTier = 0; r.contextUsage = undefined; r.lastTurnUsage = undefined; r.availableCommands = new Map();
     r.commandsReady = false;
@@ -451,13 +478,13 @@ export class SessionManager {
       }
     }
   }
-  async prompt(chatKey: string, content: string | PromptContentBlock[], archiveText?: string): Promise<void> {
+  async prompt(chatKey: string, content: string | PromptContentBlock[], archiveText?: string, explicitSkill?: string): Promise<void> {
     this.userInput(chatKey);
     // Queue only session acquisition + synchronous registration, never the prompt response.
     return this.guarded(chatKey, async gen => {
       const r = this.runtime(chatKey);
       await this.ensure(r, chatKey, gen); this.checkGeneration(chatKey, gen);
-      this.startPrompt(chatKey, r, content, { archiveText });
+      this.startPrompt(chatKey, r, content, { archiveText, explicitSkill });
     }, undefined);
   }
   promptSkillDraft(chatKey: string, expectedSessionId: string, prompt: string, archiveText: string): Promise<"started" | "busy" | "expired"> {
@@ -479,7 +506,7 @@ export class SessionManager {
       return "started";
     }, "expired");
   }
-  private startPrompt(chatKey: string, r: Runtime, content: string | PromptContentBlock[], options?: { injectInstructions?: boolean; archive?: boolean; archiveText?: string; origin?: HistoryOrigin }): ActiveTurn {
+  private startPrompt(chatKey: string, r: Runtime, content: string | PromptContentBlock[], options?: { injectInstructions?: boolean; archive?: boolean; archiveText?: string; origin?: HistoryOrigin; explicitSkill?: string }): ActiveTurn {
     if (r.tracker.activeTurn?.canceling) throw new UiError(UiErrorCode.Canceling);
     const images = typeof content === "string" ? 0 : content.filter(b => b.type === "image").length;
     const originalText = typeof content === "string" ? content : content.filter(b => b.type === "text").map(b => b.text).join("\n");
@@ -526,6 +553,7 @@ export class SessionManager {
     const { rpcId, promise } = request;
     if (archive) this.archive(chatKey, "user", "message", archiveText, undefined, origin);
     const turn = r.tracker.register(r.state.activeSessionId!, rpcId);
+    if (options?.explicitSkill) r.tracker.recordSkills([options.explicitSkill], true);
     if (inject) {
       delete r.state.sessionInstructionsPending;
       try { this.save(chatKey, r); } catch { log("state_invalid"); }

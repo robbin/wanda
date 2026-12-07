@@ -1,3 +1,4 @@
+import { SKILL_NAME_PATTERN } from "./skills.js";
 import { UiError, UiErrorCode } from "../i18n.js";
 import { randomUUID } from "node:crypto";
 import type { RpcId, SessionUpdate } from "../acp/types.js";
@@ -21,6 +22,7 @@ export interface ActiveTurn {
   textTruncated?: boolean; textChars?: number; activeToolsOverflow?: boolean;
   thoughtChars: number; currentSegmentText: string; completedSegments: string[];
   completedTools: number; failedTools: number; cancelledTools: number; launchedAgents: number; lastFinishedTool?: string;
+  usedSkills: Set<string>; explicitSkills: Set<string>;
   activeTools: Map<string, ToolSummary>; pendingApprovals: Set<string>; pendingQuestions: Set<string>; startedAt: number; lastActivityAt: number;
 }
 export type TurnOutcome = "completed" | "cancelled" | "failed";
@@ -49,13 +51,24 @@ export class TurnTracker {
       this.activeTurn = { turnId: randomUUID(), sessionId, inFlightPrompts: new Set(), steerCount: 0,
         canceling: false, substantiveProgress: false, textChars: 0, textTruncated: false, thoughtChars: 0, currentSegmentText: "", completedSegments: [],
         completedTools: 0, failedTools: 0, cancelledTools: 0, launchedAgents: 0, lastFinishedTool: undefined,
-        activeTools: new Map(), pendingApprovals: new Set(), pendingQuestions: new Set(), startedAt: now, lastActivityAt: now };
+        usedSkills: new Set(), explicitSkills: new Set(), activeTools: new Map(), pendingApprovals: new Set(), pendingQuestions: new Set(), startedAt: now, lastActivityAt: now };
       this.failed = false; this.finishedToolIds.clear(); this.agentToolIds.clear();
       this.done = new Promise(resolve => { this.resolveDone = resolve; });
     } else this.activeTurn.steerCount++;
     this.activeTurn.inFlightPrompts.add(rpcId);
     this.changed(this.activeTurn, start);
     return this.activeTurn;
+  }
+  recordSkills(names: Iterable<string>, explicit = false): void {
+    const turn = this.activeTurn;
+    if (!turn) return;
+    for (const name of names) {
+      if (!SKILL_NAME_PATTERN.test(name)) continue;
+      if (turn.usedSkills.size < 64 || turn.usedSkills.has(name)) {
+        turn.usedSkills.add(name);
+        if (explicit && turn.explicitSkills.size < 64) turn.explicitSkills.add(name);
+      }
+    }
   }
   update(update: SessionUpdate): void {
     const t = this.activeTurn;

@@ -1,6 +1,6 @@
-import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+import { constants, closeSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { z } from "zod";
 import { canonicalPath, within } from "../config.js";
 import { isProtectedStatePath, protectedStatePaths, readFdBounded } from "./file-safety.js";
@@ -10,10 +10,17 @@ import { canonicalReview, hasUnsafeDisplayControl } from "./review.js";
 import { hash } from "./review-files.js";
 import {
   appendLedgerEntry, checkedLedgerStore, ledgerEntryHasUnsafeControl, makeSkillLedgerEntry,
-  SKILL_LEDGER_FILENAME, SkillLedgerError, SkillLedgerFiles, type SkillLedgerEntry,
+  SKILL_LEDGER_FILENAME, SkillLedgerError, SkillLedgerFiles, type SkillLedgerEntry, type LedgerFileChange,
 } from "./skill-ledger.js";
 import { buildSkillDiff } from "./skill-proposal-format.js";
 import { MAX_SKILL_BYTES, MAX_SKILL_FILE_BYTES, parseSkillFrontmatter, SKILL_FILENAME, SKILL_NAME_PATTERN, type SkillOptions } from "./skills.js";
+
+import {
+  isValidSkillSupportingPath, supportingPathsUnique, supportingTextSafe, enumerateSkillSupportingFiles,
+  scanSkillScriptWarnings, MAX_SKILL_PROPOSAL_FILES, MAX_SKILL_PROPOSAL_TOTAL_BYTES, type SkillScriptWarning,
+} from "./skill-supporting-files.js";
+export { SKILL_SUPPORTING_FILE_PATTERN, isValidSkillSupportingPath, scanSkillScriptWarnings,
+  MAX_SKILL_PROPOSAL_FILES, MAX_SKILL_PROPOSAL_TOTAL_BYTES, type SkillScriptWarning } from "./skill-supporting-files.js";
 
 export const SKILL_PROPOSALS_FILENAME = "skill-proposals.json";
 export const SKILL_LOCK_FILENAME = "skills.lock";
@@ -27,6 +34,22 @@ export type SkillProposalAction = "create" | "update" | "delete";
 const hex = z.string().regex(/^[a-f0-9]{64}$/);
 const timestamp = z.string().refine(s => Number.isFinite(Date.parse(s)) && new Date(s).toISOString() === s);
 
+const fileInputSchema = z.object({
+  path: z.string().refine(isValidSkillSupportingPath),
+  action: z.enum(["create", "update", "delete"]),
+  content: z.string().optional(),
+  executable: z.boolean().optional(),
+}).strict();
+export type SkillProposalFileInput = z.infer<typeof fileInputSchema>;
+const proposalFileSchema = fileInputSchema.extend({
+  baseHash: z.union([hex, z.literal("missing")]),
+  baseExecutable: z.boolean().optional(),
+  previousPreview: z.string().optional(),
+  diffSummary: z.string().optional(),
+  warnings: z.array(z.enum(["pipe_to_shell", "destructive_rm", "privilege_escalation", "dynamic_eval", "network_access"])).optional(),
+}).strict();
+export type SkillProposalFile = z.infer<typeof proposalFileSchema>;
+
 const proposalSchema = z.object({
   proposalId: hex,
   name: z.string().regex(SKILL_NAME_PATTERN),
@@ -35,6 +58,7 @@ const proposalSchema = z.object({
   content: z.string().optional(),
   diffSummary: z.string().max(MAX_SKILL_PROPOSALS_BYTES).optional(),
   previousPreview: z.string().max(MAX_SKILL_FILE_BYTES).optional(),
+  files: z.array(proposalFileSchema).min(1).max(32).optional(),
   baseSkillHash: z.union([hex, z.literal("missing")]),
   status: z.enum(["pending", "approved", "rejected", "expired"]),
   digest: hex,
@@ -55,6 +79,7 @@ export interface SkillProposalInput {
   action: SkillProposalAction;
   rationale: string;
   content?: string;
+  files?: SkillProposalFileInput[];
 }
 
 const inputSchema = z.object({
@@ -62,9 +87,12 @@ const inputSchema = z.object({
   action: z.enum(["create", "update", "delete"]),
   rationale: z.string().trim().min(1).max(1000),
   content: z.string().optional(),
+  files: z.array(fileInputSchema).max(MAX_SKILL_PROPOSAL_FILES).optional(),
 }).strict();
 
 export interface SkillLedgerEntryView extends SkillLedgerEntry {
+  fileWarnings?: Array<{ path: string; warnings: SkillScriptWarning[] }>;
+  filePreviews?: Array<LedgerFileChange & { beforePreview?: string; afterPreview?: string; diffSummary?: string }>;
   diffSummary?: string;
   beforePreview?: string;
   afterPreview?: string;
@@ -113,8 +141,8 @@ function errorResult(error: unknown): Extract<SkillProposalResult, { kind: "erro
 
 const normalizeSkillText = (text: string): string => text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
 
-export function skillProposalHasUnsafeControl(p: Pick<SkillProposal, "rationale" | "content" | "diffSummary" | "previousPreview">): boolean {
-  return hasUnsafeDisplayControl(p.rationale) ||
+export function skillProposalHasUnsafeControl(p: Pick<SkillProposal, "rationale" | "content" | "diffSummary" | "previousPreview" | "files">): boolean {
+  return (p.files ?? []).some(f => [f.path, f.content, f.diffSummary, f.previousPreview].some(s => s !== undefined && hasUnsafeDisplayControl(s))) || hasUnsafeDisplayControl(p.rationale) ||
     (p.content !== undefined && hasUnsafeDisplayControl(p.content)) ||
     (p.diffSummary !== undefined && hasUnsafeDisplayControl(p.diffSummary)) ||
     (p.previousPreview !== undefined && hasUnsafeDisplayControl(normalizeSkillText(p.previousPreview)));
@@ -125,7 +153,7 @@ export function skillProposalDigest(p: Omit<SkillProposal, "digest"> | SkillProp
   return hash(canonicalReview(material));
 }
 
-function makeProposalId(material: { name: string; action: SkillProposalAction; baseSkillHash: string; content?: string; rationale: string }): string {
+function makeProposalId(material: { name: string; action: SkillProposalAction; baseSkillHash: string; content?: string; rationale: string; files?: SkillProposalFile[] }): string {
   return hash(canonicalReview(material));
 }
 
@@ -315,8 +343,11 @@ function verifySkillDirs(options: SkillOptions, dirs: DirSnap): void {
   }
 }
 
-function inspectSkillDirs(options: SkillOptions, name: string, create: boolean): { dirs: DirSnap; complete: boolean } {
-  const paths = skillDirChain(options, name);
+function inspectSkillDirs(options: SkillOptions, name: string, create: boolean, relativePath = SKILL_FILENAME): { dirs: DirSnap; complete: boolean } {
+  if (relativePath !== SKILL_FILENAME && !isValidSkillSupportingPath(relativePath)) fail("invalid_input");
+  const paths = skillDirChain(options, name), root = paths.at(-1)!;
+  const parts = relativePath.split("/").slice(0, -1);
+  for (let i = 0; i < parts.length; i++) paths.push(resolve(root, ...parts.slice(0, i + 1)));
   for (const p of paths) checkSkillPath(options, p);
   // Pin ancestors too (including platform aliases such as macOS /var -> /private/var).
   // Symlinks inside the managed cwd/.agents/skills chain are always forbidden.
@@ -327,6 +358,8 @@ function inspectSkillDirs(options: SkillOptions, name: string, create: boolean):
   }
   for (const p of paths) {
     verifySkillDirs(options, dirs);
+    if (relativePath !== SKILL_FILENAME && p !== root && within(p, root) && optionalMemoryStat(dirname(p)) &&
+      readdirSync(dirname(p)).some(n => n.toLowerCase() === basename(p).toLowerCase() && n !== basename(p))) fail("skill_unavailable");
     if (create) {
       try { mkdirSync(p, { mode: 0o700 }); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
@@ -342,13 +375,14 @@ function inspectSkillDirs(options: SkillOptions, name: string, create: boolean):
 }
 
 type DiskSkill = { kind: "missing" } | { kind: "ok"; data: Buffer; text: string; hash: string; stat: Stats };
-function readDiskSkill(options: SkillOptions, name: string): DiskSkill {
+function readDiskSkill(options: SkillOptions, name: string, relativePath = SKILL_FILENAME): DiskSkill {
   let fd: number | undefined;
   try {
-    const { dirs, complete } = inspectSkillDirs(options, name, false);
-    const filePath = resolve(options.defaultCwd, ".agents", "skills", name, SKILL_FILENAME);
+    const { dirs, complete } = inspectSkillDirs(options, name, false, relativePath);
+    const filePath = resolve(options.defaultCwd, ".agents", "skills", name, relativePath);
     checkSkillPath(options, filePath);
     if (!complete) return { kind: "missing" };
+    if (relativePath !== SKILL_FILENAME && readdirSync(dirname(filePath)).some(n => n.toLowerCase() === basename(filePath).toLowerCase() && n !== basename(filePath))) fail("skill_unavailable");
     let before: Stats;
     try { before = lstatSync(filePath); } catch (error) { if (isMissing(error)) return { kind: "missing" }; throw error; }
     if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) fail("skill_unavailable");
@@ -390,6 +424,11 @@ interface SkillDiskWriteSpec {
   content?: string;
   diffSummary?: string;
   allowRawLineEndings?: boolean;
+  relativePath?: string;
+  executable?: boolean;
+  baseExecutable?: boolean;
+  files?: SkillProposalFile[];
+  cleanupSkillRoots?: boolean;
 }
 
 interface AppliedSkillSnapshot {
@@ -397,6 +436,8 @@ interface AppliedSkillSnapshot {
   beforeHash: string;
   afterText?: string;
   afterHash: string;
+  files?: LedgerFileChange[];
+  blobs?: Record<string, string>;
 }
 
 function applySkillToDisk(
@@ -406,31 +447,37 @@ function applySkillToDisk(
   committed: () => void,
 ): AppliedSkillSnapshot {
   const { name, action, baseSkillHash, content } = spec;
+  const relativePath = spec.relativePath ?? SKILL_FILENAME, supporting = relativePath !== SKILL_FILENAME;
+  const read = () => readDiskSkill(options, name, relativePath);
+  const inspect = (create: boolean) => inspectSkillDirs(options, name, create, relativePath);
+  const modeMatches = (disk: DiskSkill) => !supporting || disk.kind === "missing" || !!(disk.stat.mode & 0o111) === spec.baseExecutable;
   if (action !== "delete") {
     if (content === undefined) fail("invalid_input");
-    validateSkillContent(name, content, { allowRawLineEndings: spec.allowRawLineEndings });
+    if (supporting) validateSupportingContent(content, spec.allowRawLineEndings ? MAX_SKILL_FILE_BYTES : MAX_SKILL_BYTES);
+    else validateSkillContent(name, content, { allowRawLineEndings: spec.allowRawLineEndings });
   }
-  const filePath = resolve(options.defaultCwd, ".agents", "skills", name, SKILL_FILENAME);
+  const filePath = resolve(options.defaultCwd, ".agents", "skills", name, relativePath);
   checkSkillPath(options, filePath);
 
   if (action === "delete") {
-    const current = readDiskSkill(options, name);
-    if (current.kind === "missing" || current.hash !== baseSkillHash) fail("conflict");
-    const { dirs } = inspectSkillDirs(options, name, false);
+    const current = read();
+    if (current.kind === "missing" || current.hash !== baseSkillHash || !modeMatches(current)) fail("conflict");
+    const { dirs } = inspect(false);
     const skillDir = dirs.at(-1)!.path;
     let dirFd: number | undefined;
     try {
       dirFd = openSync(skillDir, constants.O_RDONLY | constants.O_NOFOLLOW);
       if (!sameMemoryFile(fstatSync(dirFd), dirs.at(-1)!.stat)) fail("skill_unavailable");
       beforeCommit();
-      const latest = readDiskSkill(options, name);
-      if (latest.kind !== "ok" || latest.hash !== baseSkillHash || !sameMemoryFile(latest.stat, current.stat)) fail("conflict");
+      const latest = read();
+      if (latest.kind !== "ok" || latest.hash !== baseSkillHash || !modeMatches(latest) || !sameMemoryFile(latest.stat, current.stat)) fail("conflict");
       verifySkillDirs(options, dirs);
+      committed(); // Mark uncertainty before a target mutation, including a syscall that throws.
       unlinkSync(filePath);
-      committed();
       fsyncSync(dirFd);
       verifySkillDirs(options, dirs);
       if (optionalMemoryStat(filePath)) fail("skill_unavailable");
+      if (!supporting && spec.cleanupSkillRoots) cleanupSupportingDirs(options, name, [], true);
       let removedDirectory = false;
       try { rmdirSync(skillDir); removedDirectory = true; }
       catch (e) {
@@ -446,15 +493,15 @@ function applySkillToDisk(
     } finally { close(dirFd); }
   }
 
-  const current = readDiskSkill(options, name);
+  const current = read();
   if (action === "create") {
     if (current.kind !== "missing") fail("conflict");
   } else {
-    if (current.kind !== "ok" || current.hash !== baseSkillHash) fail("conflict");
-    if (spec.diffSummary !== undefined && buildSkillDiff(normalizeSkillText(current.text), content!) !== spec.diffSummary) fail();
+    if (current.kind !== "ok" || current.hash !== baseSkillHash || !modeMatches(current)) fail("conflict");
+    if (spec.diffSummary !== undefined && buildSkillDiff(supporting ? current.text : normalizeSkillText(current.text), content!, relativePath) !== spec.diffSummary) fail();
   }
 
-  const { dirs } = inspectSkillDirs(options, name, true);
+  const { dirs } = inspect(true);
   const skillDir = dirs.at(-1)!.path;
   const temp = resolve(skillDir, `.${SKILL_FILENAME}.tmp-${randomUUID()}`);
   checkSkillPath(options, temp);
@@ -468,13 +515,15 @@ function applySkillToDisk(
   };
   const verifyStagedContent = () => {
     verifyTemp();
-    verifyStagedFile(temp, own!, Buffer.from(payload, "utf8"), MAX_SKILL_BYTES, "skill_unavailable");
+    verifyStagedFile(temp, own!, Buffer.from(payload, "utf8"), supporting && spec.allowRawLineEndings ? MAX_SKILL_FILE_BYTES : MAX_SKILL_BYTES, "skill_unavailable");
+    if ((lstatSync(temp).mode & 0o777) !== (supporting && spec.executable ? 0o700 : 0o600)) fail("skill_unavailable");
     verifyTemp();
   };
   try {
     dirFd = openSync(skillDir, constants.O_RDONLY | constants.O_NOFOLLOW);
     if (!sameMemoryFile(fstatSync(dirFd), dirs.at(-1)!.stat)) fail("skill_unavailable");
     fd = openSync(temp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+    fchmodSync(fd, supporting && spec.executable ? 0o700 : 0o600);
     own = fstatSync(fd);
     verifyTemp();
     writeFileSync(fd, payload, "utf8");
@@ -482,17 +531,18 @@ function applySkillToDisk(
     verifyTemp();
     // Re-check both the target and the original directory/temp identities immediately before commit.
     beforeCommit();
-    const latest = readDiskSkill(options, name);
-    if (action === "create" ? latest.kind !== "missing" : latest.kind !== "ok" || latest.hash !== baseSkillHash ||
+    const latest = read();
+    if (action === "create" ? latest.kind !== "missing" : latest.kind !== "ok" || latest.hash !== baseSkillHash || !modeMatches(latest) ||
       current.kind !== "ok" || !sameMemoryFile(latest.stat, current.stat)) fail("conflict");
     verifyStagedContent();
+    committed();
     renameSync(temp, filePath);
     renamed = true;
-    committed();
     fsyncSync(dirFd);
     verifySkillDirs(options, dirs);
-    const applied = readDiskSkill(options, name);
-    if (applied.kind !== "ok" || !sameMemoryFile(applied.stat, own) || applied.hash !== hash(payload)) fail("skill_unavailable");
+    const applied = read();
+    if (applied.kind !== "ok" || !sameMemoryFile(applied.stat, own) || applied.hash !== hash(payload) ||
+      (supporting && (applied.stat.mode & 0o777) !== (spec.executable ? 0o700 : 0o600))) fail("skill_unavailable");
     if (action === "create") {
       return { beforeHash: "missing", afterText: applied.text, afterHash: applied.hash };
     }
@@ -507,6 +557,155 @@ function applySkillToDisk(
   }
 }
 
+function validateSupportingContent(content: string, limit = MAX_SKILL_BYTES): void {
+  if (!content.isWellFormed() || content.includes("\0") || Buffer.byteLength(content) > limit) fail("invalid_input");
+  if (!supportingTextSafe(content)) fail("unsafe_proposal");
+}
+function inventory(options: SkillOptions, name: string, strict = false) {
+  try { return enumerateSkillSupportingFiles(options, name, strict); }
+  catch { return fail("skill_unavailable"); }
+}
+function prepareSupportingFiles(options: SkillOptions, name: string, action: SkillProposalAction, inputs?: SkillProposalFileInput[]): SkillProposalFile[] | undefined {
+  if (action !== "delete" && !inputs?.length) return;
+  const existing = inventory(options, name, action === "delete");
+  const requests: SkillProposalFileInput[] = action === "delete"
+    ? existing.map(f => ({ path: f.path, action: "delete" })) : inputs!;
+  if (!supportingPathsUnique(requests.map(f => f.path)) ||
+    !supportingPathsUnique([...existing.map(f => f.path).filter(p => !requests.some(f => f.path === p)), ...requests.map(f => f.path)])) fail("invalid_input");
+  const files = [...requests].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0).map(f => {
+    if (action === "create" && f.action !== "create") fail("invalid_input");
+    if (f.executable === true && (f.action === "delete" || !f.path.startsWith("scripts/"))) fail("invalid_input");
+    if (f.action === "delete" ? f.content !== undefined : f.content === undefined) fail("invalid_input");
+    if (f.content !== undefined) validateSupportingContent(f.content);
+    const disk = readDiskSkill(options, name, f.path);
+    if (f.action === "create" ? disk.kind !== "missing" : disk.kind !== "ok") fail(f.action === "create" ? "already_exists" : "missing");
+    const before = disk.kind === "ok" ? disk : undefined;
+    if (before) validateSupportingContent(before.text, MAX_SKILL_FILE_BYTES);
+    const baseExecutable = before ? !!(before.stat.mode & 0o111) : undefined;
+    if (f.path.startsWith("references/") && baseExecutable) fail("skill_unavailable");
+    if (f.action === "update" && before!.text === f.content && baseExecutable === (f.executable === true)) fail("invalid_input");
+    const warnings = f.path.startsWith("scripts/") && f.content !== undefined ? scanSkillScriptWarnings(f.content) : [];
+    return {
+      path: f.path, action: f.action,
+      ...(f.content !== undefined ? { content: f.content } : {}),
+      ...(f.executable === true ? { executable: true } : {}),
+      baseHash: before?.hash ?? "missing",
+      ...(before ? { baseExecutable, previousPreview: before.text } : {}),
+      ...(f.action === "update" ? { diffSummary: buildSkillDiff(before!.text, f.content!, f.path) } : {}),
+      ...(warnings.length ? { warnings } : {}),
+    };
+  });
+  return files.length ? files : undefined;
+}
+function validateProposalFiles(p: Pick<SkillProposal, "action" | "content" | "files" | "previousPreview">): void {
+  if (!p.files) return;
+  if (p.files.length > (p.action === "delete" ? 32 : MAX_SKILL_PROPOSAL_FILES) || !supportingPathsUnique(p.files.map(f => f.path))) fail();
+  let bytes = Buffer.byteLength(p.content ?? (p.action === "delete" ? p.previousPreview ?? "" : ""));
+  for (const [i, f] of p.files.entries()) {
+    if (i && p.files[i - 1]!.path >= f.path) fail();
+    if ((p.action === "create" && f.action !== "create") || (p.action === "delete" && f.action !== "delete")) fail();
+    if (f.executable !== undefined && f.executable !== true) fail();
+    if (f.executable && (f.action === "delete" || !f.path.startsWith("scripts/"))) fail();
+    if (f.action === "create") {
+      if (f.baseHash !== "missing" || f.baseExecutable !== undefined || f.previousPreview !== undefined || f.diffSummary !== undefined) fail();
+    } else {
+      if (f.baseHash === "missing" || typeof f.baseExecutable !== "boolean" || f.previousPreview === undefined || hash(f.previousPreview) !== f.baseHash) fail();
+      validateSupportingContent(f.previousPreview, MAX_SKILL_FILE_BYTES);
+      if (f.path.startsWith("references/") && f.baseExecutable) fail();
+    }
+    if (f.action === "delete") {
+      if (f.content !== undefined || f.diffSummary !== undefined || f.warnings !== undefined) fail();
+    } else {
+      if (f.content === undefined) fail();
+      validateSupportingContent(f.content);
+      const warnings = f.path.startsWith("scripts/") ? scanSkillScriptWarnings(f.content) : [];
+      if (JSON.stringify(f.warnings ?? []) !== JSON.stringify(warnings)) fail();
+      if (f.action === "update" && (f.diffSummary !== buildSkillDiff(f.previousPreview!, f.content, f.path) ||
+        (f.baseHash === hash(f.content) && f.baseExecutable === (f.executable === true)))) fail();
+    }
+    bytes += Buffer.byteLength(f.content ?? f.previousPreview ?? "");
+  }
+  if (bytes > MAX_SKILL_PROPOSAL_TOTAL_BYTES) fail("invalid_input");
+}
+function checkFileBases(options: SkillOptions, name: string, files: SkillProposalFile[]): void {
+  for (const f of files) {
+    const disk = readDiskSkill(options, name, f.path);
+    if (disk.kind === "missing" ? f.baseHash !== "missing" : disk.hash !== f.baseHash || !!(disk.stat.mode & 0o111) !== (f.baseExecutable ?? false)) fail("conflict");
+  }
+}
+function cleanupSupportingDirs(options: SkillOptions, name: string, files: SkillProposalFile[], entire = false): void {
+  const root = resolve(options.defaultCwd, ".agents/skills", name);
+  const parents = new Set<string>();
+  if (entire) {
+    const collect = (p: string) => {
+      const { dirs, complete } = inspectSkillDirs(options, name, false, p + "/placeholder");
+      if (!complete) return;
+      if (parents.size >= 128) fail("skill_unavailable");
+      parents.add(p);
+      for (const entry of readdirSync(resolve(root, p), { withFileTypes: true })) {
+        if (entry.isSymbolicLink()) fail("skill_unavailable");
+        if (entry.isDirectory()) collect(p + "/" + entry.name);
+      }
+      verifySkillDirs(options, dirs);
+    };
+    for (const p of ["scripts", "references"]) collect(p);
+  }
+  for (const f of files.filter(f => f.action === "delete")) {
+    for (let p = dirname(f.path); p !== "."; p = dirname(p)) parents.add(p);
+  }
+  for (const p of [...parents].sort((a, b) => b.length - a.length)) {
+    const { dirs, complete } = inspectSkillDirs(options, name, false, p + "/placeholder");
+    if (!complete) continue;
+    verifySkillDirs(options, dirs);
+    try { rmdirSync(resolve(root, p)); }
+    catch (e) { if (!["ENOTEMPTY", "EEXIST"].includes((e as NodeJS.ErrnoException).code ?? "")) throw e; }
+    verifySkillDirs(options, dirs.slice(0, -1));
+  }
+}
+/** Preflight the ENTIRE write set before any target write. Multi-file commits cannot be
+ * filesystem-atomic; failures after the first mutation retain the cooperative lock. */
+function applySkillTransaction(options: SkillOptions, spec: SkillDiskWriteSpec, beforeCommit: () => void, onWriteStart: () => void, strictDelete = false, verifyState: () => void = () => {}): AppliedSkillSnapshot {
+  const changes = spec.files ?? [];
+  if (strictDelete && spec.action === "delete") spec = { ...spec, cleanupSkillRoots: true };
+  const check = () => {
+    const disk = readDiskSkill(options, spec.name);
+    if ((disk.kind === "missing" ? "missing" : disk.hash) !== spec.baseSkillHash) fail("conflict");
+    checkFileBases(options, spec.name, changes);
+    if (strictDelete && spec.action === "delete") {
+      const all = inventory(options, spec.name, true);
+      if (all.length !== changes.length || all.some(f => !changes.some(c => c.path === f.path))) fail("conflict");
+    }
+  };
+  check();
+  // Preserve the legacy staged-file precommit hook for single-file transactions.
+  if (!changes.length) return applySkillToDisk(options, spec, () => { beforeCommit(); check(); }, onWriteStart);
+  beforeCommit(); check();
+  let started = false;
+  const before = () => { verifyState(); if (!started) check(); };
+  const start = () => { onWriteStart(); started = true; };
+  const disk = readDiskSkill(options, spec.name);
+  const result: AppliedSkillSnapshot = { beforeHash: spec.baseSkillHash, afterHash: spec.baseSkillHash,
+    ...(disk.kind === "ok" ? { beforeText: disk.text, afterText: disk.text } : {}) };
+  if (spec.action !== "delete" && spec.content !== undefined) Object.assign(result, applySkillToDisk(options, spec, before, start));
+  const files: LedgerFileChange[] = [], blobs: Record<string, string> = {};
+  for (const f of changes) {
+    const applied = applySkillToDisk(options, { name: spec.name, action: f.action, baseSkillHash: f.baseHash,
+      relativePath: f.path, baseExecutable: f.baseExecutable, executable: f.executable,
+      content: f.content, diffSummary: f.diffSummary, allowRawLineEndings: spec.allowRawLineEndings }, before, start);
+    files.push({ path: f.path, beforeHash: applied.beforeHash, afterHash: applied.afterHash,
+      ...(applied.beforeHash !== "missing" ? { beforeExecutable: f.baseExecutable! } : {}),
+      ...(applied.afterHash !== "missing" ? { afterExecutable: f.executable === true } : {}) });
+    if (applied.beforeText !== undefined) blobs[applied.beforeHash] = applied.beforeText;
+    if (applied.afterText !== undefined) blobs[applied.afterHash] = applied.afterText;
+  }
+  cleanupSupportingDirs(options, spec.name, changes);
+  if (spec.action === "delete") Object.assign(result, applySkillToDisk(options, spec, before, start));
+  const finalSkill = readDiskSkill(options, spec.name);
+  if ((finalSkill.kind === "missing" ? "missing" : finalSkill.hash) !== result.afterHash) fail("conflict");
+  checkFileBases(options, spec.name, files.map(f => ({ path: f.path, action: "delete", baseHash: f.afterHash, baseExecutable: f.afterExecutable })));
+  return { ...result, files, blobs };
+}
+
 function checkedStore(raw: unknown): Store {
   const store = storeSchema.parse(raw === undefined ? { version: 1, proposals: [] } : raw);
   const ids = new Set<string>();
@@ -514,17 +713,18 @@ function checkedStore(raw: unknown): Store {
     if (ids.has(p.proposalId) || p.digest !== skillProposalDigest(p) ||
       Date.parse(p.expiresAt) - Date.parse(p.createdAt) !== SKILL_PROPOSAL_TTL_MS ||
       (p.action === "create" && (p.baseSkillHash !== "missing" || p.content === undefined)) ||
-      (p.action === "update" && (p.baseSkillHash === "missing" || p.content === undefined)) ||
+      (p.action === "update" && (p.baseSkillHash === "missing" || (p.content === undefined && !p.files?.length))) ||
       (p.action === "delete" && (p.baseSkillHash === "missing" || p.content !== undefined))) fail();
     const { name, action, baseSkillHash, content, rationale } = p;
-    if (p.proposalId !== makeProposalId({ name, action, baseSkillHash, ...(content !== undefined ? { content } : {}), rationale }) ||
+    if (p.proposalId !== makeProposalId({ name, action, baseSkillHash, ...(content !== undefined ? { content } : {}), rationale, ...(p.files ? { files: p.files } : {}) }) ||
       !rationale.isWellFormed() || skillProposalHasUnsafeControl(p) || scanMemory(rationale).length ||
       (p.diffSummary !== undefined && (!p.diffSummary.isWellFormed() || scanMemory(p.diffSummary).length)) ||
       (p.previousPreview !== undefined && (!p.previousPreview.isWellFormed() || scanMemory(p.previousPreview).length)) ||
       (action === "create" && (p.diffSummary !== undefined || p.previousPreview !== undefined)) ||
-      (action === "update" && (!p.diffSummary || p.previousPreview !== undefined)) ||
+      (action === "update" && ((content !== undefined ? !p.diffSummary : p.diffSummary !== undefined) || p.previousPreview !== undefined)) ||
       (action === "delete" && (p.previousPreview === undefined || p.diffSummary !== undefined || hash(p.previousPreview) !== baseSkillHash))) fail();
     if (content !== undefined) { try { validateSkillContent(name, content); } catch { fail(); } }
+    try { validateProposalFiles(p); } catch { fail(); }
     ids.add(p.proposalId);
   }
   return store;
@@ -552,6 +752,15 @@ function fitStoreByteBudget(store: Store, now: number, exclude: string): void {
     if (index < 0) fail("state_budget");
     store.proposals.splice(index, 1);
   }
+}
+
+function reverseLedgerFiles(entry: SkillLedgerEntry, blobs: Readonly<Record<string, string>>): SkillProposalFile[] | undefined {
+  return entry.files?.map(f => ({
+    path: f.path, action: f.beforeHash === "missing" ? "delete" : f.afterHash === "missing" ? "create" : "update",
+    baseHash: f.afterHash,
+    ...(f.afterHash !== "missing" ? { baseExecutable: f.afterExecutable ?? false } : {}),
+    ...(f.beforeHash !== "missing" ? { content: blobs[f.beforeHash]!, ...(f.beforeExecutable ? { executable: true } : {}) } : {}),
+  }));
 }
 
 export class SkillProposalService {
@@ -582,6 +791,11 @@ export class SkillProposalService {
     }
   }
   private canRestoreEntry(entry: SkillLedgerEntry, blobs: Readonly<Record<string, string>>): boolean {
+    try {
+      checkFileBases(this.options, entry.name, reverseLedgerFiles(entry, blobs) ?? []);
+      for (const f of entry.files ?? []) if (f.beforeHash !== "missing") validateSupportingContent(blobs[f.beforeHash]!, MAX_SKILL_FILE_BYTES);
+    } catch { return false; }
+    if (entry.beforeHash === entry.afterHash && entry.beforeHash !== "missing") return true;
     if (entry.beforeHash === "missing") return entry.afterHash !== "missing";
     if (!Object.hasOwn(blobs, entry.beforeHash)) return false;
     const content = blobs[entry.beforeHash]!;
@@ -611,14 +825,22 @@ export class SkillProposalService {
       diskHash = this.currentSkillHash(entry.name);
     }
     const canRollback = !readOnly && diskHash !== undefined && diskHash === entry.afterHash && this.canRestoreEntry(entry, blobs);
-    if (!includePreviews) return { ...entry, canRollback };
+    const fileWarnings = entry.files?.filter(f => f.path.startsWith("scripts/") && f.afterHash !== "missing")
+      .map(f => ({ path: f.path, warnings: scanSkillScriptWarnings(blobs[f.afterHash]!) })).filter(f => f.warnings.length);
+    const warningsView = fileWarnings?.length ? { fileWarnings } : {};
+    if (!includePreviews) return { ...entry, ...warningsView, canRollback };
     const beforePreview = entry.beforeHash !== "missing" ? blobs[entry.beforeHash] : undefined;
     const afterPreview = entry.afterHash !== "missing" ? blobs[entry.afterHash] : undefined;
     const diffSummary = beforePreview !== undefined && afterPreview !== undefined
       ? buildSkillDiff(normalizeSkillText(beforePreview), normalizeSkillText(afterPreview))
       : undefined;
     return {
-      ...entry,
+      ...entry, ...warningsView,
+      ...(entry.files ? { filePreviews: entry.files.map(f => ({ ...f,
+        ...(f.beforeHash !== "missing" ? { beforePreview: blobs[f.beforeHash] } : {}),
+        ...(f.afterHash !== "missing" ? { afterPreview: blobs[f.afterHash] } : {}),
+        ...(f.beforeHash !== "missing" && f.afterHash !== "missing" ? { diffSummary: buildSkillDiff(blobs[f.beforeHash]!, blobs[f.afterHash]!, f.path) } : {}),
+      })) } : {}),
       ...(diffSummary !== undefined ? { diffSummary } : {}),
       ...(beforePreview !== undefined ? { beforePreview } : {}),
       ...(afterPreview !== undefined ? { afterPreview } : {}),
@@ -659,11 +881,13 @@ export class SkillProposalService {
       if (!rationale.isWellFormed() || rationale.includes("\0") || hasUnsafeDisplayControl(rationale) || scanMemory(rationale).length) fail("unsafe_proposal");
       let content: string | undefined;
       if (action === "delete") {
-        if (parsed.data.content !== undefined) fail("invalid_input");
+        if (parsed.data.content !== undefined || parsed.data.files !== undefined) fail("invalid_input");
       } else {
-        if (parsed.data.content === undefined) fail("invalid_input");
-        content = normalizeSkillText(parsed.data.content);
-        validateSkillContent(name, content);
+        if (action === "create" && parsed.data.content === undefined) fail("invalid_input");
+        if (parsed.data.content !== undefined) {
+          content = normalizeSkillText(parsed.data.content);
+          validateSkillContent(name, content);
+        }
       }
 
       active = this.open();
@@ -678,11 +902,11 @@ export class SkillProposalService {
       } else if (action === "update") {
         if (disk.kind !== "ok") fail("missing");
         baseSkillHash = disk.hash;
-        if (cleanMemoryText(content!) === cleanMemoryText(disk.text)) fail("invalid_input");
+        if (content !== undefined && cleanMemoryText(content) === cleanMemoryText(disk.text)) content = undefined;
         // Never silently redact or truncate the source of an approval preview.
         const previous = normalizeSkillText(disk.text);
         if (hasUnsafeDisplayControl(previous) || scanMemory(previous).length) fail("unsafe_proposal");
-        diffSummary = buildSkillDiff(previous, content!);
+        if (content !== undefined) diffSummary = buildSkillDiff(previous, content);
       } else {
         if (disk.kind !== "ok") fail("missing");
         baseSkillHash = disk.hash;
@@ -691,8 +915,13 @@ export class SkillProposalService {
         previousPreview = disk.text;
       }
 
+      const supportingFiles = prepareSupportingFiles(this.options, name, action, parsed.data.files);
+      if (action === "update" && content === undefined && !supportingFiles?.length) fail("invalid_input");
+      if (supportingFiles && Buffer.byteLength(content ?? (disk.kind === "ok" ? disk.text : "")) +
+        supportingFiles.reduce((n, f) => n + Buffer.byteLength(f.content ?? f.previousPreview ?? ""), 0) > MAX_SKILL_PROPOSAL_TOTAL_BYTES) fail("invalid_input");
       const now = this.now(), nowMs = now.getTime();
-      const material = { name, action, baseSkillHash, ...(content !== undefined ? { content } : {}), rationale };
+      const material = { name, action, baseSkillHash, ...(content !== undefined ? { content } : {}), rationale,
+        ...(supportingFiles ? { files: supportingFiles } : {}) };
       const proposalId = makeProposalId(material);
       const existing = store.proposals.find(p => p.proposalId === proposalId);
       if (existing) {
@@ -707,6 +936,7 @@ export class SkillProposalService {
         ...(content !== undefined ? { content } : {}),
         ...(diffSummary !== undefined ? { diffSummary } : {}),
         ...(previousPreview !== undefined ? { previousPreview } : {}),
+        ...(supportingFiles ? { files: supportingFiles } : {}),
         baseSkillHash, status: "pending", createdAt, expiresAt,
       };
       const proposal: SkillProposal = { ...unsigned, digest: skillProposalDigest(unsigned) };
@@ -750,7 +980,8 @@ export class SkillProposalService {
       // Predictable budget failures must happen BEFORE changing SKILL.md.
       fitStoreByteBudget(store, this.now().getTime(), proposal.proposalId);
       lock.verify();
-      const applied = applySkillToDisk(this.options, proposal, () => { this.deps.beforeDiskCommit?.(); lock.verify(); files.assertUnchanged(); }, () => { written = true; });
+      const verifyState = () => { lock.verify(); files.assertUnchanged(); };
+      const applied = applySkillTransaction(this.options, proposal, () => { this.deps.beforeDiskCommit?.(); verifyState(); }, () => { written = true; }, true, verifyState);
       this.deps.afterDiskApply?.();
       try { lock.verify(); files.save(store); }
       catch { fail("approval_uncertain"); }
@@ -766,8 +997,9 @@ export class SkillProposalService {
           beforeHash: applied.beforeHash,
           afterHash: applied.afterHash,
           recordedAt: this.now().toISOString(),
+          ...(applied.files ? { files: applied.files } : {}),
         });
-        const newBlobs: Record<string, string> = {};
+        const newBlobs: Record<string, string> = { ...applied.blobs };
         if (applied.beforeText !== undefined && applied.beforeHash !== "missing") {
           newBlobs[applied.beforeHash] = applied.beforeText;
         }
@@ -779,6 +1011,9 @@ export class SkillProposalService {
         ledgerFiles.save(nextLedger);
       } catch {
         this.deps.onLedgerError?.();
+        // Legacy single-file approvals retain their best-effort ledger behavior.
+        // A multi-file transaction without its rollback receipt requires inspection.
+        if (proposal.files?.length) fail("approval_uncertain");
       }
       return { kind: "ok", proposal: approved };
     } catch (e) {
@@ -887,16 +1122,20 @@ export class SkillProposalService {
         if (!Object.hasOwn(ledgerStore.blobs, entry.beforeHash)) fail("state_invalid");
         const targetContent = ledgerStore.blobs[entry.beforeHash]!;
         if (hash(Buffer.from(targetContent, "utf8")) !== entry.beforeHash) fail("state_invalid");
-        validateSkillContent(entry.name, targetContent, { allowRawLineEndings: true });
+        if (entry.beforeHash !== entry.afterHash) validateSkillContent(entry.name, targetContent, { allowRawLineEndings: true });
         diskSpec = {
           name: entry.name,
           action: entry.afterHash === "missing" ? "create" : "update",
           baseSkillHash: entry.afterHash,
-          content: targetContent,
+          ...(entry.beforeHash !== entry.afterHash ? { content: targetContent } : {}),
           allowRawLineEndings: true,
         };
       }
 
+      const reverseFiles = reverseLedgerFiles(entry, ledgerStore.blobs);
+      if (reverseFiles) diskSpec.files = reverseFiles;
+      diskSpec.allowRawLineEndings = true;
+      checkFileBases(this.options, entry.name, reverseFiles ?? []);
       const disk = readDiskSkill(this.options, entry.name);
       const currentHash = disk.kind === "missing" ? "missing" : disk.hash;
       if (currentHash !== entry.afterHash) fail("conflict");
@@ -909,12 +1148,16 @@ export class SkillProposalService {
         beforeHash: entry.afterHash,
         afterHash: entry.beforeHash,
         recordedAt: this.now().toISOString(),
+        ...(entry.files ? { files: entry.files.map(f => ({ path: f.path, beforeHash: f.afterHash, afterHash: f.beforeHash,
+          ...(f.afterExecutable !== undefined ? { beforeExecutable: f.afterExecutable } : {}),
+          ...(f.beforeExecutable !== undefined ? { afterExecutable: f.beforeExecutable } : {}),
+        })) } : {}),
       });
       const nextLedger = appendLedgerEntry(ledgerStore, rollbackEntry, {});
 
       lock.verify();
       ledgerFiles.assertUnchanged();
-      const applied = applySkillToDisk(
+      const applied = applySkillTransaction(
         this.options,
         diskSpec,
         () => {
@@ -923,6 +1166,8 @@ export class SkillProposalService {
           ledgerFiles.assertUnchanged();
         },
         () => { written = true; },
+        false,
+        () => { lock!.verify(); ledgerFiles.assertUnchanged(); },
       );
       if (applied.beforeHash !== entry.afterHash || applied.afterHash !== entry.beforeHash) {
         fail("approval_uncertain");

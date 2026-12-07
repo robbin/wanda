@@ -1,11 +1,12 @@
 import type { Locale } from "../i18n.js";
 import { hasUnsafeDisplayControl } from "./review.js";
 import { escapeUnsafeDisplayText } from "./review-format.js";
+import { scanSkillScriptWarnings, type SkillScriptWarning } from "./skill-supporting-files.js";
 import type { SkillLedgerKind } from "./skill-ledger.js";
 import type { SkillLedgerEntryView, SkillProposal, SkillProposalAction } from "./skill-proposals.js";
 
 function proposalHasUnsafe(p: SkillProposal): boolean {
-  return hasUnsafeDisplayControl(p.rationale) ||
+  return (p.files ?? []).some(f => [f.path, f.content, f.diffSummary, f.previousPreview].some(s => s !== undefined && hasUnsafeDisplayControl(s))) || hasUnsafeDisplayControl(p.rationale) ||
     (p.content !== undefined && hasUnsafeDisplayControl(p.content)) ||
     (p.diffSummary !== undefined && hasUnsafeDisplayControl(p.diffSummary)) ||
     (p.previousPreview !== undefined && hasUnsafeDisplayControl(p.previousPreview.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n")));
@@ -30,7 +31,7 @@ const MAX_LCS_CELLS = 160_000;
 const CONTEXT_LINES = 2;
 
 /** Bounded-work unified diff. Only unchanged edge context is omitted, never edits. */
-export function buildSkillDiff(before: string, after: string): string {
+export function buildSkillDiff(before: string, after: string, filePath = "SKILL.md"): string {
   if (before === after) return "";
   const lines = (text: string) => text ? text.replace(/\r\n?/g, "\n").match(/[^\n]*\n|[^\n]+$/g)! : [];
   const a = lines(before), b = lines(after);
@@ -71,7 +72,7 @@ export function buildSkillDiff(before: string, after: string): string {
   const oldCount = ops.filter(op => op.kind !== "+").length;
   const newCount = ops.filter(op => op.kind !== "-").length;
   const range = (count: number) => `${count ? start + 1 : start},${count}`;
-  const out = [`--- a/SKILL.md`, `+++ b/SKILL.md`, `@@ -${range(oldCount)} +${range(newCount)} @@`];
+  const out = [`--- a/${filePath}`, `+++ b/${filePath}`, `@@ -${range(oldCount)} +${range(newCount)} @@`];
   for (const op of ops) {
     out.push(op.kind + op.line.replace(/\n$/, ""));
     if (!op.line.endsWith("\n")) out.push("\\ No newline at end of file");
@@ -79,10 +80,26 @@ export function buildSkillDiff(before: string, after: string): string {
   return out.join("\n");
 }
 
+const scriptWarnings: Record<Locale, Record<SkillScriptWarning, string>> = {
+  en: { pipe_to_shell: "Pipe to shell", destructive_rm: "Destructive removal", privilege_escalation: "Privilege escalation", dynamic_eval: "Dynamic evaluation", network_access: "Network access" },
+  zh: { pipe_to_shell: "管道执行 Shell", destructive_rm: "破坏性删除", privilege_escalation: "权限提升", dynamic_eval: "动态求值", network_access: "网络访问" },
+};
+function modeLabel(executable: boolean | undefined, locale: Locale): string {
+  return executable ? (locale === "zh" ? " [可执行 0700]" : " [executable 0700]") : " [0600]";
+}
+function warningText(warnings: SkillScriptWarning[], locale: Locale): string {
+  return warnings.length ? "\n" + (locale === "zh" ? "脚本风险提示（非阻断，请重点核查）：" : "Script warnings (non-blocking; review carefully): ") +
+    warnings.map(w => scriptWarnings[locale][w]).join("; ") : "";
+}
+function supportingSummary(proposal: SkillProposal, locale: Locale): string {
+  return (proposal.files ?? []).map(f => "\n- " + shortActionLabels[locale][f.action] + " " + escapeUnsafeDisplayText(f.path) +
+    modeLabel(f.action === "delete" ? f.baseExecutable : f.executable, locale) + warningText(f.warnings ?? [], locale)).join("");
+}
+
 export function formatSkillProposalSummary(proposal: SkillProposal, index: number, locale: Locale): string {
   const badge = shortActionLabels[locale][proposal.action];
   const shortId = proposal.proposalId.slice(0, 8);
-  return `${index + 1}. [${badge}] ${proposal.name} · #${shortId}\n${escapeUnsafeDisplayText(proposal.rationale)}`;
+  return `${index + 1}. [${badge}] ${proposal.name} · #${shortId}\n${escapeUnsafeDisplayText(proposal.rationale)}${supportingSummary(proposal, locale)}`;
 }
 
 export function formatSkillProposalDetails(
@@ -156,6 +173,13 @@ export function formatSkillProposalDetails(
     sections.push(auditLines.join("\n"));
   }
 
+  for (const f of proposal.files ?? []) {
+    const preview = f.diffSummary || (f.action === "delete" ? f.previousPreview : f.content) || "";
+    sections.push((locale === "zh" ? "配套文件: " : "Supporting file: ") + escapeUnsafeDisplayText(f.path) + " · " + shortActionLabels[locale][f.action] +
+      modeLabel(f.action === "delete" ? f.baseExecutable : f.executable, locale) +
+      (f.action === "update" ? "\n" + (locale === "zh" ? "权限:" : "Mode:") + modeLabel(f.baseExecutable, locale) + " →" + modeLabel(f.executable, locale) : "") +
+      warningText(f.warnings ?? [], locale) + "\n" + escapeUnsafeDisplayText(preview));
+  }
   return sections.join("\n\n");
 }
 
@@ -170,7 +194,8 @@ const shortLedgerKindLabels: Record<Locale, Record<SkillLedgerKind, string>> = {
 };
 
 function ledgerEntryHasUnsafe(entry: SkillLedgerEntryView): boolean {
-  return hasUnsafeDisplayControl(entry.rationale) ||
+  return (entry.fileWarnings ?? []).some(f => hasUnsafeDisplayControl(f.path)) || (entry.files ?? []).some(f => hasUnsafeDisplayControl(f.path)) ||
+    (entry.filePreviews ?? []).some(f => [f.path, f.beforePreview, f.afterPreview, f.diffSummary].some(s => s !== undefined && hasUnsafeDisplayControl(s))) || hasUnsafeDisplayControl(entry.rationale) ||
     (entry.diffSummary !== undefined && hasUnsafeDisplayControl(entry.diffSummary)) ||
     (entry.beforePreview !== undefined && hasUnsafeDisplayControl(entry.beforePreview.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n"))) ||
     (entry.afterPreview !== undefined && hasUnsafeDisplayControl(entry.afterPreview.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n")));
@@ -182,6 +207,7 @@ function compactLedgerText(text: string, limit = 120): string {
 }
 
 function rollbackEffectText(entry: SkillLedgerEntryView, locale: Locale): string {
+  if (entry.beforeHash === entry.afterHash) return locale === "zh" ? "SKILL.md 不变；仅恢复配套文件" : "SKILL.md unchanged; restore supporting files only";
   if (entry.beforeHash === "missing") {
     return locale === "zh"
       ? `删除新建技能 .agents/skills/${entry.name}/SKILL.md（目录变空时同步清理）`
@@ -205,7 +231,7 @@ export function formatSkillLedgerSummary(entry: SkillLedgerEntryView, index: num
     : locale === "zh"
       ? ` · ${entry.canRollback ? "可回滚" : "不可回滚"}`
       : ` · ${entry.canRollback ? "rollbackable" : "not rollbackable"}`;
-  return `${index + 1}. [${badge}] ${entry.name} · #${shortId} · ${entry.recordedAt}${rollbackTag}\n${compactLedgerText(entry.rationale)}`;
+  return `${index + 1}. [${badge}] ${entry.name} · #${shortId} · ${entry.recordedAt}${rollbackTag}\n${compactLedgerText(entry.rationale)}` + (entry.files ?? []).map(f => "\n- " + escapeUnsafeDisplayText(f.path) + ": " + f.beforeHash + modeLabel(f.beforeExecutable, locale) + " → " + f.afterHash + modeLabel(f.afterExecutable, locale) + warningText(entry.fileWarnings?.find(w => w.path === f.path)?.warnings ?? [], locale)).join("");
 }
 
 export function formatSkillLedgerDetails(
@@ -218,7 +244,9 @@ export function formatSkillLedgerDetails(
   const actionable = (options.actionable ?? (entry.canRollback ?? false)) && !unsafe;
   const telegramHint = (options.telegramHint ?? commandPrefix === "/skills") && actionable;
   const kindLabel = ledgerKindLabels[locale][entry.kind];
-  const rollbackEffect = rollbackEffectText(entry, locale);
+  const rollbackEffect = rollbackEffectText(entry, locale) + (entry.files ?? []).map(f => "\n- " + escapeUnsafeDisplayText(f.path) + ": " +
+    (f.beforeHash === "missing" ? (locale === "zh" ? "删除；清理空目录" : "Delete; clean empty directories") :
+      (locale === "zh" ? "恢复变更前内容和权限" : "Restore previous content and mode") + modeLabel(f.beforeExecutable, locale))).join("");
   const sections: string[] = [];
 
   if (unsafe) {
@@ -285,5 +313,11 @@ export function formatSkillLedgerDetails(
     sections.push(auditLines.join("\n"));
   }
 
+  for (const f of entry.filePreviews ?? []) {
+    const warnings = f.path.startsWith("scripts/") && f.afterPreview !== undefined ? scanSkillScriptWarnings(f.afterPreview) : [];
+    sections.push((locale === "zh" ? "配套文件: " : "Supporting file: ") + escapeUnsafeDisplayText(f.path) + "\n" +
+      f.beforeHash + modeLabel(f.beforeExecutable, locale) + " → " + f.afterHash + modeLabel(f.afterExecutable, locale) +
+      warningText(warnings, locale) + "\n" + escapeUnsafeDisplayText(f.diffSummary || f.afterPreview || f.beforePreview || ""));
+  }
   return sections.join("\n\n");
 }

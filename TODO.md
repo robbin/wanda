@@ -109,10 +109,10 @@
   - [x] 故障签名去重与配额退避：同签名自动告警 6 小时内合并；`/cron ack <id>` 确认静默当前故障，不停任务、不授权，成功／静默后清除事件。限流／过载按阶梯全局退避自动 Agent 任务，手动执行与纯脚本不受限。
   - [x] 任务间轻量串联：`contextFrom` 读取最多 5 个现存非自身任务的最近成功产出，只读参考，不触发上游或保证依赖顺序。
   - 落盘边界：`dirname(STATE_FILE)` 下 `cron-kv.json`／`cron-outputs.json`／`cron-broadcasts.json` 分别限 256／512／256 KiB，目录 0700、文件 0600，安全原子写入、损坏不覆写、状态路径禁止回传；KV／产出仍可能含敏感明文，不得存密钥，脚本 stdout／stderr 不写原始诊断日志。新增配置字段变更后须重新 show／approve，旧配置无新字段时保留原摘要。
-- [ ] 技能自进化生命周期补全
-  - [ ] 使用观测与衰减巡检：通过侧车统计文件记录技能触发频次与最近活跃时间，结合定期只读巡检识别长期闲置、重叠或失效技能，提出归档或合并建议，防止技能目录长期膨胀腐化。
+- [x] 技能自进化生命周期补全
+  - [x] 使用观测与衰减巡检：Telegram／ACP 按回合记录使用次数、显式调用、失败及活跃日期到独立受保护的 `skill-usage.json`（关闭归档仍可观测）；`wanda skills audit`／`/skills audit` 本地只读检查闲置、重叠、结构、断链与高摩擦，支持 `--quiet-if-clean` 输出 `[[NO_NOTIFY]]` 供已有调度使用，不新增巡检定时器。Telegram 完成回合按优先级与 30 分钟内存冷却轻提醒，用户点击才在空闲活跃会话起草。
   - [x] 变更快照与快速回滚账本：每次批准技能变更自动写入受保护的内容寻址账本 `dirname(STATE_FILE)/skill-ledger.json`（`0600`、1 MiB／100 条 FIFO 与孤儿 blob GC，共享 `skills.lock`），支持 `wanda skills history [name]`、`wanda skills rollback <entryId> <digest>` 与 Telegram `/skills history`／一次性摘要绑定回滚按钮（严格校验磁盘当前哈希，冲突拒回滚）。
-  - [ ] 配套脚本与参考资料纳入提案闭环：在严格路径与安全扫描边界内，扩展技能提案以支持同技能目录下的 `scripts/` 与 `references/` 变更审阅，便于把稳定流程沉淀为确定性脚本。
+  - [x] 配套脚本与参考资料纳入提案闭环：可选 `files` 支持同技能目录 `scripts/` 与 `references/`（最多 8 个输入变更、单文件新正文 ≤32 KiB），完整 diff／风险提示／执行位、整组冲突校验、多文件快照与回滚；单文件旧摘要兼容，多文件部分失败保留锁并要求人工核查。内置 skill-manager v5，原提示面预算不变。
 - [ ] 事件驱动的外部感知（Event / Webhook Trigger）
   - 提供受控的本地事件触发入口（如 `wanda trigger` CLI、loopback HTTP webhook 或 Unix socket），补齐 Cron 之外的事件驱动能力（对接邮件到达、PR/CI 状态、本地目录变更、远端服务告警等）。
   - 支持基于规则的前置过滤、去重与节流，仅在满足条件时唤醒隔离会话处理或推送触达，不向公网裸奔暴露端口。

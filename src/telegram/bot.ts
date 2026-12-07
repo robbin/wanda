@@ -9,6 +9,8 @@ import type { ReviewAutoDelivery } from "../bridge/review-scheduler.js";
 import { formatSkillLedgerSummary, formatSkillLedgerDetails, formatSkillProposalDetails, formatSkillProposalSummary } from "../bridge/skill-proposal-format.js";
 import { formatProposalDetails, formatProposalSummary } from "../bridge/review-format.js";
 import { appendHistory, redactHistory, searchHistory } from "../bridge/history.js";
+import { auditBotSkills, formatSkillAuditReport } from "../bridge/skill-audit.js";
+import { readSkillUsage } from "../bridge/skill-usage.js";
 import { listBotSkills, readBotSkill, skillDescription } from "../bridge/skills.js";
 import { chatKeyFromContext, encodeChatKey, isThreadNotFoundError, isServiceMessage, parseChatKey, sanitizeTopicName, threadOption } from "./topics.js";
 import type { Config } from "../config.js";
@@ -62,6 +64,7 @@ interface ReviewBatchAction { chatKey: string; messageId: number; items: ReviewB
 interface ReviewShowAction { chatKey: string; messageId: number; proposalId: string; expires: number }
 interface ReviewMenu { proposalIds: string[]; expires: number }
 interface SkillFlight { chatKey: string; invalidated: boolean; signal?: AbortSignal }
+interface SkillNudgeAction { chatKey: string; sessionId: string; messageId: number; skillName?: string; expires: number }
 interface MemoryAction { chatKey: string; sessionId: string; messageId: number; text: string; expires: number }
 class DeletedTopicError extends Error {}
 export interface BotServices { fetch?: typeof globalThis.fetch; queryUsage?: typeof queryUsage;
@@ -69,6 +72,7 @@ export interface BotServices { fetch?: typeof globalThis.fetch; queryUsage?: typ
   cron?: CronScheduler;
   review?: ReviewService;
   skillProposals?: Pick<SkillProposalService, "list" | "show" | "approve" | "reject"> & Partial<Pick<SkillProposalService, "history" | "showHistory" | "rollback">>;
+  auditBotSkills?: typeof auditBotSkills; readSkillUsage?: typeof readSkillUsage;
   listBotSkills?: typeof listBotSkills; readBotSkill?: typeof readBotSkill }
 export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> & Partial<Pick<Config, "agyBinary" | "locale" | "messageBatchMs" | "albumDebounceMs" | "historyArchiveEnabled">>, manager: SessionManager,
   backend: () => { version: string; pid?: number; connected: boolean }, services: BotServices = {}) {
@@ -106,6 +110,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   const MAX_SKILL_ACTIONS = 128;
   const MAX_SKILL_SHOW_ACTIONS = 256;
   const MAX_SKILL_MENUS = 128;
+  const skillNudgeActions = new Map<string, SkillNudgeAction>();
   const skillActions = new Map<string, ReviewAction>();
   const skillShowActions = new Map<string, ReviewShowAction & { digest: string }>();
   const MAX_SKILL_HISTORY_ACTIONS = 128;
@@ -118,6 +123,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     !flight.invalidated && !flight.signal?.aborted && !usageAbort.signal.aborted && !deletedTopics.has(flight.chatKey);
   const pruneSkillActions = () => {
     const now = Date.now();
+    for (const [token, action] of skillNudgeActions) if (action.expires <= now) skillNudgeActions.delete(token);
     for (const [token, action] of skillActions) if (action.expires <= now) skillActions.delete(token);
     for (const [token, action] of skillShowActions) if (action.expires <= now) skillShowActions.delete(token);
     for (const [token, action] of skillHistoryShowActions) if (action.expires <= now) skillHistoryShowActions.delete(token);
@@ -125,6 +131,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     for (const [chatKey, menu] of skillMenus) if (menu.expires <= now) skillMenus.delete(chatKey);
   };
   const clearSkillChat = (chatKey: string) => {
+    for (const [token, action] of skillNudgeActions) if (action.chatKey === chatKey) skillNudgeActions.delete(token);
     for (const entry of inFlightSkillSends) if (entry.chatKey === chatKey) entry.invalidated = true;
     for (const [token, action] of skillActions) if (action.chatKey === chatKey) skillActions.delete(token);
     for (const [token, action] of skillShowActions) if (action.chatKey === chatKey) skillShowActions.delete(token);
@@ -453,6 +460,40 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       finalJobs.delete(e.chatKey); return;
     }
     if (usageAbort.signal.aborted || deletedTopics.has(e.chatKey)) return;
+    if (e.kind === "skill-nudge") {
+      const final = finalJobs.get(e.chatKey) ?? Promise.resolve();
+      const flight: SkillFlight = { chatKey: e.chatKey, invalidated: false };
+      inFlightSkillSends.add(flight);
+      const live = () => isSkillFlightLive(flight) && manager.snapshot(e.chatKey).loaded &&
+        manager.snapshot(e.chatKey).state.activeSessionId === e.sessionId;
+      deliver(async () => {
+        try {
+          await final;
+          await ordered(e.chatKey, async () => {
+            if (!live()) return;
+            pruneSkillActions();
+            let token: string;
+            do { token = randomBytes(8).toString("hex"); } while (skillNudgeActions.has(token));
+            const text = tr(e.chatKey, e.reason === "skill_friction" ? "skillNudgeFriction" :
+              e.reason === "complex_recovery" ? "skillNudgeRecovery" : "skillNudgeWorkflow",
+              { name: e.skillName ?? "", completed: e.completedTools, failed: e.failedTools });
+            const keyboard = new InlineKeyboard().text(tr(e.chatKey, e.skillName ? "skillNudgeRevise" : "skillNudgeDraft"), "sn:d:" + token)
+              .text(tr(e.chatKey, "skillNudgeDismiss"), "sn:x:" + token);
+            const message = await send(e.chatKey, text, keyboard);
+            if (!live()) {
+              // Even an invalidated in-flight card must not leave actionable buttons.
+              try { await bot.api.editMessageReplyMarkup(parseChatKey(e.chatKey).chatId, message.message_id, { reply_markup: { inline_keyboard: [] } }); }
+              catch (error) { deliveryError(error); }
+              return;
+            }
+            pruneSkillActions();
+            if (skillNudgeActions.size >= 64) skillNudgeActions.delete(skillNudgeActions.keys().next().value!);
+            skillNudgeActions.set(token, { chatKey: e.chatKey, sessionId: e.sessionId, messageId: message.message_id,
+              skillName: e.skillName, expires: Date.now() + MEMORY_TTL });
+          });
+        } finally { inFlightSkillSends.delete(flight); }
+      }); return;
+    }
     if (e.kind === "context-warning") {
       // finish() queues its own ordered operations asynchronously, possibly many chunks/files.
       // Wait outside ordered() to avoid overtaking the final or deadlocking that queue.
@@ -551,7 +592,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       /^delete(?:\s|$)/i.test(argument(ctx));
     await safe(async () => {
       // Active /skills draft and /skills use persist locale only after validation succeeds.
-      const localRead = /^(?:sp|sh):/.test(ctx.callbackQuery?.data ?? "") || /^cr:[rd]:[a-f0-9]{8}$/.test(ctx.callbackQuery?.data ?? "") || /^rv:(?:[ars]|b[ar]):[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") ||
+      const localRead = /^(?:sp|sh|sn):/.test(ctx.callbackQuery?.data ?? "") || /^cr:[rd]:[a-f0-9]{8}$/.test(ctx.callbackQuery?.data ?? "") || /^rv:(?:[ars]|b[ar]):[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") ||
         !hasForwardOrigin(ctx.message ?? {}) && (ctx.hasCommand("memory") || ctx.hasCommand("history") || ctx.hasCommand("skills") || ctx.hasCommand("cron") || ctx.hasCommand("review"));
       if (!deleting && !localRead) manager.setLocale(key(ctx), resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx))));
       // Forwarded slash text bypasses registered commands, even when Telegram supplies command entities.
@@ -1124,6 +1165,16 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   bot.command("skills", safe(async ctx => {
     const name = argument(ctx), options = manager.memoryOptions(), chatKey = key(ctx);
     const parts = name.split(/\s+/).filter(Boolean), proposalAction = parts[0]?.toLowerCase();
+    if (proposalAction === "audit") {
+      if (parts.length !== 1) { await reply(ctx, ct(ctx, "skillAuditUsage")); return; }
+      const locale = resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(chatKey));
+      const report = (services.auditBotSkills ?? auditBotSkills)(options);
+      const flight: SkillFlight = { chatKey, invalidated: false };
+      inFlightSkillSends.add(flight);
+      try { await sendSkillChunks(flight, formatSkillAuditReport(report, locale)); }
+      finally { inFlightSkillSends.delete(flight); }
+      return;
+    }
     if (proposalAction === "history" || proposalAction === "rollback") {
       // Purely local: never flush inbound input, start ACP or persist session state.
       if (!(proposalAction === "history" && parts.length <= 2 || proposalAction === "rollback" && (parts.length === 2 || parts.length === 3))) {
@@ -1208,17 +1259,22 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       manager.setLocale(chatKey, locale);
       manager.userInput(chatKey); await flushInbound(chatKey);
       await manager.prompt(chatKey, skillUsePrompt(locale, resolve(options.defaultCwd, ".agents", "skills", result.name, "SKILL.md"), task),
-        "/skills use " + result.name + (task ? " " + task : ""));
+        "/skills use " + result.name + (task ? " " + task : ""), result.name);
       return;
     }
     // Listing/detail remain entirely local: no input flush, state write or recovery invalidation.
     if (!name) {
       const result = await (services.listBotSkills ?? listBotSkills)(options);
+      const usage = (services.readSkillUsage ?? readSkillUsage)(options);
       const entries = result.skills.map(skill => {
+        const record = Object.hasOwn(usage.store.skills, skill.name) ? usage.store.skills[skill.name] : undefined;
+        const activity = usage.kind === "degraded" ? "" : "\n" + (record
+          ? ct(ctx, "skillUsage", { uses: record.uses, date: record.lastUsedAt.slice(0, 10), failures: record.turnFailures })
+          : ct(ctx, "skillUnused"));
         const flags = [skill.invalidFrontmatter ? ct(ctx, "skillsInvalidFrontmatter") : "",
           skill.nameMismatch ? ct(ctx, "skillsNameMismatch") : "", skill.skipped ? ct(ctx, "skillsSkipped") : ""].filter(Boolean);
         return ct(ctx, "skillsHeader", { name: skill.name, bytes: skill.bytes, subdirs: skill.subdirs.join(", ") || ct(ctx, "none") }) +
-          "\n" + (skillDescription(skill.description) || ct(ctx, "skillsNoDescription")) + (flags.length ? "\n[" + flags.join("; ") + "]" : "");
+          "\n" + (skillDescription(skill.description) || ct(ctx, "skillsNoDescription")) + (flags.length ? "\n[" + flags.join("; ") + "]" : "") + activity;
       });
       await reply(ctx, [ct(ctx, entries.length ? "skillsTitle" : "skillsEmpty"), ...entries,
         ...(result.truncatedList ? [ct(ctx, "skillsListTruncated")] : []), ct(ctx, "skillsHint")].join("\n\n"));
@@ -1412,6 +1468,35 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   bot.on("callback_query:data", safe(async ctx => {
     const data = ctx.callbackQuery!.data!, chatKey = key(ctx);
     const ack = (text: string) => telegramRetry(() => ctx.answerCallbackQuery({ text }));
+    const nudge = /^sn:([dx]):([a-f0-9]{16})$/.exec(data);
+    if (nudge) {
+      const token = nudge[2]!, action = skillNudgeActions.get(token);
+      pruneSkillActions();
+      if (!action || action.chatKey !== chatKey || action.messageId !== ctx.callbackQuery!.message?.message_id) {
+        await ack(ct(ctx, "skillNudgeExpired")); return;
+      }
+      skillNudgeActions.delete(token); // Consume both choices synchronously before any await.
+      try { await bot.api.editMessageReplyMarkup(parseChatKey(chatKey).chatId, action.messageId, { reply_markup: { inline_keyboard: [] } }); }
+      catch (error) { deliveryError(error); if (isThreadNotFoundError(error)) return; }
+      const live = () => !usageAbort.signal.aborted && !deletedTopics.has(chatKey) && manager.snapshot(chatKey).loaded &&
+        manager.snapshot(chatKey).state.activeSessionId === action.sessionId && action.expires > Date.now();
+      if (!live()) { await ack(ct(ctx, "skillNudgeExpired")); return; }
+      if (nudge[1] === "x") { await ack(ct(ctx, "skillNudgeDismissed")); return; }
+      if (manager.snapshot(chatKey).turn) { await ack(ct(ctx, "skillDraftBusy")); return; }
+      await ack(ct(ctx, "skillNudgeRequested"));
+      if (!live()) return;
+      manager.userInput(chatKey); await flushInbound(chatKey);
+      if (!live()) { await reply(ctx, ct(ctx, "skillNudgeExpired")); return; }
+      const locale = resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(chatKey));
+      const focus = action.skillName ? t(locale, "skillNudgeFocus", { name: action.skillName }) : "";
+      const result = await manager.promptSkillDraft(chatKey, action.sessionId,
+        skillDraftPrompt(locale, resolve(manager.memoryOptions().defaultCwd, ".agents", "skills"), focus),
+        "/skills draft" + (focus ? " " + focus : ""));
+      if (result !== "started" && !deletedTopics.has(chatKey))
+        await reply(ctx, ct(ctx, result === "busy" ? "skillDraftBusy" : "skillNudgeExpired"));
+      return;
+    }
+    if (data.startsWith("sn:")) { await ack(ct(ctx, "skillNudgeExpired")); return; }
     const historyShow = /^sh:s:([a-f0-9]{16})$/.exec(data);
     if (historyShow) {
       pruneSkillActions(); const token = historyShow[1]!, action = skillHistoryShowActions.get(token);
@@ -1717,7 +1802,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     abortPendingOperations: () => { stopping = true; batcher.dispose(); usageAbort.abort(); cronIncidentActions.clear(); invalidateCronShows(); },
     outputQueueStats: () => ({ depths: new Map(outputQueueDepth), pending: pendingOutputCount, deliveries: deliveries.size }),
     dispose: async (timeoutMs = 5000) => {
-      stopping = true; batcher.dispose(); usageAbort.abort(); memoryActions.clear(); cronApproveActions.clear(); cronDeliveryActions.clear(); cronIncidentActions.clear(); invalidateCronShows(); cronShows.clear(); reviewActions.clear(); reviewShowActions.clear(); reviewMenus.clear(); skillActions.clear(); skillShowActions.clear(); skillHistoryActions.clear(); skillHistoryShowActions.clear(); skillMenus.clear(); for (const entry of inFlightSkillSends) entry.invalidated = true; inFlightSkillSends.clear(); for (const entry of inFlightReviewSends) entry.invalidated = true; inFlightReviewSends.clear();
+      stopping = true; batcher.dispose(); usageAbort.abort(); skillNudgeActions.clear(); memoryActions.clear(); cronApproveActions.clear(); cronDeliveryActions.clear(); cronIncidentActions.clear(); invalidateCronShows(); cronShows.clear(); reviewActions.clear(); reviewShowActions.clear(); reviewMenus.clear(); skillActions.clear(); skillShowActions.clear(); skillHistoryActions.clear(); skillHistoryShowActions.clear(); skillMenus.clear(); for (const entry of inFlightSkillSends) entry.invalidated = true; inFlightSkillSends.clear(); for (const entry of inFlightReviewSends) entry.invalidated = true; inFlightReviewSends.clear();
       clearInterval(cronActionTimer); unsubscribe();
       const cleanup = Promise.allSettled([...inboundJobs.values(), ...(usageJob ? [usageJob] : []), ...(reviewJob ? [reviewJob] : []),
         ...[...renderers.values()].map(({ renderer }) => renderer.dispose()), ...deliveries, ...outputJobs.values(), ...finalJobs.values()]);

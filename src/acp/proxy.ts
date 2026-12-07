@@ -6,6 +6,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { Readable, Writable } from "node:stream";
 import { loadBrainConfig, sanitizeChildEnv, type BrainConfig } from "../config.js";
 import { log, setLogStream } from "../logger.js";
+import { extractSkillNamesFromToolUpdate, recordSkillUsage } from "../bridge/skill-usage.js";
 import { appendHistory, MAX_HISTORY_TEXT_CHARS, type HistoryKind } from "../bridge/history.js";
 import { applySessionInstructions, buildSessionInstructions } from "../bridge/instructions.js";
 import { seedSkillManager, snapshotBotSkills, formatSkillDeltaNotice, type SkillSnapshot } from "../bridge/skills.js";
@@ -88,7 +89,7 @@ function boundedSet<K, V>(map: Map<K, V>, key: K, value: V): void {
 }
 interface Session { cwd: string; instructionsPending: boolean; skillSnapshot?: SkillSnapshot }
 interface PendingSession { cwd: string; sessionId?: string; restore: boolean }
-interface ActivePrompt { sessionId: string; cwd: string; text: string }
+interface ActivePrompt { sessionId: string; cwd: string; text: string; usedSkills: Set<string>; hadToolFailure: boolean }
 
 /** Pure protocol interception apart from best-effort shared-brain file operations.
  * Never creates an ACP client, handles permissions, or opens Telegram state. */
@@ -112,7 +113,9 @@ export class AcpProxy {
     if (!prompt) return;
     this.prompts.delete(id);
     if (this.current.get(prompt.sessionId) === id) this.current.delete(prompt.sessionId);
-    if (prompt.text.trim()) this.archive(prompt.sessionId, prompt.cwd, "assistant", prompt.text, partial ? "partial" : "message");
+    try { recordSkillUsage(this.brain, { skills: [...prompt.usedSkills], channel: "acp", waitForLock: false, hadFailure: partial || prompt.hadToolFailure }); }
+    catch { /* Never interfere with protocol forwarding. */ }
+    if (this.config.historyArchiveEnabled && prompt.text.trim()) this.archive(prompt.sessionId, prompt.cwd, "assistant", prompt.text, partial ? "partial" : "message");
   }
   // The stdio pump defers commit until write+drain succeed; pure interception callers
   // treat the returned frame as forwarded. No per-request snapshot queue is retained.
@@ -169,14 +172,12 @@ export class AcpProxy {
       session.instructionsPending = false;
       if (currentSkills && session.skillSnapshot === previousSkills) session.skillSnapshot = currentSkills;
     });
-    if (this.config.historyArchiveEnabled) {
-      this.archive(sessionId, session.cwd, "user", rawUserText, "message");
-      if (rpcId(id)) {
-        if (this.prompts.has(id)) this.finish(id, true);
-        if (this.prompts.size >= MAX_TRACKED_SESSIONS) this.finish(this.prompts.keys().next().value!, true);
-        this.prompts.set(id, { sessionId, cwd: session.cwd, text: "" });
-        boundedSet(this.current, sessionId, id);
-      }
+    if (this.config.historyArchiveEnabled) this.archive(sessionId, session.cwd, "user", rawUserText, "message");
+    if (rpcId(id)) {
+      if (this.prompts.has(id)) this.finish(id, true);
+      if (this.prompts.size >= MAX_TRACKED_SESSIONS) this.finish(this.prompts.keys().next().value!, true);
+      this.prompts.set(id, { sessionId, cwd: session.cwd, text: "", usedSkills: new Set(), hadToolFailure: false });
+      boundedSet(this.current, sessionId, id);
     }
     return forwarded;
   };
@@ -187,7 +188,12 @@ export class AcpProxy {
     if (message.method === "session/update" && typeof params?.sessionId === "string") {
       const id = this.current.get(params.sessionId), update = object(params.update), content = object(update?.content);
       const prompt = id === undefined ? undefined : this.prompts.get(id);
-      if (prompt && update?.sessionUpdate === "agent_message_chunk" && content?.type === "text" && typeof content.text === "string") {
+      if (prompt && (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update")) {
+        for (const name of extractSkillNamesFromToolUpdate(this.config.defaultCwd, update, this.config.allowedCwdRoots))
+          if (prompt.usedSkills.size < 64) prompt.usedSkills.add(name);
+        prompt.hadToolFailure ||= update.status === "failed";
+      }
+      if (this.config.historyArchiveEnabled && prompt && update?.sessionUpdate === "agent_message_chunk" && content?.type === "text" && typeof content.text === "string") {
         // Two UTF-16 code units per Unicode character, plus a small truncation margin.
         const remaining = MAX_HISTORY_TEXT_CHARS * 2 + 128 - prompt.text.length;
         if (remaining > 0) prompt.text += content.text.slice(0, remaining);

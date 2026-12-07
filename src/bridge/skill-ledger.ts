@@ -7,6 +7,7 @@ import { readFdBounded } from "./file-safety.js";
 import { optionalMemoryStat, sameMemoryFile, scanMemory } from "./memory.js";
 import { canonicalReview, hasUnsafeDisplayControl } from "./review.js";
 import { hash } from "./review-files.js";
+import { isValidSkillSupportingPath, supportingPathsUnique, supportingTextSafe } from "./skill-supporting-files.js";
 import { MAX_SKILL_FILE_BYTES, SKILL_NAME_PATTERN, type SkillOptions } from "./skills.js";
 
 export const SKILL_LEDGER_FILENAME = "skill-ledger.json";
@@ -19,6 +20,15 @@ const HEX_RE = /^[a-f0-9]{64}$/;
 const hex = z.string().regex(HEX_RE);
 const timestamp = z.string().refine(s => Number.isFinite(Date.parse(s)) && new Date(s).toISOString() === s);
 
+export const ledgerFileChangeSchema = z.object({
+  path: z.string().refine(isValidSkillSupportingPath),
+  beforeHash: z.union([hex, z.literal("missing")]),
+  afterHash: z.union([hex, z.literal("missing")]),
+  beforeExecutable: z.boolean().optional(),
+  afterExecutable: z.boolean().optional(),
+}).strict();
+export type LedgerFileChange = z.infer<typeof ledgerFileChangeSchema>;
+
 const ledgerEntrySchema = z.object({
   entryId: hex,
   name: z.string().regex(SKILL_NAME_PATTERN),
@@ -28,6 +38,7 @@ const ledgerEntrySchema = z.object({
   beforeHash: z.union([hex, z.literal("missing")]),
   afterHash: z.union([hex, z.literal("missing")]),
   recordedAt: timestamp,
+  files: z.array(ledgerFileChangeSchema).min(1).max(32).optional(),
   digest: hex,
 }).strict();
 
@@ -49,6 +60,7 @@ export interface SkillLedgerEntryInput {
   beforeHash: string;
   afterHash: string;
   recordedAt: string;
+  files?: LedgerFileChange[];
 }
 
 export class SkillLedgerError extends Error {
@@ -61,7 +73,7 @@ const normalizeSkillText = (text: string): string => text.replace(/^\uFEFF/, "")
 const close = (fd?: number) => { if (fd !== undefined) try { closeSync(fd); } catch { /* ignore */ } };
 
 export function skillLedgerEntryId(
-  material: Pick<SkillLedgerEntryInput, "name" | "kind" | "sourceId" | "beforeHash" | "afterHash" | "recordedAt">,
+  material: Pick<SkillLedgerEntryInput, "name" | "kind" | "sourceId" | "beforeHash" | "afterHash" | "recordedAt" | "files">,
 ): string {
   return hash(canonicalReview({
     name: material.name,
@@ -70,6 +82,7 @@ export function skillLedgerEntryId(
     beforeHash: material.beforeHash,
     afterHash: material.afterHash,
     recordedAt: material.recordedAt,
+    ...(material.files?.length ? { files: material.files } : {}),
   }));
 }
 
@@ -82,6 +95,7 @@ export function makeSkillLedgerEntry(input: SkillLedgerEntryInput): SkillLedgerE
   const sourceId = input.sourceId.toLowerCase();
   const beforeHash = input.beforeHash === "missing" ? "missing" : input.beforeHash.toLowerCase();
   const afterHash = input.afterHash === "missing" ? "missing" : input.afterHash.toLowerCase();
+  const files = input.files?.length ? [...input.files].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0) : undefined;
   const entryId = skillLedgerEntryId({
     name: input.name,
     kind: input.kind,
@@ -89,6 +103,7 @@ export function makeSkillLedgerEntry(input: SkillLedgerEntryInput): SkillLedgerE
     beforeHash,
     afterHash,
     recordedAt: input.recordedAt,
+    ...(files ? { files } : {}),
   });
   const unsigned: Omit<SkillLedgerEntry, "digest"> = {
     entryId,
@@ -99,17 +114,22 @@ export function makeSkillLedgerEntry(input: SkillLedgerEntryInput): SkillLedgerE
     beforeHash,
     afterHash,
     recordedAt: input.recordedAt,
+    ...(files ? { files } : {}),
   };
   return { ...unsigned, digest: skillLedgerDigest(unsigned) };
 }
 
 export function ledgerEntryHasUnsafeControl(
-  entry: Pick<SkillLedgerEntry, "rationale" | "beforeHash" | "afterHash">,
+  entry: Pick<SkillLedgerEntry, "rationale" | "beforeHash" | "afterHash" | "files">,
   blobs?: Readonly<Record<string, string>>,
 ): boolean {
   if (hasUnsafeDisplayControl(entry.rationale)) return true;
+  if (entry.files?.some(f => hasUnsafeDisplayControl(f.path))) return true;
   if (!blobs) return false;
-  for (const key of [entry.beforeHash, entry.afterHash]) {
+  for (const f of entry.files ?? []) for (const key of [f.beforeHash, f.afterHash]) {
+    if (key !== "missing" && Object.hasOwn(blobs, key) && hasUnsafeDisplayControl(blobs[key]!)) return true;
+  }
+  for (const key of [entry.beforeHash, entry.afterHash, ...(entry.files ?? []).flatMap(f => [f.beforeHash, f.afterHash])]) {
     if (key !== "missing" && Object.hasOwn(blobs, key) && hasUnsafeDisplayControl(normalizeSkillText(blobs[key]!))) {
       return true;
     }
@@ -132,9 +152,28 @@ export function checkedLedgerStore(raw: unknown): SkillLedgerStore {
       hasUnsafeDisplayControl(entry.rationale) || scanMemory(entry.rationale).length) fail();
 
     if (entry.kind === "create" && (entry.beforeHash !== "missing" || entry.afterHash === "missing")) fail();
-    if (entry.kind === "update" && (entry.beforeHash === "missing" || entry.afterHash === "missing" || entry.beforeHash === entry.afterHash)) fail();
+    if (entry.kind === "update" && (entry.beforeHash === "missing" || entry.afterHash === "missing" || (entry.beforeHash === entry.afterHash && !entry.files?.length))) fail();
     if (entry.kind === "delete" && (entry.beforeHash === "missing" || entry.afterHash !== "missing")) fail();
-    if (entry.kind === "rollback" && entry.beforeHash === entry.afterHash) fail();
+    if (entry.kind === "rollback" && entry.beforeHash === entry.afterHash && (!entry.files?.length || entry.beforeHash === "missing")) fail();
+    if (entry.files) {
+      if (!supportingPathsUnique(entry.files.map(f => f.path)) ||
+        entry.files.some((f, i) => i > 0 && entry.files![i - 1]!.path >= f.path)) fail();
+      for (const f of entry.files) {
+        if (f.beforeHash === f.afterHash && (f.beforeHash === "missing" || (f.beforeExecutable ?? false) === (f.afterExecutable ?? false))) fail();
+        for (const side of ["before", "after"] as const) {
+          const key = f[side === "before" ? "beforeHash" : "afterHash"];
+          const mode = f[side === "before" ? "beforeExecutable" : "afterExecutable"];
+          if (key === "missing" && mode !== undefined) fail();
+          if (f.path.startsWith("references/") && mode === true) fail();
+          if (key !== "missing") {
+            if (!Object.hasOwn(store.blobs, key) || !supportingTextSafe(store.blobs[key]!)) fail();
+            referenced.add(key);
+          }
+        }
+        if (entry.kind === "create" && f.beforeHash !== "missing") fail();
+        if (entry.kind === "delete" && f.afterHash !== "missing") fail();
+      }
+    }
 
     if (entry.beforeHash !== "missing") {
       if (!Object.hasOwn(store.blobs, entry.beforeHash)) fail();
@@ -164,6 +203,7 @@ function pruneOrphanBlobs(store: SkillLedgerStore): void {
   for (const entry of store.entries) {
     if (entry.beforeHash !== "missing") referenced.add(entry.beforeHash);
     if (entry.afterHash !== "missing") referenced.add(entry.afterHash);
+    for (const f of entry.files ?? []) for (const key of [f.beforeHash, f.afterHash]) if (key !== "missing") referenced.add(key);
   }
   for (const key of Object.keys(store.blobs)) {
     if (!referenced.has(key)) delete store.blobs[key];

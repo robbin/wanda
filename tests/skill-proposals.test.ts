@@ -397,7 +397,13 @@ for (const action of ["update", "delete"] as const) test("deleted base refuses a
 for (const preserve of [false, true]) test("delete removes only SKILL.md and cleans only empty directory: " + preserve, t => {
   const f = fixture(t), path = f.put(), s = f.service();
   const attachment = resolve(dirname(path), "reference.txt");
-  if (preserve) writeFileSync(attachment, "keep me");
+  if (preserve) {
+    writeFileSync(attachment, "keep me");
+    err(s.propose({ name: "demo", action: "delete", rationale: "Retire obsolete workflow" }), "skill_unavailable");
+    assert.equal(readFileSync(path, "utf8"), body());
+    assert.equal(readFileSync(attachment, "utf8"), "keep me");
+    return;
+  }
   const p = proposal(s.propose({ name: "demo", action: "delete", rationale: "Retire obsolete workflow" }));
   assert.equal(p.content, undefined);
   assert.equal(p.baseSkillHash, sha(body()));

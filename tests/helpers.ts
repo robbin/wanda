@@ -20,7 +20,7 @@ export function temp(t: TestContext): string {
   t.after(() => rmSync(path, { recursive: true, force: true }));
   return path;
 }
-export function setup(t: TestContext, options: { historyArchiveEnabled?: boolean; contextWarnPercent?: number; sessionInstructions?: boolean; cancelTimeoutMs?: number; quietNoticeMs?: number; mode?: string; asyncOutput?: AsyncOutputOptions } & RecoveryOptions = {}) {
+export function setup(t: TestContext, options: { skillNudgeMinTools?: number; historyArchiveEnabled?: boolean; contextWarnPercent?: number; sessionInstructions?: boolean; cancelTimeoutMs?: number; quietNoticeMs?: number; mode?: string; asyncOutput?: AsyncOutputOptions } & RecoveryOptions = {}) {
   const root = mkdtempSync(resolve("tests", ".tmp-")), cwd = resolve(root, "work"), other = resolve(cwd, "other"), stateFile = resolve(root, "state", "state.json");
   mkdirSync(other, { recursive: true });
   const sent: JsonRpcMessage[] = [], received: JsonRpcMessage[] = [], events: BridgeEvent[] = [];
@@ -37,7 +37,7 @@ export function setup(t: TestContext, options: { historyArchiveEnabled?: boolean
   }, 2000);
   const store = new StateStore(stateFile);
   // fixture-acp.mjs relies on exact magic words such as "hold", "silent-hold" and "permission".
-  const config = { historyArchiveEnabled: options.historyArchiveEnabled, contextWarnPercent: options.contextWarnPercent, sessionInstructions: options.sessionInstructions ?? false, defaultCwd: cwd, stateFile, allowedCwdRoots: [root], cancelTimeoutMs: options.cancelTimeoutMs ?? 5000, quietNoticeMs: options.quietNoticeMs ?? 0,
+  const config = { skillNudgeMinTools: options.skillNudgeMinTools, historyArchiveEnabled: options.historyArchiveEnabled, contextWarnPercent: options.contextWarnPercent, sessionInstructions: options.sessionInstructions ?? false, defaultCwd: cwd, stateFile, allowedCwdRoots: [root], cancelTimeoutMs: options.cancelTimeoutMs ?? 5000, quietNoticeMs: options.quietNoticeMs ?? 0,
     stallRecoveryEnabled: options.stallRecoveryEnabled, stallTimeoutMs: options.stallTimeoutMs,
     stallMaxRetries: options.stallMaxRetries, stallBackoffBaseMs: options.stallBackoffBaseMs, asyncOutput: options.asyncOutput };
   const manager = new SessionManager(client, store, config);

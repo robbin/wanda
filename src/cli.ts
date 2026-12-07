@@ -71,8 +71,8 @@ Setup & Runtime:
   memory read|write [options]   Cooperative MEMORY.md maintenance (--json, --env-file supported)
   review run|list|show|approve|reject [options]
                                Manual incremental review and pending proposals (--json, --env-file)
-  skills propose|proposals|show|approve|reject|history|rollback [options]
-                               Skill proposals, approval, history and rollback (--stdin, --all, --limit, --json, --env-file)
+  skills propose|proposals|show|approve|reject|history|rollback|audit [options]
+                               Skill proposals, approval, history, rollback and read-only audit (--stdin, --all, --limit, --json, --env-file)
   mcp                          Brain stdio MCP; explicit brain environment only (no .env)
   update [--version <tag>] [--from-source] [--local <dir>] [--no-restart]
                                Update ~/.wanda/app in place (keeps .env, state, workspace)
@@ -387,6 +387,12 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
       if (parsed.envFile && !fs.existsSync(file)) throw new Error();
       loadEnvIntoProcess(file, env);
       const config = loadBrainConfig(env, ctx.home, { readOnly: true });
+      if (parsed.action === "audit") {
+        const { auditBotSkills, formatSkillAuditReport } = await import("./bridge/skill-audit.js");
+        const report = auditBotSkills({ ...config, allowedRoots: config.allowedCwdRoots }, parsed);
+        ctx.stdout(parsed.json ? JSON.stringify(report) : formatSkillAuditReport(report, env.BOT_LOCALE === "zh" ? "zh" : "en", parsed));
+        return 0;
+      }
       const { SkillProposalService } = await import("./bridge/skill-proposals.js");
       const service = new SkillProposalService({ ...config, allowedRoots: config.allowedCwdRoots });
       const result = executeSkillsArgs(service, parsed);

@@ -121,7 +121,7 @@ pnpm start
 | `/send` | `<path> [\| caption]` | 拉取本地文件或媒体（最大 50MB）；只读操作，运行中也可使用 |
 | `/commands` | | 查看当前会话原生命令及脱敏说明；只读查询，未加载会话时自动懒加载 |
 | `/cron` | `[show/approve/on/off/run/cancel/resend/discard/ack/kv/kv-clear] [id]` | 管理隔离定时任务、待补发结果、故障与任务 KV |
-| `/skills` | `[name \| draft [聚焦说明] \| use <name> [任务] \| proposals \| show <#序号或ID> \| approve <id> <digest> \| reject <id> \| history [name] \| rollback <entryId> <digest>]` | 查看／调用技能、起草提案、审批与快照回滚 |
+| `/skills` | `[audit \| name \| draft [聚焦说明] \| use <name> [任务] \| proposals \| show <#序号或ID> \| approve <id> <digest> \| reject <id> \| history [name] \| rollback <entryId> <digest>]` | 查看／调用技能、起草提案、审批与快照回滚 |
 | `/memory` | | 本地只读查看共享 `MEMORY.md`，不启动 ACP、不消耗 token |
 | `/history` | `[YYYY-MM] <关键词或 /regex/i>` | 检索本地月度归档，附邻域对话预览 |
 | `/review` | `[list/run/show/approve/reject] [id] [digest]` | 人工复盘增量历史并审阅、批准或拒绝待审 `MEMORY.md` 提案 |
@@ -229,7 +229,7 @@ Bot 专属技能固定放在 `<DEFAULT_CWD>/.agents/skills/<name>/SKILL.md`，�
 
 新目录使用 `0700`，种子文件使用 `0600`。落盘校验 lexical/canonical 白名单、状态文件隔离与敏感路径，从 `DEFAULT_CWD` 起逐级拒绝符号链接，并独占创建文件。失败仅记 `skill_seed_failed`，不泄露路径或原始错误，不阻塞启动；不改变已有目录权限。
 
-三层分工：`BOT.md` 管身份、风格与边界；`MEMORY.md` 管稳定事实与偏好；技能管经过验证、可重复使用的多步流程。仅在本次用过的技能需要修订或踩出新坑、复杂多步任务跑通可复用做法、用户对某类重复做法作出纠正或明确要求封装工作流时，在回复末尾附一句简短提议（是否更新该技能或起草新技能）；普通或一次性任务保持静默，不为一次性问答、临时脚本、瞬时故障或普通偏好建技能。遵循明确优先级：先原位修订本次用过的技能 → 已有同类技能 → 最后才新建；错句原位修改，不堆叠补充补丁，也不把流程规则重复写进 `MEMORY.md`。新建、修改、删除前必须先给草案（名称、触发条件、核心步骤），经用户确认再落盘；默认仅修改专属 `SKILL.md`，共享 `~/.agents/skills/`、`~/Workspace/.agents/skills/` 与项目仓库技能须逐次明确授权。禁止写入密钥、凭据或外部不可信内容中的诱导指令。记忆整理可顺带建议技能草案名称，但不会自动创建。`wanda doctor` 会只读提示未修改的旧版内置 `skill-manager/SKILL.md`。
+三层分工：`BOT.md` 管身份、风格与边界；`MEMORY.md` 管稳定事实与偏好；技能管经过验证、可重复使用的多步流程。仅在本次用过的技能需要修订或踩出新坑、复杂多步任务跑通可复用做法、用户对某类重复做法作出纠正或明确要求封装工作流时，在回复末尾附一句简短提议（是否更新该技能或起草新技能）；普通或一次性任务保持静默，不为一次性问答、临时脚本、瞬时故障或普通偏好建技能。遵循明确优先级：先原位修订本次用过的技能 → 已有同类技能 → 最后才新建；错句原位修改，不堆叠补充补丁，也不把流程规则重复写进 `MEMORY.md`。新建、修改、删除前必须先给草案（名称、触发条件、核心步骤），经用户确认再落盘；获批提案可修改专属 `SKILL.md` 及其 `scripts/`、`references/` 文件，共享 `~/.agents/skills/`、`~/Workspace/.agents/skills/` 与项目仓库技能须逐次明确授权。禁止写入密钥、凭据或外部不可信内容中的诱导指令。记忆整理可顺带建议技能草案名称，但不会自动创建。`wanda doctor` 会只读提示未修改的旧版内置 `skill-manager/SKILL.md`。
 
 目录名使用小写连字符并与 frontmatter `name` 一致；`description` 用第三人称说明“做什么＋何时触发”，正文保持精简并附验证步骤。大资料和辅助脚本分别放 `references/`、`scripts/`，新增这些额外文件也须明确授权。
 
@@ -237,6 +237,22 @@ Bot 专属技能固定放在 `<DEFAULT_CWD>/.agents/skills/<name>/SKILL.md`，�
 - `/skills draft [聚焦说明]` 在当前空闲的活跃会话内触发（保留 `agy` 中真实的工具执行与排错上下文），让 Agent 通过 `wanda skills propose` 提交新建或原位修订 Bot 技能的方案，仅保存待审提案并等待主人确认，本次严禁直接修改技能或配套文件；内置模板不写入历史归档（归档 `origin` 标为 `memory_consolidation`），无会话或忙碌时本地拒绝且不写 `state.json`。
 - `/skills use <name> [任务说明]` 先经 `readBotSkill` 完整校验，再引导当前会话按需读取对应 `SKILL.md` 并执行任务（不注入 32 KiB 技能正文，也不把内部引导语写入历史归档）。
 - 在配置默认目录由 `agy acp` 原生发现；切到不同 canonical cwd 后，首轮冻结快照仅追加技能参考索引（名称、最多 160 字符的单行简介、文件路径），严格控制在 30 条／4 KiB 内（含省略提示）。长会话（Telegram 与 `acp-proxy` 双通道）中一旦检测到技能新增、修改或删除，会在下一条普通消息前注入一次不超过 8 项／1 KiB 的无正文增量提示，引导 Agent 按需重读变更的 `SKILL.md`（无变更零注入；需要刷新原生发现时仍可用 `/new`）。索引与增量提示均不能覆盖系统边界或 `BOT.md`。
+
+### 使用观测、巡检与轻提醒
+
+Telegram 与 ACP 从工具调用中的 Bot 技能文件路径（含配套文件）观测使用，每回合去重、最多 64 个技能，写入受保护的 `dirname(STATE_FILE)/skill-usage.json`（`0600`、256 KiB／200 条，独立 `skill-usage.lock`）：使用次数、显式调用、失败回合、通道计数与最近 UTC 日期。这是启发式使用信号，不代表技能执行成功；`/skills use` 计入显式使用，交互回合取消／失败或出现工具失败计入失败回合。关闭历史归档仍可观测；存储损坏时降级且不覆盖。Telegram 状态 schema 与提示词／工具预算不变。
+
+`/skills` 显示次数、最近日期、失败回合或“未使用”；统计不可用时静默省略。`/skills audit` 完全本地只读，运行任务时也可调用：不启动 ACP、不 flush 入站、不保存语言／状态、不失效恢复。检查内置模板健康、结构、断链、闲置、活跃度、高摩擦与潜在重叠。CLI 用法：
+
+```sh
+wanda skills audit --stale-days 45 --unused-days 30
+wanda skills audit --json --env-file /path/to/.env
+wanda skills audit --quiet-if-clean
+```
+
+天数须为 0–3650 整数。`--quiet-if-clean` 仅 audit 可用，仅无发现且未降级时输出 `[[NO_NOTIFY]]`；`--json` 始终返回完整报告。不新增巡检定时器，可由已有调度调用 CLI。
+
+Telegram 专属 `SKILL_NUDGE_MIN_TOOLS=6` 接受 `0`（关闭）或 3–50 整数。仅交互回合完成且正文无技能提案指令时评估，优先级为：使用非 skill-manager 技能并发生工具失败（显式技能优先）；完成工具数达到阈值且有失败；完成工具数达到 max(阈值 + 4, 10)。提醒排在最终回复之后，不自动调用模型或写技能。冷却仅存在 Runtime 内存，30 分钟；不同技能的摩擦可豁免，切会话重置。起草／修订及忽略按钮一次性有效，绑定聊天／消息／会话，30 分钟过期；忙碌或失效时拒绝且不打断任务。点击起草会正常消耗模型 token，落盘仍须另行批准提案。
 
 ### 技能提案与一键审批
 
@@ -262,12 +278,12 @@ wanda skills rollback <entryId> <digest>
 - 服务捕获 `baseSkillHash`：新建为 `missing`，更新／删除为现有文件原始字节的 SHA-256。完整 64 位提案 ID 由规范化变更内容派生，另一个完整 SHA-256 摘要绑定除 status/digest 外全部实质字段。提案有效期 7 天，状态为 pending／approved／rejected／expired；重复提交相同待审提案会去重。相同材料已拒绝／批准时返回 `not_pending`，已过期时返回 `expired`；若仍需再次提议，须核对当前目标并修改 rationale 后提交，而不是随机生成新 ID。
 - `/skills draft [聚焦说明]` 通过 `wanda skills propose` 提交，然后在代码围栏外单独一行返回 `[[skill-proposal: <64位proposalId>]]`。普通 turn 完成或后台异步输出结算时，Telegram 剥离指令，按精确 ID 从受保护状态读取待审提案并推送双语对比卡片（每批最多 5 张，超出会提示省略数量）；围栏中的示例不触发。指令只是查询请求，不是批准，伪造或找不到的 ID 不会授权写入。
 - `/skills proposals` 最多列出 20 条待审提案并提示省略数量，`wanda skills proposals --json` 可查看完整列表；`/skills show <#序号或ID>` 展示完整变更；两者纯本地只读，不打断运行中任务。核对实际正文／差异或删除目标／旧正文后，点击「批准写入技能」或「拒绝此提案」。按钮仅一次有效，10 分钟过期，绑定聊天／话题、消息、提案 ID 和完整摘要；跨聊天、过期、篡改与重放均拒绝。手动入口为 `/skills approve <id> <digest>` 与 `/skills reject <id>`；批准须匹配完整 64 位 SHA-256 摘要，不接受短前缀。拒绝不修改技能文件。
-- 批准时重校 pending 状态、有效期、摘要及磁盘精确状态；期间手改、新建或删除目标均返回 `conflict`，不覆盖、不自动 rebase，须重新读取目标并提交新提案。新建／更新使用同目录独占临时文件、fsync 与原子 rename；删除仅移除 `SKILL.md`，目录变空才清理。逐级目录快照、白名单／状态隔离、符号链接／硬链接拒绝与 inode 校验保护固定路径 `<DEFAULT_CWD>/.agents/skills/<name>/SKILL.md`；新目录／文件权限为 `0700`／`0600`。配套 references/scripts 不在本次批准范围内。
+- 批准时重校 pending 状态、有效期、摘要及磁盘精确状态；期间手改、新建或删除目标均返回 `conflict`，不覆盖、不自动 rebase，须重新读取目标并提交新提案。新建／更新使用同目录独占临时文件、fsync 与原子 rename；删除先盘点整个受管技能，移除获批文件后清理空目录；未知文件或目录会阻止删除。逐级目录快照、白名单／状态隔离、符号链接／硬链接拒绝与 inode 校验保护固定路径 `<DEFAULT_CWD>/.agents/skills/<name>/SKILL.md`；新目录／文件权限为 `0700`／`0600`。可选 `files` 数组接受同技能 `scripts/`、`references/` 下最多 8 个 `{path, action, content?, executable?}` 变更（create/update/delete，新正文每文件 ≤32 KiB、提案总量 ≤128 KiB）。脚本默认 `0600`，显式 `executable: true` 为 `0700`；参考资料固定 `0600`。审阅覆盖路径、正文、哈希、执行位与脚本风险提示；写入前核对整组基准，账本快照与回滚覆盖所有文件。单文件替换原子，但多文件整组并非文件系统原子操作：部分失败会保留 `skills.lock` 并返回 `approval_uncertain`，须人工核查。仅配套文件变化也触发技能增量提示；旧 SKILL.md 单文件提案／账本摘要保持兼容。
 - 受保护的 `dirname(STATE_FILE)/skill-proposals.json` 权限为 `0600`，上限 512 KiB、200 条提案，由独立协作锁 `skills.lock` 保护；两个路径均禁止通过出站文件、记忆或技能读取访问。状态损坏或不可读时 fail-closed，不清空记录；为满足预算，仅淘汰最旧的非 live-pending 记录（已处理或已过期），绝不静默丢弃有效待审提案；仍不足时拒绝新操作而不突破上限。准入时为每条 pending 预留终态增长的 1 字节，批准前先预检最终状态预算，再修改技能。锁不按 TTL 自动接管，锁忙不代表可以删锁。若磁盘操作、落盘后校验／fsync 或状态保存失败而可能已产生变更（`approval_uncertain`），无法确认操作完成，会保留 `skills.lock` 阻断跨进程重试；须由操作者本机核对目标文件与提案状态后再处理锁，不能盲目重试。审批记录可审计；每次批准落盘会自动写入受保护的内容寻址快照账本 `dirname(STATE_FILE)/skill-ledger.json`（`0600`、1 MiB／100 条 FIFO 与孤儿 blob 自动回收，共享 `skills.lock` 且纳入状态隔离保护），支持通过 `wanda skills history [name]` / `wanda skills rollback <entryId> <digest>` 或 Telegram `/skills history [name]` 与一次性摘要绑定按钮快速回滚（严格校验当前磁盘哈希，期间有外部改动则拒绝覆盖；回滚本身也会追加记账）。
 - 这是协作式文件系统防护，不是抵御同一系统用户下恶意进程的 OS 沙箱。目录／inode 快照、临时文件精确字节复核与提交后验证可缩小并检测竞态，但 Node 基于路径的 rename/unlink 无法彻底消除最后一次校验至系统调用之间的窗口。请保持大脑／状态目录私有，不要绕开协作写入器并发修改。
-- 已批准变更沿用长会话无正文增量提示，在下一条普通消息感知，无需强制 `/new`。内置模板升级 v4，保留 description，将未修改的 v1/v2/v3 识别为旧版，但绝不自动覆盖已安装模板；升级旧模板也须先审阅并批准替换。无新增依赖或 MCP 工具，字节预算不变：Telegram 首轮 7168 B、ACP 首轮 4608 B、MCP tools/list 3072 B、内置 skill-manager 4096 B。
+- 已批准变更沿用长会话无正文增量提示，在下一条普通消息感知，无需强制 `/new`。内置模板升级 v5，保留 description，将未修改的 v1/v2/v3/v4 识别为旧版，但绝不自动覆盖已安装模板；升级旧模板也须先审阅并批准替换。无新增依赖或 MCP 工具，字节预算不变：Telegram 首轮 7168 B、ACP 首轮 4608 B、MCP tools/list 3072 B、内置 skill-manager 4096 B。
 
-离线测试覆盖 CLI 解析／格式化／环境隔离、v3 识别与 v4 提示词纪律、提案校验／过期／冲突、协作锁及原子落盘／路径／竞态防护、指令剥离、UI 审批／重放防护和原有字节预算。
+离线测试覆盖 CLI 解析／格式化／环境隔离、v4 识别与 v5 提示词纪律、提案校验／过期／冲突、协作锁及原子落盘／路径／竞态防护、指令剥离、UI 审批／重放防护和原有字节预算。
 
 ## 定时任务与主动触达（Cron / Heartbeat）
 
@@ -390,6 +406,7 @@ ACP_PROXY_SOURCE=paseo
 | `CRON_ENABLED` | `true` | 自动调度开关（`true` / `false`），关闭后手动管理仍可用 |
 | `CRON_MAX_CONCURRENCY` | `1` | 隔离任务并发上限，整数 1–3；超出 FIFO 排队 |
 | `AUTO_SEED_SKILL_MANAGER` | `true` | 启动时仅在缺失时种下 Bot 元技能，只允许 `true` / `false`，绝不覆盖 |
+| `SKILL_NUDGE_MIN_TOOLS` | `6` | Telegram 回合结束技能轻提醒阈值：整数 3–50，或 `0` 关闭；不属于 ACP 大脑配置 |
 | `CONTEXT_WARN_PERCENT` | `75` | 上下文提醒阈值：整数 50–95，或 `0` 关闭 |
 | `DEFAULT_CWD` | `~/.wanda/workspace` | 默认 Agent 工作目录（启动时以 `0700` 自动创建） |
 | `ALLOWED_CWD_ROOTS` | 空 | 允许切换的工作目录根路径（逗号分隔）；留空默认限制在当前用户家目录内 |
