@@ -81,8 +81,8 @@ export function buildSkillDiff(before: string, after: string, filePath = "SKILL.
 }
 
 const scriptWarnings: Record<Locale, Record<SkillScriptWarning, string>> = {
-  en: { pipe_to_shell: "Pipe to shell", destructive_rm: "Destructive removal", privilege_escalation: "Privilege escalation", dynamic_eval: "Dynamic evaluation", network_access: "Network access" },
-  zh: { pipe_to_shell: "管道执行 Shell", destructive_rm: "破坏性删除", privilege_escalation: "权限提升", dynamic_eval: "动态求值", network_access: "网络访问" },
+  en: { pipe_to_shell: "Pipe to shell", destructive_rm: "Destructive removal", privilege_escalation: "Privilege escalation", dynamic_eval: "Dynamic evaluation", network_access: "Network access", sensitive_path: "Sensitive credential path", core_config_write: "Core configuration write" },
+  zh: { pipe_to_shell: "管道执行 Shell", destructive_rm: "破坏性删除", privilege_escalation: "权限提升", dynamic_eval: "动态求值", network_access: "网络访问", sensitive_path: "敏感凭据路径", core_config_write: "写入核心配置" },
 };
 function modeLabel(executable: boolean | undefined, locale: Locale): string {
   return executable ? (locale === "zh" ? " [可执行 0700]" : " [executable 0700]") : " [0600]";
@@ -91,15 +91,25 @@ function warningText(warnings: SkillScriptWarning[], locale: Locale): string {
   return warnings.length ? "\n" + (locale === "zh" ? "脚本风险提示（非阻断，请重点核查）：" : "Script warnings (non-blocking; review carefully): ") +
     warnings.map(w => scriptWarnings[locale][w]).join("; ") : "";
 }
+function regressionText(proposal: SkillProposal, locale: Locale): string {
+  const labels = locale === "zh"
+    ? { content_shrink: "正文字符数缩水超过 25%", non_ascii_shrink: "非 ASCII 字符数缩水超过 25%（请核对语种与细节）" }
+    : { content_shrink: "Body shrank by over 25%", non_ascii_shrink: "Non-ASCII text shrank by over 25% (check language and detail loss)" };
+  return proposal.regressionWarnings?.length ? "\n" + (locale === "zh" ? "防退化提示（非阻断，请重点核查）：" : "Regression warnings (non-blocking; review carefully): ") +
+    proposal.regressionWarnings.map(w => labels[w]).join("; ") : "";
+}
+function fileWarnings(f: NonNullable<SkillProposal["files"]>[number]): SkillScriptWarning[] {
+  return f.path.startsWith("scripts/") && f.content !== undefined ? scanSkillScriptWarnings(f.content) : f.warnings ?? [];
+}
 function supportingSummary(proposal: SkillProposal, locale: Locale): string {
   return (proposal.files ?? []).map(f => "\n- " + shortActionLabels[locale][f.action] + " " + escapeUnsafeDisplayText(f.path) +
-    modeLabel(f.action === "delete" ? f.baseExecutable : f.executable, locale) + warningText(f.warnings ?? [], locale)).join("");
+    modeLabel(f.action === "delete" ? f.baseExecutable : f.executable, locale) + warningText(fileWarnings(f), locale)).join("");
 }
 
 export function formatSkillProposalSummary(proposal: SkillProposal, index: number, locale: Locale): string {
   const badge = shortActionLabels[locale][proposal.action];
   const shortId = proposal.proposalId.slice(0, 8);
-  return `${index + 1}. [${badge}] ${proposal.name} · #${shortId}\n${escapeUnsafeDisplayText(proposal.rationale)}${supportingSummary(proposal, locale)}`;
+  return `${index + 1}. [${badge}] ${proposal.name} · #${shortId}\n${escapeUnsafeDisplayText(proposal.rationale)}${supportingSummary(proposal, locale)}${regressionText(proposal, locale)}`;
 }
 
 export function formatSkillProposalDetails(
@@ -114,6 +124,8 @@ export function formatSkillProposalDetails(
   const status = statusLabels[locale][proposal.status];
   const action = actionLabels[locale][proposal.action];
   const sections: string[] = [];
+  const regression = regressionText(proposal, locale);
+  if (regression) sections.push(regression.trim());
 
   if (unsafe) {
     sections.push(locale === "zh"
@@ -178,7 +190,7 @@ export function formatSkillProposalDetails(
     sections.push((locale === "zh" ? "配套文件: " : "Supporting file: ") + escapeUnsafeDisplayText(f.path) + " · " + shortActionLabels[locale][f.action] +
       modeLabel(f.action === "delete" ? f.baseExecutable : f.executable, locale) +
       (f.action === "update" ? "\n" + (locale === "zh" ? "权限:" : "Mode:") + modeLabel(f.baseExecutable, locale) + " →" + modeLabel(f.executable, locale) : "") +
-      warningText(f.warnings ?? [], locale) + "\n" + escapeUnsafeDisplayText(preview));
+      warningText(fileWarnings(f), locale) + "\n" + escapeUnsafeDisplayText(preview));
   }
   return sections.join("\n\n");
 }

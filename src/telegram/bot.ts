@@ -788,20 +788,25 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       pruneReviewActions();
       const pendingTokens: Array<{ token: string; proposalId: string }> = [];
       const actionable = readOnly ? [] : shown.filter(p => p.status === "pending" && !proposalHasUnsafeControl(p));
-      const direct = shown.length === 1 && actionable.length === 1;
+      if (shown.length === 1 && actionable.length === 1) {
+        await sendReviewDetail(chatKey, locale, shown[0]!, readOnly, flight, signal, header);
+        if (!signal?.aborted && isReviewFlightLive(flight)) {
+          reviewMenus.delete(chatKey);
+          while (reviewMenus.size >= MAX_REVIEW_MENUS) reviewMenus.delete(reviewMenus.keys().next().value!);
+          reviewMenus.set(chatKey, { proposalIds: [shown[0]!.proposalId], expires: Date.now() + MENU_TTL });
+        }
+        return;
+      }
       let decisionToken: string;
       do { decisionToken = randomBytes(8).toString("hex"); } while (reviewActions.has(decisionToken));
       const keyboard = shown.length ? new InlineKeyboard() : undefined;
-      if (direct) keyboard!.text(t(locale, "reviewApproveButton"), "rv:a:" + decisionToken)
-        .text(t(locale, "reviewRejectButton"), "rv:r:" + decisionToken);
       shown.forEach((p, index) => {
         let token: string; do { token = randomBytes(8).toString("hex"); } while (reviewShowActions.has(token) || pendingTokens.some(item => item.token === token));
         pendingTokens.push({ token, proposalId: p.proposalId });
-        keyboard!.text(t(locale, direct ? "reviewDetailsButton" : "reviewShowButton", { number: index + 1 }), "rv:s:" + token);
+        keyboard!.text(t(locale, "reviewShowButton", { number: index + 1 }), "rv:s:" + token);
         if (index % 2 === 1 && index < shown.length - 1) keyboard!.row();
       });
       if (actionable.length >= 2) keyboard!.row()
-        .text(t(locale, "reviewBatchApproveButton", { count: actionable.length }), "rv:ba:" + decisionToken)
         .text(t(locale, "reviewBatchRejectButton"), "rv:br:" + decisionToken);
       const text = [
         readOnly ? t(locale, "reviewReadOnly") : "",
@@ -814,12 +819,10 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       pruneReviewActions();
       if (!shown.length) { reviewMenus.delete(chatKey); return; }
       const expires = Date.now() + MENU_TTL;
-      if (direct || actionable.length >= 2) {
+      if (actionable.length >= 2) {
         if (reviewActions.size >= MAX_REVIEW_ACTIONS) reviewActions.delete(reviewActions.keys().next().value!);
         const items = actionable.map(({ proposalId, digest }) => ({ proposalId, digest }));
-        reviewActions.set(decisionToken, direct
-          ? { chatKey, messageId, expires, ...items[0]! }
-          : { chatKey, messageId, expires, items, batchDigest: batchProposalDigest(items), listIndices: actionable.map(p => shown.indexOf(p)) });
+        reviewActions.set(decisionToken, { chatKey, messageId, expires, items, batchDigest: batchProposalDigest(items), listIndices: actionable.map(p => shown.indexOf(p)) });
       }
       for (const item of pendingTokens) {
         if (reviewShowActions.size >= MAX_REVIEW_SHOW_ACTIONS) reviewShowActions.delete(reviewShowActions.keys().next().value!);
@@ -832,7 +835,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   };
   const sendReviewDetail = async (
     chatKey: string, locale: Locale, p: ReviewProposal, readOnly: boolean,
-    parentFlight?: { chatKey: string; invalidated: boolean },
+    parentFlight?: { chatKey: string; invalidated: boolean }, signal?: AbortSignal, header?: string,
   ) => {
     const flight = parentFlight ?? { chatKey, invalidated: false };
     if (!parentFlight) inFlightReviewSends.add(flight);
@@ -845,8 +848,8 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       pruneReviewActions();
       let token: string; do { token = randomBytes(8).toString("hex"); } while (reviewActions.has(token));
       const keyboard = actionable ? new InlineKeyboard().text(t(locale, "reviewApproveButton"), "rv:a:" + token).text(t(locale, "reviewRejectButton"), "rv:r:" + token) : undefined;
-      const messageId = await sendPlainChunks(chatKey, (readOnly ? t(locale, "reviewReadOnly") + "\n\n" : "") + details, keyboard);
-      if (actionable && isReviewFlightLive(flight)) {
+      const messageId = await sendPlainChunks(chatKey, (readOnly ? t(locale, "reviewReadOnly") + "\n\n" : "") + (header ? header + "\n\n" : "") + details, keyboard, signal);
+      if (actionable && !signal?.aborted && isReviewFlightLive(flight)) {
         pruneReviewActions(); if (reviewActions.size >= MAX_REVIEW_ACTIONS) reviewActions.delete(reviewActions.keys().next().value!);
         reviewActions.set(token, { chatKey, messageId, proposalId: p.proposalId, digest: p.digest, expires: Date.now() + MENU_TTL });
       }
@@ -1610,19 +1613,19 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       } finally { inFlightReviewSends.delete(flight); }
       return;
     }
-    const reviewBatch = /^rv:b([ar]):([a-f0-9]{16})$/.exec(data);
+    const reviewBatch = /^rv:br:([a-f0-9]{16})$/.exec(data);
     if (reviewBatch) {
-      pruneReviewActions(); const action = reviewActions.get(reviewBatch[2]!);
+      pruneReviewActions(); const action = reviewActions.get(reviewBatch[1]!);
       if (!action || !("items" in action) || action.chatKey !== chatKey || action.messageId !== ctx.callbackQuery!.message?.message_id) {
         await ack(ct(ctx, "reviewExpired")); return;
       }
-      consumeReviewMessage(chatKey, action.messageId); // Both choices consumed synchronously, before any await.
-      const result = reviewBatch[1] === "a" ? review.approveBatch(action.items, action.batchDigest) : review.rejectBatch(action.items, action.batchDigest);
+      consumeReviewMessage(chatKey, action.messageId); // Consume synchronously before any await.
+      const result = review.rejectBatch(action.items, action.batchDigest);
       try { await bot.api.editMessageReplyMarkup(parseChatKey(chatKey).chatId, action.messageId, { reply_markup: { inline_keyboard: [] } }); }
       catch (error) { deliveryError(error); }
       await ack(ct(ctx, result.kind === "ok" ? "approvalSubmitted" : "reviewExpired"));
       const receipt = result.kind === "ok"
-        ? ct(ctx, reviewBatch[1] === "a" ? "reviewBatchApproved" : "reviewBatchRejected", { count: action.items.length })
+        ? ct(ctx, "reviewBatchRejected", { count: action.items.length })
         : result.error === "approval_uncertain" ? ct(ctx, "reviewUncertain")
         : ct(ctx, "reviewBatchFailed", {
           reason: ct(ctx, result.error === "conflict" ? "reviewBatchConflict" : reviewErrorKey(result)),

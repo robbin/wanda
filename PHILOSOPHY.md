@@ -9,7 +9,7 @@ Models turn over every few months. Agent CLIs and chat clients will keep changin
 1. Your personality, communication preferences, and strengths;
 2. Long-term memory distilled across sessions;
 3. Dedicated skills refined from your recurring habits and workflows;
-4. A complete, searchable archive of your conversation history;
+4. A redacted, bounded, searchable conversation archive (not complete raw tool logs or full attachment contents);
 5. Your routinely used credentials and per-role isolation boundaries;
 6. Your recurring schedules (which directly reflect the matters you regularly care about);
 7. Your collaboration style and routing preferences (which tool, model, or role handles which kind of work).
@@ -53,10 +53,12 @@ With the fast-moving outer layers delegated to specialized tools, Wanda invests 
 ## Five Engineering Tenets
 
 1. Keep the core radically thin: minimal production dependencies (`grammy` and `zod`), zero embedded LLM SDKs, and no duplicated tool runtimes or MCP layers.
-2. Human-in-the-loop by default: mutating long-term memory, modifying skills, or authorizing unattended schedules requires explicit review and digest-bound confirmation—the bot never silently rewrites its own brain.
-3. Process isolation over in-process multitenancy: multi-profile means one independent Node process per bot. Let the OS isolate tokens, environment variables, memory, and blast radius instead of fighting cross-profile leaks in memory.
+2. Explicit approval where it matters: offline/scheduled `/review`, skill changes and unattended schedules require proposal/definition review and digest-bound confirmation. In interactive sessions, explicit user instructions may authorize cooperative direct `memory_write`, with optimistic version checks, safety scanning and a consecutive-failure circuit breaker—a deliberate single-user usability trade-off, not silent self-modification.
+3. Process isolation over in-process multitenancy: multi-profile means one independent Node process per bot, naturally separating runtime state, environment variables, credential configuration and failure blast radius. Processes under the same OS user are not OS-level filesystem sandboxes.
 4. Plain local files are durable assets: `BOT.md`, `MEMORY.md`, `schedules.json`, `.agents/skills/`, and `history/YYYY-MM.jsonl` remain readable, auditable, hand-editable, and portable—never locked inside an opaque database.
 5. Know what not to build: no custom web/desktop UIs, no general-purpose LLM API routing gateways, no audio transcription/TTS pipelines, no multi-platform chat sprawl, and no team collaboration boards.
+
+Automatic read-only review is opt-in (`REVIEW_AUTO_ENABLED=false` by default). Its temporary workspace, `plan` mode, `--sandbox`, no MCP servers and denial of ACP permission requests are defense in depth, not an OS-enforced write-isolation sandbox.
 
 ## Built to Evolve Over Years
 

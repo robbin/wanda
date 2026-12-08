@@ -43,20 +43,37 @@ const hiddenField = "[sensitive field hidden]";
 
 /** Unlike log redaction, ordinary web links remain useful in the archive. */
 export function redactHistory(text: string): string {
-  return text
-    .replace(/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$)/g, "[credential hidden]")
-    .replace(/\b[^\s/:@<>"']+:[^\s/@<>"']*@/g, "[credential hidden]@")
-    .replace(/([?&])([^\s=&#<>"']+)=(\[sensitive field hidden\]|[^\s&#<>"']*)/g, (all, separator: string, key: string) => {
+  let secrets: Set<string> | undefined;
+  const learn = (raw: string): string => {
+    const value = /^(["'`])[\s\S]*\1$/.test(raw) ? raw.slice(1, -1) : raw;
+    if (value.length >= 8 && !/^\[(?:sensitive field|credential|sensitive argument) hidden\]$/.test(value) &&
+      !/^(?:true|false|null|undefined|password|localhost)$/i.test(value)) (secrets ??= new Set()).add(value);
+    return "[credential hidden]";
+  };
+  const redacted = text
+    .replace(/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$)/g, learn)
+    .replace(/\b[^\s/:@<>"']+:[^\s/@<>"']*@/g, all => {
+      learn(all.slice(all.indexOf(":") + 1, -1)); return "[credential hidden]@";
+    })
+    .replace(/([?&])([^\s=&#<>"']+)=(\[sensitive field hidden\]|[^\s&#<>"']*)/g, (all, separator: string, key: string, value: string) => {
       let decoded = key;
       try { decoded = decodeURIComponent(key); } catch { /* Leave malformed keys alone. */ }
-      return queryNames.has(decoded.toLowerCase()) ? `${separator}${key}=${hiddenField}` : all;
+      if (!queryNames.has(decoded.toLowerCase())) return all;
+      learn(value); return `${separator}${key}=${hiddenField}`;
     })
-    .replace(/\bBearer\s+[^\s,;"'<>]+/gi, "[credential hidden]")
-    .replace(assignment, (_all, prefix: string, quote: string, name: string, separator: string) =>
-      `${prefix}${quote}${name}${quote}${separator}${hiddenField}`)
-    .replace(cliArgument, (_all, flag: string, space: string) => `${flag}${space}[sensitive argument hidden]`)
-    .replace(/\b\d{6,}:[A-Za-z0-9_-]{20,}\b/g, "[credential hidden]")
-    .replace(/\b(?:AIza[\w-]{20,}|sk-[\w-]{12,}|ghp_[\w]{12,}|github_pat_[\w]{12,}|xox[baprs]-[\w-]{10,}|AKIA[A-Z0-9]{16})\b/g, "[credential hidden]");
+    .replace(/\bBearer\s+([^\s,;"'<>]+)/gi, (_all, value: string) => learn(value))
+    .replace(assignment, (all: string, prefix: string, quote: string, name: string, separator: string) => {
+      learn(all.slice(prefix.length + quote.length * 2 + name.length + separator.length));
+      return `${prefix}${quote}${name}${quote}${separator}${hiddenField}`;
+    })
+    .replace(cliArgument, (all: string, flag: string, space: string) => {
+      learn(all.slice(flag.length + space.length)); return `${flag}${space}[sensitive argument hidden]`;
+    })
+    .replace(/\b\d{6,}:[A-Za-z0-9_-]{20,}\b/g, learn)
+    .replace(/\b(?:AIza[\w-]{20,}|sk-[\w-]{12,}|ghp_[\w]{12,}|github_pat_[\w]{12,}|xox[baprs]-[\w-]{10,}|AKIA[A-Z0-9]{16})\b/g, learn);
+  if (!secrets?.size) return redacted;
+  const pattern = [...secrets].sort((a, b) => b.length - a.length).map(value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  return redacted.replace(new RegExp(pattern, "g"), "[credential hidden]");
 }
 
 function fail(): never { throw new Error("unsafe history path"); }

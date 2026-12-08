@@ -2,7 +2,7 @@
 
 English | [简体中文](./README.zh-CN.md) · [Design Philosophy](./PHILOSOPHY.md) · [Roadmap](./TODO.md) · [Detailed Reference](./docs/reference.md)
 
-A lightweight, local Personal Bot hub built to capture and compound what matters most in the agent era: your personal data assets—preferences, long-term memory, self-evolving skills, conversation archives, isolated credentials, recurring schedules, and collaboration habits.
+A lightweight, local Personal Bot hub built to capture and compound what matters most in the agent era: your personal data assets—preferences, long-term memory, self-evolving skills, redacted and bounded searchable conversation archives (not complete raw tool logs or full attachment contents), isolated credentials, recurring schedules, and collaboration habits.
 
 Wanda does not spend energy building UI/UX or reinventing an agent loop. It sits cleanly in the middle—currently powered by the official Google Antigravity CLI (`agy acp`), with Pi Agent (`pi --mode rpc`) planned next—so your local filesystem brain stays durable, editable, and portable even as models, CLIs, and frontends evolve.
 
@@ -166,6 +166,9 @@ Full environment variables, service options, and migration steps from `agy-teleg
 
 - Private-chat allowlist only; group chats and unlisted users are silently ignored.
 - No OS sandbox: the underlying agent CLI runs with your local OS user permissions—always review permission prompts and scheduled task definitions carefully.
+- One profile, one process separates runtime state, environment variables, credential configuration and failure blast radius; processes under the same OS user are not filesystem sandboxes.
+- Offline/scheduled `/review` requires proposal-first, digest-bound approval. Interactive explicit instructions may authorize cooperative direct `memory_write`, protected by optimistic version checks, safety scanning and a consecutive-failure circuit breaker for single-user usability.
+- Automatic review is opt-in (`REVIEW_AUTO_ENABLED=false` by default). Its temporary workspace, `plan`, `--sandbox`, no MCP and denial of ACP permission requests are defense in depth, not OS-enforced write isolation.
 - Offline test suite (no external network, quota usage, or real service managers):
 
 ```sh

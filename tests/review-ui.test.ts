@@ -20,7 +20,11 @@ const keyboardRows = (h: ReturnType<typeof mockTelegram>) =>
 const viewButton = (h: ReturnType<typeof mockTelegram>) => keyboardRows(h).flat().find(b => b.callback_data.startsWith("rv:s:"))!;
 const batchCard = (h: ReturnType<typeof mockTelegram>) => {
   const buttons = keyboardRows(h).at(-1)!;
-  return { approve: buttons[0]!.callback_data, reject: buttons[1]!.callback_data, messageId: h.lastId() };
+  assert.equal(buttons.length, 1);
+  const reject = buttons[0]!.callback_data;
+  assert.match(reject, /^rv:br:/);
+  assert.ok(keyboardRows(h).flat().every(b => !b.callback_data.startsWith("rv:ba:")));
+  return { approve: reject.replace("rv:br:", "rv:ba:"), reject, messageId: h.lastId() };
 };
 const card = (h: ReturnType<typeof mockTelegram>) => {
   const buttons = keyboardRows(h)[0]!;
@@ -73,14 +77,23 @@ for (const locale of ["en", "zh"] as const) for (const count of [1, 2]) test(`au
   const h = mockTelegram(t, { review }, "normal", { locale, allowedIds: [2, 1] });
   await h.ui.deliverAutoReview({ proposals, consumed: 7, budgetReached: true, readOnly: false });
   assert.ok(last(h).includes(text(locale, "reviewAutoDone", { count: 7, proposals: count })));
-  assert.ok(last(h).includes(text(locale, "reviewBudget"))); assert.ok(last(h).includes(text(locale, "reviewListHint")));
+  assert.ok(last(h).includes(text(locale, "reviewBudget")));
+  if (count > 1) assert.ok(last(h).includes(text(locale, "reviewListHint")));
   assert.equal(sends(h).at(-1)!.payload.chat_id, "2"); assert.equal(sends(h).at(-1)!.payload.message_thread_id, undefined);
   assert.equal(existsSync(resolve(f.brain, "MEMORY.md")), false);
-  const c = count === 1 ? card(h) : batchCard(h);
-  assert.match(c.approve, count === 1 ? /^rv:a:/ : /^rv:ba:/);
+  if (count > 1) {
+    const list = batchCard(h);
+    await h.callback(list.approve, list.messageId, 2);
+    assert.ok(ok(review.list()).proposals!.every(p => p.status === "pending"));
+    await h.callback(viewButton(h).callback_data, h.lastId(), 2);
+  }
+  const c = card(h);
+  assert.match(c.approve, /^rv:a:/);
+  assert.ok(last(h).includes(proposals[0]!.operation.op === "add" ? proposals[0]!.operation.text : ""));
   await h.callback(c.approve, c.messageId, 1); assert.equal(existsSync(resolve(f.brain, "MEMORY.md")), false);
   await Promise.all([h.callback(c.approve, c.messageId, 2, "first"), h.callback(c.approve, c.messageId, 2, "replay")]);
-  for (const p of proposals) assert.equal(ok(review.show(p.proposalId)).proposal!.status, "approved");
+  assert.equal(ok(review.show(proposals[0]!.proposalId)).proposal!.status, "approved");
+  if (count > 1) assert.equal(ok(review.show(proposals[1]!.proposalId)).proposal!.status, "pending");
   assert.equal(h.launches(), 0); assert.equal(existsSync(h.stateFile), false);
 });
 
@@ -155,35 +168,25 @@ test("review button base-memory drift refuses, text reject preserves consumption
   const result = safeLogs(JSON.stringify({ event: "review_run_completed", pid: 42, prompt: "private", token: "secret" }), 1);
   assert.deepEqual(JSON.parse(result), { event: "review_run_completed", pid: 42 });
 });
-for (const locale of ["en", "zh"] as const) test("review list and run expose View buttons, /review show 1 resolves index, and 2-tap approval works: " + locale, async t => {
+for (const locale of ["en", "zh"] as const) test("single review run shows full details before approval and preserves topic index: " + locale, async t => {
   const f = reviewFixture(t); f.archive([f.row("a")]); const review = f.service();
   const h = mockTelegram(t, { review }, "normal", { locale, hasTopicsEnabled: true, allowedIds: [1, 2] });
   await h.message("/review run", 1, "private", 10);
   await until(() => sends(h).some(c => String(c.payload.text).includes(text(locale, "reviewDone", { count: 1, proposals: 1 }))));
-  const runRows = keyboardRows(h);
-  assert.equal(runRows.length, 1); assert.equal(runRows[0]!.length, 3);
-  assert.equal(runRows[0]![2]!.text, text(locale, "reviewDetailsButton"));
-  assert.match(runRows[0]![2]!.callback_data, /^rv:s:[a-f0-9]{16}$/);
-  const runListMsgId = h.lastId();
-  // Wrong user, topic, or message cannot open via the show button.
-  const beforeInvalid = sends(h).length;
-  for (const [user, topic, msg] of [[2, 10, runListMsgId], [1, 20, runListMsgId], [1, 10, runListMsgId + 1]])
-    await h.callback(runRows[0]![2]!.callback_data, msg!, user, undefined, topic);
-  assert.equal(sends(h).length, beforeInvalid);
-  // /review show 1 resolves from this topic's cached menu, not another topic's.
+  assert.equal(keyboardRows(h)[0]!.length, 2);
+  const p = ok(review.list()).proposals![0]!;
+  assert.ok(last(h).includes(formatProposalDetails(p, locale)));
+  const c = card(h);
+  for (const [user, topic, msg] of [[2, 10, c.messageId], [1, 20, c.messageId], [1, 10, c.messageId + 1]])
+    await h.callback(c.approve, msg!, user, undefined, topic);
+  assert.equal(ok(review.show(p.proposalId)).proposal!.status, "pending");
   await h.message("/review show 1", 1, "private", 20);
   assert.equal(last(h), text(locale, "reviewMissing"));
   await h.message("/review show 1", 1, "private", 10);
-  assert.ok(!last(h).trimStart().startsWith("{"));
-  assert.ok(last(h).includes("sourceAnchors"));
-  // Tap 1: click View #1 directly on the /review run result.
-  await h.callback(runRows[0]![2]!.callback_data, runListMsgId, 1, undefined, 10);
-  const detailCard = card(h);
-  assert.equal(h.launches(), 0); assert.equal(existsSync(h.stateFile), false);
-  // Tap 2: click Approve on the opened detail card.
-  await h.callback(detailCard.approve, detailCard.messageId, 1, undefined, 10);
+  assert.ok(last(h).includes(p.digest));
+  const detail = card(h);
+  await h.callback(detail.approve, detail.messageId, 1, undefined, 10);
   assert.equal(last(h), text(locale, "reviewApproved"));
-  assert.equal(existsSync(resolve(f.brain, "MEMORY.md")), true);
   assert.equal(h.launches(), 0); assert.equal(existsSync(h.stateFile), false);
 });
 test("review detail formatter renders add, patch, remove and batch cleanly without truncating proposed text", async t => {
@@ -385,6 +388,8 @@ test("chat-deleted during sendMessage, callback ack, or review run prevents deli
   assert.equal(ok(review.show(p.proposalId)).proposal!.status, "pending");
 
   // 3) Race on rv:s: callback: delete chat while answerCallbackQuery is awaiting.
+  const listResult = review.list.bind(review);
+  t.mock.method(review, "list", () => ({ ...listResult(), readOnly: true }));
   await h.message("/review list", 1, "private", 30);
   const showBtn30 = viewButton(h).callback_data, listMsg30 = h.lastId();
   const beforeAckRace = sends(h).length;
@@ -425,7 +430,9 @@ test("reviewShowActions (256 cap), reviewMenus (128 cap), empty list clearing, T
   await h.message("/review show 1", 1, "private", 129);
   assert.ok(last(h).includes(p.digest));
 
-  // 2) reviewShowActions cap at 256: 257 lists evict the first button.
+  // 2) reviewShowActions cap at 256: 257 read-only lists evict the first button.
+  const listResult = review.list.bind(review);
+  t.mock.method(review, "list", () => ({ ...listResult(), readOnly: true }));
   const firstButtons: Array<{ data: string; msgId: number }> = [];
   for (let i = 0; i < 257; i++) {
     await h.message("/review list", 1, "private", 500);
@@ -490,8 +497,8 @@ test("reviewShowActions (256 cap), reviewMenus (128 cap), empty list clearing, T
   await h2.message("/review list");
   const rows20 = keyboardRows(h2);
   assert.equal(rows20.length, 11);
-  assert.equal(rows20.flat().length, 22);
-  assert.equal(rows20.at(-1)![0]!.text, text("zh", "reviewBatchApproveButton", { count: 20 }));
+  assert.equal(rows20.flat().length, 21);
+  assert.equal(rows20.at(-1)![0]!.text, text("zh", "reviewBatchRejectButton"));
   assert.ok(last(h2).includes("20."));
   assert.ok(!last(h2).includes("21."));
 
@@ -534,8 +541,8 @@ for (const locale of ["zh", "en"] as const) test(`three mobile summaries fit one
     assert.ok(formatReviewResult({ kind: "ok", proposal: p }).includes("event-11"));
   }
   const rows = keyboardRows(h);
-  assert.deepEqual(rows.map(r => r.length), [2, 1, 2]);
-  assert.equal(rows[2]![0]!.text, text(locale, "reviewBatchApproveButton", { count: 3 }));
+  assert.deepEqual(rows.map(r => r.length), [2, 1, 1]);
+  assert.equal(rows[2]![0]!.text, text(locale, "reviewBatchRejectButton"));
   const base = f.proposals[0]!;
   for (const hashes of ["#", "##", "###"]) {
     const summary = formatProposalSummary({ ...base, operation: { op: "add", text: `${hashes} ${"😀".repeat(30)}\nbody` } }, 0, locale);
@@ -552,7 +559,8 @@ for (const locale of ["en", "zh"] as const) for (const decision of ["approve", "
     const f = reviewFixture(t); f.archive([f.row("a")]); const review = f.service(); const p = ok(await review.run()).proposals![0]!;
     const h = mockTelegram(t, { review }, "normal", { locale });
     await h.message("/review list"); const c = card(h), rows = keyboardRows(h);
-    assert.deepEqual(rows.map(r => r.map(b => b.text)), [[text(locale, "reviewApproveButton"), text(locale, "reviewRejectButton"), text(locale, "reviewDetailsButton")]]);
+    assert.deepEqual(rows.map(r => r.map(b => b.text)), [[text(locale, "reviewApproveButton"), text(locale, "reviewRejectButton")]]);
+    assert.ok(last(h).includes(formatProposalDetails(p, locale)));
     await Promise.all([h.callback(c[decision], c.messageId), h.callback(c[decision === "approve" ? "reject" : "approve"], c.messageId)]);
     assert.equal(ok(review.show(p.proposalId)).proposal!.status, decision === "approve" ? "approved" : "rejected");
     assert.equal(existsSync(resolve(f.brain, "MEMORY.md")), decision === "approve");
@@ -561,7 +569,7 @@ for (const locale of ["en", "zh"] as const) for (const decision of ["approve", "
     assert.equal(h.launches(), 0); assert.equal(existsSync(h.stateFile), false);
   });
 
-for (const locale of ["en", "zh"] as const) for (const decision of ["approve", "reject"] as const)
+for (const locale of ["en", "zh"] as const) for (const decision of ["reject"] as const)
   test(`batch ${decision} validates chat/topic/message, synchronous opposite-click consumption, replay and receipt: ${locale}`, async t => {
     const f = await mobileBatch(t);
     const h = mockTelegram(t, { review: f.review }, "normal", { locale, hasTopicsEnabled: true, allowedIds: [1, 2] });
@@ -574,13 +582,12 @@ for (const locale of ["en", "zh"] as const) for (const decision of ["approve", "
     await h.callback(c.approve.replace("rv:ba:", "rv:a:"), c.messageId, 1, undefined, 10);
     assert.ok(ok(f.review.list()).proposals!.every(p => p.status === "pending"));
     const approve = t.mock.method(f.review, "approveBatch"), reject = t.mock.method(f.review, "rejectBatch");
-    await Promise.all([h.callback(c[decision], c.messageId, 1, "first", 10), h.callback(c[decision === "approve" ? "reject" : "approve"], c.messageId, 1, "other", 10)]);
+    await Promise.all([h.callback(c[decision], c.messageId, 1, "first", 10), h.callback(c.approve, c.messageId, 1, "other", 10)]);
     await h.callback(c[decision], c.messageId, 1, "replay", 10);
     assert.equal(approve.mock.callCount() + reject.mock.callCount(), 1);
-    assert.ok(ok(f.review.list(true)).proposals!.every(p => p.status === (decision === "approve" ? "approved" : "rejected")));
-    if (decision === "approve") assert.equal(readFileSync(resolve(f.brain, "MEMORY.md"), "utf8"), f.proposals.map(p => p.operation.op === "add" ? p.operation.text : "").join(""));
-    else assert.equal(existsSync(resolve(f.brain, "MEMORY.md")), false);
-    const receipts = sends(h).filter(c => c.payload.text === text(locale, decision === "approve" ? "reviewBatchApproved" : "reviewBatchRejected", { count: 3 }));
+    assert.ok(ok(f.review.list(true)).proposals!.every(p => p.status === "rejected"));
+    assert.equal(existsSync(resolve(f.brain, "MEMORY.md")), false);
+    const receipts = sends(h).filter(c => c.payload.text === text(locale, "reviewBatchRejected", { count: 3 }));
     assert.equal(receipts.length, 1); assert.equal(receipts[0]!.payload.message_thread_id, 10);
     const edits = h.calls.filter(c => c.method === "editMessageReplyMarkup");
     assert.equal(edits.length, 1); assert.equal(edits[0]!.payload.message_id, c.messageId);
@@ -592,7 +599,7 @@ test("batch actions share 128 cap, TTL, topic deletion and dispose lifecycle", a
   const f = await mobileBatch(t), h = mockTelegram(t, { review: f.review }, "normal", { hasTopicsEnabled: true, locale: "en" });
   const cards = [];
   for (let i = 0; i < 129; i++) { await h.message("/review list", 1, "private", 10); cards.push(batchCard(h)); }
-  await h.callback(cards[0]!.approve, cards[0]!.messageId, 1, undefined, 10);
+  await h.callback(cards[0]!.reject, cards[0]!.messageId, 1, undefined, 10);
   assert.equal(ok(f.review.list()).proposals!.length, 3);
   const now = Date.now(), clock = t.mock.method(Date, "now", () => now + 600001), latest = cards.at(-1)!;
   await h.callback(latest.reject, latest.messageId, 1, undefined, 10); clock.mock.restore();
@@ -602,7 +609,7 @@ test("batch actions share 128 cap, TTL, topic deletion and dispose lifecycle", a
   await h.callback(deleted.reject, deleted.messageId, 1, undefined, 20);
   assert.equal(sends(h).length, count); assert.equal(ok(f.review.list()).proposals!.length, 3);
   await h.message("/review list", 1, "private", 30); const disposed = batchCard(h);
-  await h.ui.dispose(); await h.callback(disposed.approve, disposed.messageId, 1, undefined, 30);
+  await h.ui.dispose(); await h.callback(disposed.reject, disposed.messageId, 1, undefined, 30);
   assert.equal(ok(f.review.list()).proposals!.length, 3); assert.equal(existsSync(resolve(f.brain, "MEMORY.md")), false);
 });
 
@@ -614,28 +621,27 @@ for (const mode of ["queued", "running"] as const) test(`batch callbacks do not 
   const entry = turn ? h.manager["watch"]["entries"].get(turn.sessionId) : undefined, activity = entry?.activity;
   const state = readFileSync(h.stateFile), sent = h.sent.length, launches = h.launches();
   await h.message("/review list"); const c = batchCard(h);
-  await h.callback(mode === "queued" ? c.approve : c.reject, c.messageId);
+  await h.callback(c.reject, c.messageId);
   assert.deepEqual(readFileSync(h.stateFile), state); assert.equal(h.sent.length, sent); assert.equal(h.launches(), launches);
   assert.equal(h.manager.snapshot("1").turn, turn);
   if (entry) { assert.equal(entry.activity, activity); assert.equal(entry.recoverySuspended, false); }
 });
 
-for (const locale of ["zh", "en"] as const) test(`batch failures identify item, preserve pending, and never misreport uncertain write: ${locale}`, async t => {
+for (const locale of ["zh", "en"] as const) test(`list cannot approve batches; detail handles conflict and uncertain write: ${locale}`, async t => {
   const f = await mobileBatch(t), h = mockTelegram(t, { review: f.review }, "normal", { locale });
-  const path = resolve(f.brain, "MEMORY.md");
-  await h.message("/review list"); let c = batchCard(h);
-  writeFileSync(path, "external"); await h.callback(c.approve, c.messageId);
-  assert.equal(last(h), text(locale, "reviewBatchFailed", { item: "", reason: text(locale, "reviewBatchConflict") }));
-  assert.equal(readFileSync(path, "utf8"), "external"); assert.equal(ok(f.review.list()).proposals!.length, 3);
-  await h.message("/review list"); c = batchCard(h);
-  const fail = t.mock.method(f.review, "approveBatch", () => ({ kind: "error" as const, error: "budget", message: "budget", failedIndex: 1 }));
+  await h.message("/review list"); const batch = batchCard(h);
+  const approveBatch = t.mock.method(f.review, "approveBatch");
+  await h.callback(batch.approve, batch.messageId);
+  assert.equal(approveBatch.mock.callCount(), 0);
+  await h.callback(viewButton(h).callback_data, h.lastId()); const c = card(h);
+  writeFileSync(resolve(f.brain, "MEMORY.md"), "external");
   await h.callback(c.approve, c.messageId);
-  assert.equal(last(h), text(locale, "reviewBatchFailed", { item: "#2: ", reason: text(locale, "reviewBatchBudget") })); fail.mock.restore();
-  // A real post-write status failure must never claim no write / rollback.
+  assert.equal(last(h), text(locale, "reviewConflict"));
+  assert.equal(ok(f.review.list()).proposals!.length, 3);
   const f2 = await mobileBatch(t), h2 = mockTelegram(t, { review: f2.review }, "normal", { locale });
-  await h2.message("/review list"); c = batchCard(h2);
+  await h2.message("/review show " + f2.proposals[0]!.proposalId); const detail = card(h2);
   const save = t.mock.method(ReviewFiles.prototype, "save", () => { throw new Error("status failure"); });
-  await h2.callback(c.approve, c.messageId); save.mock.restore();
+  await h2.callback(detail.approve, detail.messageId); save.mock.restore();
   assert.equal(last(h2), text(locale, "reviewUncertain")); assert.ok(existsSync(resolve(f2.brain, "MEMORY.md")));
 });
 
@@ -644,12 +650,12 @@ test("batch list filters unsafe/handled items, read-only hides decisions, failur
   const mixed = [{ ...f.proposals[0]!, status: "rejected" as const }, { ...f.proposals[0]!, rationale: "bad\x1b" }, f.proposals[1]!, f.proposals[2]!];
   const list = t.mock.method(f.review, "list", () => ({ kind: "ok" as const, proposals: mixed }));
   await h.message("/review list"); const c = batchCard(h);
-  assert.equal(keyboardRows(h).at(-1)![0]!.text, text("en", "reviewBatchApproveButton", { count: 2 }));
-  const decision = t.mock.method(f.review, "approveBatch", (items: Array<{ proposalId: string; digest: string }>) => {
+  assert.equal(keyboardRows(h).at(-1)![0]!.text, text("en", "reviewBatchRejectButton"));
+  const decision = t.mock.method(f.review, "rejectBatch", (items: Array<{ proposalId: string; digest: string }>) => {
     assert.deepEqual(items, f.proposals.slice(1).map(({ proposalId, digest }) => ({ proposalId, digest })));
     return { kind: "error" as const, error: "no_match", message: "conflict", failedIndex: 1 };
   });
-  await h.callback(c.approve, c.messageId);
+  await h.callback(c.reject, c.messageId);
   assert.equal(last(h), text("en", "reviewBatchFailed", { item: "#4: ", reason: text("en", "reviewBatchContentConflict") })); decision.mock.restore();
   list.mock.mockImplementation(() => ({ kind: "ok" as const, proposals: mixed, readOnly: true }));
   await h.message("/review list"); assert.ok(keyboardRows(h).flat().every(b => b.callback_data.startsWith("rv:s:")));
@@ -670,7 +676,7 @@ for (const failure of ["send-failed", "deleted-during-send"] as const) test(`bat
     return undefined;
   } });
   await h.message("/review list", 1, "private", 10);
-  assert.match(callback, /^rv:ba:/);
+  assert.match(callback, /^rv:br:/);
   await h.callback(callback, h.lastId(), 1, undefined, 10);
   assert.equal(ok(f.review.list()).proposals!.length, 3); assert.equal(existsSync(resolve(f.brain, "MEMORY.md")), false);
 });

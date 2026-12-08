@@ -19,7 +19,7 @@ export function isValidSkillSupportingPath(path: string): boolean {
 export function supportingTextSafe(text: string): boolean {
   return text.isWellFormed() && !text.includes("\0") && !hasUnsafeDisplayControl(text) && !scanMemory(text).length;
 }
-export type SkillScriptWarning = "pipe_to_shell" | "destructive_rm" | "privilege_escalation" | "dynamic_eval" | "network_access";
+export type SkillScriptWarning = "pipe_to_shell" | "destructive_rm" | "privilege_escalation" | "dynamic_eval" | "network_access" | "sensitive_path" | "core_config_write";
 export function scanSkillScriptWarnings(content: string): SkillScriptWarning[] {
   const rules: Array<[SkillScriptWarning, RegExp]> = [
     ["pipe_to_shell", /\|\s*(?:(?:sudo|env)\s+)?(?:ba|z|da|k)?sh\b/i],
@@ -28,7 +28,13 @@ export function scanSkillScriptWarnings(content: string): SkillScriptWarning[] {
     ["dynamic_eval", /\b(?:eval|exec)\s*(?:\(|\s)|\b(?:ba|z)?sh\s+-c\b/],
     ["network_access", /\b(?:curl|wget|ssh|scp|rsync|fetch|requests|urllib|socket)\b|https?:\/\//i],
   ];
-  return rules.filter(([, re]) => re.test(content)).map(([code]) => code);
+  const warnings = rules.filter(([, re]) => re.test(content)).map(([code]) => code);
+  if (/(?:^|[^\w.-])(?:\.env(?:\.[\w.-]+)?|\.ssh|\.aws|\.gnupg|id_rsa|id_ed25519)(?=$|[^\w.-])|\/etc\/shadow\b/im.test(content)) warnings.push("sensitive_path");
+  // Heuristic, not a shell/parser sandbox: write syntax and a core target on the same line.
+  const core = /(?:^|[^\w.-])(?:BOT\.md|MEMORY\.md|AGENTS\.md|CLAUDE\.md|schedules\.json|\.env)(?=$|[^\w.-])/i;
+  const write = /(?:>{1,2}|\.write(?:File(?:Sync)?|_text|_bytes)?\s*\(|\b(?:writeFile(?:Sync)?|appendFile(?:Sync)?)\s*\(|\bopen\s*\([^;\n]*["'][wax][+b]?["']|\b(?:sed|perl)\b[^;\n]*\s-[^\s]*i|\b(?:cp|mv|install|tee)\s)/;
+  if (content.split("\n").some(line => core.test(line) && write.test(line))) warnings.push("core_config_write");
+  return warnings;
 }
 
 function unsafe(): never { throw new Error("unsafe_supporting_file"); }

@@ -46,7 +46,7 @@ const proposalFileSchema = fileInputSchema.extend({
   baseExecutable: z.boolean().optional(),
   previousPreview: z.string().optional(),
   diffSummary: z.string().optional(),
-  warnings: z.array(z.enum(["pipe_to_shell", "destructive_rm", "privilege_escalation", "dynamic_eval", "network_access"])).optional(),
+  warnings: z.array(z.enum(["pipe_to_shell", "destructive_rm", "privilege_escalation", "dynamic_eval", "network_access", "sensitive_path", "core_config_write"])).optional(),
 }).strict();
 export type SkillProposalFile = z.infer<typeof proposalFileSchema>;
 
@@ -59,6 +59,7 @@ const proposalSchema = z.object({
   diffSummary: z.string().max(MAX_SKILL_PROPOSALS_BYTES).optional(),
   previousPreview: z.string().max(MAX_SKILL_FILE_BYTES).optional(),
   files: z.array(proposalFileSchema).min(1).max(32).optional(),
+  regressionWarnings: z.array(z.enum(["content_shrink", "non_ascii_shrink"])).max(2).optional(),
   baseSkillHash: z.union([hex, z.literal("missing")]),
   status: z.enum(["pending", "approved", "rejected", "expired"]),
   digest: hex,
@@ -67,6 +68,18 @@ const proposalSchema = z.object({
 }).strict();
 
 export type SkillProposal = z.infer<typeof proposalSchema>;
+
+/** Compare body code points, excluding frontmatter; warnings never block approval. */
+export function scanSkillRegressionWarnings(before: string, after: string): NonNullable<SkillProposal["regressionWarnings"]> {
+  const body = (text: string) => Array.from(normalizeSkillText(text).replace(/^---\n[\s\S]*?\n---(?:\n|$)/, "").trim());
+  const oldBody = body(before), newBody = body(after), warnings: NonNullable<SkillProposal["regressionWarnings"]> = [];
+  if (oldBody.length < 120) return warnings;
+  if (newBody.length < oldBody.length * 0.75) warnings.push("content_shrink");
+  const nonAscii = (chars: string[]) => chars.filter(ch => ch.codePointAt(0)! > 127).length;
+  const oldNonAscii = nonAscii(oldBody);
+  if (oldNonAscii >= 20 && nonAscii(newBody) < oldNonAscii * 0.75) warnings.push("non_ascii_shrink");
+  return warnings;
+}
 
 const storeSchema = z.object({
   version: z.literal(1),
@@ -619,7 +632,8 @@ function validateProposalFiles(p: Pick<SkillProposal, "action" | "content" | "fi
       if (f.content === undefined) fail();
       validateSupportingContent(f.content);
       const warnings = f.path.startsWith("scripts/") ? scanSkillScriptWarnings(f.content) : [];
-      if (JSON.stringify(f.warnings ?? []) !== JSON.stringify(warnings)) fail();
+      const legacyWarnings = warnings.filter(w => w !== "sensitive_path" && w !== "core_config_write");
+      if (![warnings, legacyWarnings].some(list => JSON.stringify(f.warnings ?? []) === JSON.stringify(list))) fail();
       if (f.action === "update" && (f.diffSummary !== buildSkillDiff(f.previousPreview!, f.content, f.path) ||
         (f.baseHash === hash(f.content) && f.baseExecutable === (f.executable === true)))) fail();
     }
@@ -895,6 +909,7 @@ export class SkillProposalService {
       const disk = readDiskSkill(this.options, name);
       let baseSkillHash: string;
       let diffSummary: string | undefined, previousPreview: string | undefined;
+      let regressionWarnings: SkillProposal["regressionWarnings"];
 
       if (action === "create") {
         if (disk.kind !== "missing") fail("already_exists");
@@ -906,7 +921,10 @@ export class SkillProposalService {
         // Never silently redact or truncate the source of an approval preview.
         const previous = normalizeSkillText(disk.text);
         if (hasUnsafeDisplayControl(previous) || scanMemory(previous).length) fail("unsafe_proposal");
-        if (content !== undefined) diffSummary = buildSkillDiff(previous, content);
+        if (content !== undefined) {
+          diffSummary = buildSkillDiff(previous, content);
+          regressionWarnings = scanSkillRegressionWarnings(previous, content);
+        }
       } else {
         if (disk.kind !== "ok") fail("missing");
         baseSkillHash = disk.hash;
@@ -937,6 +955,7 @@ export class SkillProposalService {
         ...(diffSummary !== undefined ? { diffSummary } : {}),
         ...(previousPreview !== undefined ? { previousPreview } : {}),
         ...(supportingFiles ? { files: supportingFiles } : {}),
+        ...(regressionWarnings?.length ? { regressionWarnings } : {}),
         baseSkillHash, status: "pending", createdAt, expiresAt,
       };
       const proposal: SkillProposal = { ...unsigned, digest: skillProposalDigest(unsigned) };

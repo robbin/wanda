@@ -31,6 +31,17 @@ export function formatProposalOpBadge(operation: ProposalOperation, locale: Loca
   return opNames[locale][operation.op];
 }
 
+function warningText(proposal: ReviewProposal, locale: Locale): string {
+  const lines: string[] = [];
+  if (proposal.ungroundedTokens?.length) lines.push((locale === "zh"
+    ? "事实引用待核验（输入与原记忆中未找到）：" : "References need verification (not found in input or existing memory): ") +
+    proposal.ungroundedTokens.map(escapeUnsafeDisplayText).join(", "));
+  if (proposal.largeDeletion !== undefined) lines.push(locale === "zh"
+    ? `MEMORY.md 净删减约 ${proposal.largeDeletion}%，请核对是否丢失重要信息。`
+    : `MEMORY.md net deletion is about ${proposal.largeDeletion}%; check for lost information.`);
+  return lines.length ? (locale === "zh" ? "核验预警（非阻断，请重点审阅）：\n" : "Verification warnings (non-blocking; review carefully):\n") + lines.join("\n") : "";
+}
+
 export function formatProposalSummary(proposal: ReviewProposal, index: number, locale: Locale): string {
   const badge = formatProposalOpBadge(proposal.operation, locale);
   const shortId = proposal.proposalId.slice(0, 8);
@@ -42,7 +53,7 @@ export function formatProposalSummary(proposal: ReviewProposal, index: number, l
   const heading = operations.flatMap(op => op.op === "patch" ? [op.text, op.oldText] : [op.op === "remove" ? op.oldText : op.text])
     .map(text => /^ {0,3}#{1,3}[\t ]+([^\n]+)$/m.exec(text)?.[1]).find(Boolean);
   const section = heading ? compact(heading.replace(/[\t ]+#+[\t ]*$/, ""), 24) : "";
-  return `${index + 1}. [${badge}] MEMORY.md${section ? ` · ${section}` : ""} · #${shortId}\n${compact(proposal.rationale, 140)}`;
+  return `${index + 1}. [${badge}] MEMORY.md${section ? ` · ${section}` : ""} · #${shortId}\n${compact(proposal.rationale, 140)}${warningText(proposal, locale) ? "\n" + warningText(proposal, locale) : ""}`;
 }
 
 function formatSingleOperation(op: MemoryOperation, locale: Locale): string {
@@ -89,6 +100,8 @@ export function formatProposalDetails(
     : (locale === "zh" ? `${opNames.zh[proposal.operation.op]}记忆（${proposal.operation.op}）` : `${opNames.en[proposal.operation.op]} memory (${proposal.operation.op})`);
 
   const sections: string[] = [];
+  const warnings = warningText(proposal, locale);
+  if (warnings) sections.push(warnings);
   if (unsafe) {
     sections.push(locale === "zh"
       ? "安全提示：该提案包含不允许的控制字符，已转义显示并禁用审批，请在本机核查。"
