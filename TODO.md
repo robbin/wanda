@@ -111,6 +111,10 @@
   - [x] 技能修订防退化与脚本风险扩展：原位更新旧正文 ≥120 字符缩水超 25% 或 ≥20 非 ASCII 字符缩水超 25% 触发非阻断防退化预警；配套脚本扫描新增 `sensitive_path`（敏感凭据路径）与 `core_config_write`（核心配置写入）提示，保持旧 pending 提案摘要兼容。
   - [x] `/review` 事实引用核验与 Telegram 详情审批收紧：本地核验拟写入的 URL、路径与有意义数字／版本／日期并标注未在输入与原记忆中找到的条目（最多 6 项），原记忆 ≥200 字节且净删减超 20% 触发大比例删除预警；Telegram 单条待审提案直接展示完整 diff 卡片，多条列表移除盲目「全部批准」按钮并拒绝伪造批量批准回调（底层／CLI 批量批准接口保留）。
   - [x] 双语文档承诺口径校准：同步更新 `PHILOSOPHY`、`README` 与 `docs/reference` 中英文版本，明确历史归档范围、交互 `memory_write` 与离线 `/review` 的审批分工、同 OS 用户下进程隔离边界与自动复盘纵深防护口径。
+- [x] 可选个人知识库绑定（`KNOWLEDGE_ROOT` 第一阶段，详见 [docs/knowledge-workspace-design.md](docs/knowledge-workspace-design.md)）
+  - [x] 配置与完全向下兼容：新增可选环境变量 `KNOWLEDGE_ROOT`（留空时 100% 沿用 `DEFAULT_CWD`，首轮字节零变化）；校验目录存在性、白名单、状态与敏感路径隔离、同目录归一化且绝不自动建目录，`wanda doctor` 同步校验。
+  - [x] 默认工作目录与 `/cwd reset`：新聊天、`/topic new` 与未指定 `job.cwd` 的 Cron 任务默认工作目录使用 `KNOWLEDGE_ROOT ?? DEFAULT_CWD`，支持 `/cwd reset` 重置并在 `/cwd`、`/status` 清晰展示；Bot 运行资产（`BOT.md`、`MEMORY.md`、`history/`、`schedules.json`）仍留在私有大脑目录，不污染知识库。
+  - [x] 双层技能只读协同与 Paseo 去重：Telegram `/skills`、`/skills <name>`、`/skills use`、遥测统计、`/skills audit` 及跨目录技能索引统一覆盖 Bot 私有技能与 `<KNOWLEDGE_ROOT>/.agents/skills/`（同名以 Bot 优先、跳过 `_shared` 等辅助目录）；Paseo `acp-proxy` 保留宿主 `cwd`，在知识库内不重复注入知识库技能，跨目录时按需提供索引；提案写入与回滚账本保持严格限定在 Bot 私有目录。
 
 ## 下一阶段 · 第一梯队：通用多角色底座与高频交互体验升级
 
@@ -118,6 +122,7 @@
 
 - [ ] Multi-profile 基础架构（一 profile 一独立 Node 进程）
   - 建立清晰的 profile 目录约定（共享 `~/.wanda/app` 运行时，每个 profile 独立隔离 `.env`、`BOT.md`、`MEMORY.md`、`state/`、`workspace/` 与默认工作目录），单 Bot 默认目录 `~/.wanda` 保持 100% 向下兼容，不使用多角色时零心智负担。
+  - 承接 [docs/knowledge-workspace-design.md](docs/knowledge-workspace-design.md) 第二阶段：允许多个 profile 各自隔离私有大脑的同时共同绑定同一个可选个人知识库（`KNOWLEDGE_ROOT`），并按角色声明关注子域（`DOMAIN_PATHS`）与挂载的知识库技能子集，避免无关技能分散注意力。
   - 每个 profile 对应一个独立 Node 进程与独立用户服务单元（`launchd` / `systemd`），利用操作系统进程边界天然隔离 Token、记忆、会话、审批与 Cron 状态，避免单进程多租户串台风险；单 profile 重启不影响其他 Bot 正在运行的任务（同时诚实界定：同 OS 用户下不构成 OS 级文件系统沙箱）。
   - 提供统一的 CLI 编排能力（`wanda profile create/list/remove`、`wanda -p <name> <cmd>`、`wanda status|start|stop|restart|doctor --all`、`wanda update` 自动滚动重启已运行 profile），并在 `doctor --all` 中检测重复 Bot Token 或状态路径冲突。
   - 运维韧性补齐：`wanda doctor` 支持 `--quiet-if-clean`（无异常输出 `[[NO_NOTIFY]]`，便于复用现有 Cron 作为巡检 preflight）；后台常驻服务加入重启循环熔断器（5 分钟内连续 3 次异常重启暂停自动恢复）与 `(pid, start_time)` 进程指纹校验，避免 PID 复用误杀。

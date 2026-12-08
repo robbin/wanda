@@ -161,6 +161,7 @@ wanda mcp
 | [docs/reference.zh-CN.md](./docs/reference.zh-CN.md) | 全部功能规格、环境变量表、ACP 代理与后台运维细则 |
 | [TODO.md](./TODO.md) | 已完成里程碑与第一、第二梯队演进清单 |
 | [docs/memory-design.md](./docs/memory-design.md) | 记忆治理、历史 schema v2 与增量复盘详细设计 |
+| [docs/knowledge-workspace-design.md](./docs/knowledge-workspace-design.md) | 可选个人知识库绑定（`KNOWLEDGE_ROOT`）、资产分工与多角色子域挂载设计 |
 
 ## 安全边界与开发测试
 

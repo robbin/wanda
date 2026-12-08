@@ -1,0 +1,81 @@
+# Wanda 知识库绑定与资产分工设计（Knowledge Workspace Binding）
+
+[返回 README](../README.zh-CN.md) · [产品设计哲学](../PHILOSOPHY.zh-CN.md) · [演进路线](../TODO.md) · [记忆治理设计](./memory-design.md)
+
+## 问题背景：为什么 Bot 大脑和个人知识库必须“解耦又绑定”
+
+在长期使用 AI 的过程中，重度用户往往已经拥有一座独立维护的个人知识库（例如基于 Obsidian + Syncthing 的 `~/Workspace`，沉淀了领域笔记、项目资料、客户记录、写作素材、核心思想文档，以及围绕这些目录打磨的 `.agents/skills/` 专属工作流技能）。
+
+如果直接把 Wanda 的运行目录（`DEFAULT_CWD`）指向个人知识库，或者让两者完全隔离，各自都会出现明显问题：
+
+1. 直接合并的代价：Wanda 的 `history/YYYY-MM.jsonl`、`schedules.json`、`BOT.md`、`MEMORY.md` 会混入 Obsidian 与 Syncthing 同步目录；一旦演进到 Multi-profile 多角色架构，多个 Bot 的运行状态与记忆更不可能混写在同一个知识库根目录里。
+2. 完全隔离的代价：默认工作目录停在 `~/.wanda/workspace` 时，每次在 Telegram 聊业务、写作、理财或客户都要先手敲 `/cwd ~/Workspace`；Wanda 的 `/skills`、`/skills use`、使用遥测和 `/skills audit` 也完全看不见个人知识库 `.agents/skills/` 里已有的十几个领域技能。
+
+因此，Wanda 采用「大脑私有、知识库显式绑定」的架构：两者物理目录分离、职责清晰，同时通过轻量配置把它们有机接在一起。
+
+## 核心架构：两层目录与完全向下兼容
+
+```text
+~/.wanda/[profiles/<name>/]                 ~/Workspace（可选 KNOWLEDGE_ROOT）
+├── .env              # 凭据与配置          ├── AGENTS.md           # 知识库规范
+├── state/            # 锁、账本、运行态     ├── 个人哲学.md / 商业战略.md
+└── workspace/        # Bot 私有大脑         ├── CRM / Wealth / Writing / LifeOS / ...
+    ├── BOT.md        # 性格、偏好与红线     └── .agents/skills/   # 领域工作流技能
+    ├── MEMORY.md     # 16 KiB 跨会话记忆        ├── ingest / save / query / lint
+    ├── history/      # 脱敏对话归档             ├── crm / wealth-planning
+    ├── schedules.json                           └── create-article / create-x / ...
+    └── .agents/skills/  # Bot 私有技能
+```
+
+### 默认兼容原则（无知识库用户零负担）
+
+- `KNOWLEDGE_ROOT` 是完全可选的环境变量，默认留空。
+- 未配置 `KNOWLEDGE_ROOT` 时，Wanda 的所有行为 100% 保持原样：默认工作目录、Cron 默认执行目录与技能发现仍指向 Bot 自己的 `DEFAULT_CWD`（`~/.wanda/workspace`），首轮提示词不增加任何额外字节。
+- 仅在用户显式配置 `KNOWLEDGE_ROOT`（例如 `KNOWLEDGE_ROOT=~/Workspace`）时，才启用解耦绑定模式；若 `KNOWLEDGE_ROOT` 指向的路径与 `DEFAULT_CWD` 规范化后相同，自动退化为单目录模式避免重复扫描。
+
+### 个人资产归属边界表
+
+| 归属位置 | 存放什么 | 治理与同步方式 |
+| --- | --- | --- |
+| 个人知识库（`KNOWLEDGE_ROOT`，例如 `~/Workspace`） | 领域笔记与长期知识（客户、财富、写作、生活、项目、研究）、核心思想文档、正式作品、围绕知识库与业务的领域技能（`<KNOWLEDGE_ROOT>/.agents/skills/`） | 用户的长期知识真相；由 Obsidian 可视化浏览手改、Syncthing 跨端同步，可被多个 Wanda Bot 按域共享挂载 |
+| Bot 私有大脑（`DEFAULT_CWD`，例如 `~/.wanda/workspace`） | 角色身份与红线（`BOT.md`）、跨会话交互沉淀的长期事实与偏好（`MEMORY.md`）、脱敏对话归档（`history/`）、定时任务（`schedules.json`）、持久待办与收件箱、Bot 自身交互技能（如 `skill-manager`） | 由 Wanda 独立管理与权限隔离（`0700`/`0600`），不污染 Obsidian 与网盘同步目录 |
+
+### 与主题／项目记忆（`memory/<topic>.md`）的配合关系
+
+- 凡是个人知识库（`KNOWLEDGE_ROOT`）里已经落盘维护的领域目录与文档（如客户、理财、写作、软件项目），知识库文档就是唯一真相来源：Wanda 只通过目录上下文与技能按需读取和引用，绝不把整份内容复制进 `MEMORY.md` 或 `memory/<topic>.md` 制造双份冲突。
+- `MEMORY.md` 保持 16 KiB 精简，只放跨场景的交互偏好与全局稳定事实；未来的 `memory/<topic>.md` 只承接那些尚未建入个人知识库的轻量临时主题。
+
+## 第一阶段（立即可用）：单 Bot 知识库绑定
+
+第一阶段以最小改动直接打通单 Bot（Telegram + Paseo `acp-proxy`）与个人知识库的日常协同：
+
+1. 配置与安全校验
+   - 在 `~/.wanda/.env` 增加可选 `KNOWLEDGE_ROOT`（必须已存在且为目录、位于 `ALLOWED_CWD_ROOTS` 白名单内、不得包含 `STATE_FILE`、不得命中敏感路径或受保护状态路径）。
+   - `wanda doctor` 在配置了 `KNOWLEDGE_ROOT` 时自动核验上述约束，未配置时静默跳过。
+2. 默认工作目录切换与 `/cwd reset`
+   - 新会话、Telegram `/topic new` 以及未指定 `job.cwd` 的 Cron 任务，默认工作目录自动取 `KNOWLEDGE_ROOT ?? DEFAULT_CWD`，使底层 `agy` / `pi` 启动即站在个人知识库中，原生发现知识库的 `AGENTS.md` 与 `.agents/skills/`。
+   - 支持 `/cwd reset` 将当前聊天或话题一键重置回有效默认目录；`/cwd` 与 `/status` 清晰展示知识库绑定状态。
+   - 用户的显式 `/cwd <path>` 与 Cron 任务的显式 `job.cwd` 优先级不变。
+3. 首轮指令注入与跨目录技能索引（Telegram + Paseo 同步）
+   - 首轮指令注入精简的知识库绑定说明，明确 `BOT.md`/`MEMORY.md`/`history/`/`schedules.json` 归属大脑目录、领域笔记与产出归属知识库。
+   - 切到其他代码仓库（例如 `~/Code/...` 或在 Paseo 打开项目）时，跨目录技能索引自动合并 Bot 私有技能与知识库技能（共享 30 条 / 4 KiB 预算，同名以 Bot 优先，标注 `[knowledge]` 来源与精确 `SKILL.md` 路径）；当前就在 `KNOWLEDGE_ROOT` 中时依赖底层原生发现，不重复注入。
+4. 双层技能只读发现、调用、遥测与审计
+   - Telegram `/skills`、`/skills <name>`、`/skills use <name> [task]` 同时覆盖 Bot 私有技能与 `<KNOWLEDGE_ROOT>/.agents/skills/`（按现有 `SKILL_NAME_PATTERN` 自动忽略 `_shared` 等辅助目录，同名以 Bot 优先，展示来源标签）。
+   - 技能使用遥测（`skill-usage.json`）与 `/skills audit` 同步覆盖两层技能，帮助及时发现高频技能与闲置／断链技能。
+   - 写入安全边界：`seedSkillManager` 与 `SkillProposalService`（提案写入、快照与回滚）在第一阶段继续严格限定于 Bot 私有大脑目录，避免与 Syncthing／Obsidian 产生并发写竞争；知识库技能的修改仍按原有约定经用户显式确认在工作区内进行。
+
+## 典型日常工作流（立刻激活知识库资产）
+
+第一阶段落地并在 `~/.wanda/.env` 配好 `KNOWLEDGE_ROOT=~/Workspace` 后，手机 Telegram 即可成为个人知识库的随身控制台：
+
+1. 碎片一键采集（Telegram → `ingest` / `save`）：随手转发链接、帖子、截图或语音转文字灵感给 Wanda，调用知识库采集技能按既有规范整理打标签、直接落盘到 `Notes/`、`Thoughts/` 或 `Knowledge/`。
+2. 随时随地查自己沉淀的资产（Telegram → `query` / `crm`）：出门或写稿前直接在手机提问，Bot 检索知识库原笔记作答，不再从零回忆。
+3. 后台知识库园丁（Cron + `lint` + `[[NO_NOTIFY]]`）：配置一条每周只读巡检任务调用知识库 `lint` 技能检查断链与未归类草稿，干净即静默，发现异常才推送 Telegram 摘要。
+
+## 第二阶段（与 Multi-profile 协同演进）
+
+等第一梯队的 Multi-profile（一 profile 一进程）落地后，在此基础上平滑扩展三个轻配置，让同一座个人知识库成为多个专长 Bot 的共享底座：
+
+1. 按知识库子域划分 Bot 专长（`DOMAIN_PATHS`）：例如财务／客户 Bot 重点聚焦 `Wealth/`、`CRM/`、`Consulting/`；写作 Bot 聚焦 `Writing/`、`Thoughts/`、`Notes/`；生活 Bot 聚焦 `LifeOS/`、`Notes/`；主 Bot 全域可读并挂载顶层锚点文件（如 `个人哲学.md`、`商业战略.md`）。
+2. 按角色挂载技能子集（`KNOWLEDGE_SKILLS` 白名单/过滤）：每个专长 Bot 仅在首轮索引与 `/skills` 中聚焦挂载与其职责相关的知识库技能（如写作 Bot 挂 `create-*` + `query`，财务 Bot 挂 `crm` + `wealth-planning`），减少无关技能对模型注意力的干扰。
+3. 对话资产三分流沉淀：结合未来的 `/review` 与统一收件箱 `/inbox`，把对话产出清晰分流——个人交互偏好进 `MEMORY.md`，领域知识与业务记录归入 `KNOWLEDGE_ROOT` 对应目录，通用可复用流程沉淀为技能。

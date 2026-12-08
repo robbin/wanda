@@ -161,6 +161,7 @@ Full environment variables, service options, and migration steps from `agy-teleg
 | [docs/reference.md](./docs/reference.md) | Complete feature specs, environment variables, ACP proxy, and service ops |
 | [TODO.md](./TODO.md) | Delivered milestones and prioritized Tier 1 / Tier 2 roadmap |
 | [docs/memory-design.md](./docs/memory-design.md) | Detailed design for memory governance, history schema v2, and review flow |
+| [docs/knowledge-workspace-design.md](./docs/knowledge-workspace-design.md) | Optional knowledge workspace binding (`KNOWLEDGE_ROOT`), asset boundaries, and multi-profile domain mounting |
 
 ## Security & Development
 
