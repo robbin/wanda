@@ -114,7 +114,7 @@
 - [x] 可选个人知识库绑定（`KNOWLEDGE_ROOT` 第一阶段，详见 [docs/knowledge-workspace-design.md](docs/knowledge-workspace-design.md)）
   - [x] 配置与完全向下兼容：新增可选环境变量 `KNOWLEDGE_ROOT`（留空时 100% 沿用 `DEFAULT_CWD`，首轮字节零变化）；校验目录存在性、白名单、状态与敏感路径隔离、同目录归一化且绝不自动建目录，`wanda doctor` 同步校验。
   - [x] Bot 层外挂与 `/cwd reset`：新聊天、`/topic new` 与未指定 `job.cwd` 的 Cron 任务默认工作目录继续保持在 `DEFAULT_CWD`（避免日常杂活污染 Obsidian／Syncthing 知识库），`/cwd reset` 重置回 `DEFAULT_CWD` 并在 `/cwd`、`/status` 分别展示 `默认目录` 与 `知识库目录`；Bot 运行资产（`BOT.md`、`MEMORY.md`、`history/`、`schedules.json`）仍留在私有大脑目录。
-  - [x] 双层技能只读协同与 Paseo 去重：Telegram `/skills`、`/skills <name>`、`/skills use`、遥测统计、`/skills audit` 及跨目录技能索引统一覆盖 Bot 私有技能与 `<KNOWLEDGE_ROOT>/.agents/skills/`（同名以 Bot 优先、跳过 `_shared` 等辅助目录）；Paseo `acp-proxy` 保留宿主 `cwd`，在知识库内不重复注入知识库技能，跨目录时按需提供索引；提案写入与回滚账本保持严格限定在 Bot 私有目录。
+  - [x] 双层技能只读协同、直达斜杠命令与 Paseo 去重：Telegram `/skills`、`/skills <name>`、`/skills use`、遥测统计、`/skills audit` 及跨目录技能索引统一覆盖 Bot 私有技能与 `<KNOWLEDGE_ROOT>/.agents/skills/`（同名以 Bot 优先、跳过 `_shared` 等辅助目录）；符合规则的技能自动注册进 Telegram `/` 补全菜单（`-` 映射为 `_`），支持直接 `/<技能名> [任务]` 一键调用并在引用回复时自动附带原消息上下文；Paseo `acp-proxy` 保留宿主 `cwd`，在知识库内不重复注入知识库技能，跨目录时按需提供索引；提案写入与回滚账本保持严格限定在 Bot 私有目录。
 
 ## 下一阶段 · 第一梯队：通用多角色底座与高频交互体验升级
 

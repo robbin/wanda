@@ -58,8 +58,9 @@
 3. 首轮指令注入与跨目录技能索引（Telegram + Paseo 同步）
    - 首轮指令注入精简的知识库绑定说明，明确 `BOT.md`/`MEMORY.md`/`history/`/`schedules.json` 归属大脑目录、领域笔记与产出归属知识库。
    - 切到其他代码仓库（例如 `~/Code/...` 或在 Paseo 打开项目）时，跨目录技能索引自动合并 Bot 私有技能与知识库技能（共享 30 条 / 4 KiB 预算，同名以 Bot 优先，标注 `[knowledge]` 来源与精确 `SKILL.md` 路径）；当前就在 `KNOWLEDGE_ROOT` 中时依赖底层原生发现，不重复注入。
-4. 双层技能只读发现、调用、遥测与审计
+4. 双层技能只读发现、直达斜杠命令、遥测与审计
    - Telegram `/skills`、`/skills <name>`、`/skills use <name> [task]` 同时覆盖 Bot 私有技能与 `<KNOWLEDGE_ROOT>/.agents/skills/`（按现有 `SKILL_NAME_PATTERN` 自动忽略 `_shared` 等辅助目录，同名以 Bot 优先，展示来源标签）。
+   - 符合 Telegram 规则的 Bot 与知识库技能（短横线 `-` 自动映射为下划线 `_`，排除 `skill-manager`、内置命令冲突项及超 32 字符名称）会在启动时自动注册进 Telegram `/` 补全菜单，支持直接发送 `/<技能名> [任务]` 一键调用，长按引用消息回复技能命令时自动附带被引用原文上下文（优先级：内置命令 > 原生后端命令 > 技能命令）。
    - 技能使用遥测（`skill-usage.json`）与 `/skills audit` 同步覆盖两层技能，帮助及时发现高频技能与闲置／断链技能。
    - 写入安全边界：`seedSkillManager` 与 `SkillProposalService`（提案写入、快照与回滚）在第一阶段继续严格限定于 Bot 私有大脑目录，避免与 Syncthing／Obsidian 产生并发写竞争；知识库技能的修改仍按原有约定经用户显式确认在工作区内进行。
 

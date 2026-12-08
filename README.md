@@ -123,13 +123,13 @@ pnpm build && pnpm start    # or `pnpm dev`
 | `/model`, `/effort`, `/mode` | `[value]` | Switch model, thinking level, or execution mode (`default`, `accept-edits`, `auto`, `plan`) |
 | `/sessions`, `/resume` | `[all]` / `<# or ID>` | Browse recent sessions and resume one |
 | `/cancel` | | Cancel the active turn |
-| `/cwd` | `[path]` | View or set the default working directory for future sessions |
+| `/cwd` | `[path \| reset]` | View, change, or reset the default working directory for future sessions |
 | `/status`, `/usage`, `/compact` | `[instructions]` | Inspect status/context, check `agy` quota windows, or compact context |
 | `/topic` | `[new/rename] <name>` / `delete [force]` | Manage Telegram private-chat topics (Threaded Mode) |
 | `/send` | `<path> [\| caption]` | Fetch a local file or media (up to 50MB) without interrupting a turn |
 | `/commands` | | List native commands advertised by the active session (e.g. `/swarm`, `/plan`) |
 | `/memory`, `/history`, `/review` | `[subcommand]` | Inspect `MEMORY.md`, search local archives, or review/approve memory proposals |
-| `/skills` | `[audit \| name \| draft \| use \| proposals \| history \| rollback]` | Browse, invoke, propose, approve, audit, or roll back Bot skills |
+| `/skills` | `[audit \| name \| draft \| use \| proposals \| history \| rollback]` | Browse, invoke, propose, approve, audit, or roll back Bot & optional `KNOWLEDGE_ROOT` skills; eligible skills also register in Telegram's `/` menu as direct `/<skill> [task]` shortcuts |
 | `/cron` | `[show \| approve \| on \| off \| run \| cancel \| resend \| discard \| ack \| kv]` | Manage scheduled tasks, pending deliveries, incidents, and job KV |
 | `/help` | | Show command help |
 

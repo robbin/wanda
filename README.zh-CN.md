@@ -123,13 +123,13 @@ pnpm build && pnpm start    # 调试可直接 pnpm dev
 | `/model`、`/effort`、`/mode` | `[值]` | 切换模型、思考强度或执行模式（`default`、`accept-edits`、`auto`、`plan`） |
 | `/sessions`、`/resume` | `[all]` / `<序号或ID>` | 查看近期会话并一键恢复 |
 | `/cancel` | | 取消当前运行中的任务 |
-| `/cwd` | `[path]` | 查看或修改下次新会话的默认工作目录 |
+| `/cwd` | `[path \| reset]` | 查看、修改或重置下次新会话的默认工作目录 |
 | `/status`、`/usage`、`/compact` | `[说明]` | 查看状态与上下文占用、查询 `agy` 额度窗口或压缩上下文 |
 | `/topic` | `[new/rename] <名称>` / `delete [force]` | 管理 Telegram 私聊话题（Threaded Mode） |
 | `/send` | `<path> [\| caption]` | 拉取 50MB 内本地文件或媒体，不打断运行中的任务 |
 | `/commands` | | 查看当前会话公布的原生命令（如 `/swarm`、`/plan`） |
 | `/memory`、`/history`、`/review` | `[子命令]` | 本地只读查看 `MEMORY.md`、检索历史归档或复盘审批记忆提案 |
-| `/skills` | `[audit \| name \| draft \| use \| proposals \| history \| rollback]` | 查看、调用、起草、审批、巡检或回滚 Bot 技能 |
+| `/skills` | `[audit \| name \| draft \| use \| proposals \| history \| rollback]` | 查看、调用、起草、审批、巡检或回滚 Bot 及可选 `KNOWLEDGE_ROOT` 知识库技能；符合规则的技能也会自动注册到 Telegram `/` 菜单并支持 `/<技能名> [任务]` 直达调用 |
 | `/cron` | `[show \| approve \| on \| off \| run \| cancel \| resend \| discard \| ack \| kv]` | 管理定时任务、待补发结果、故障告警与任务 KV |
 | `/help` | | 查看全部命令与使用说明 |
 
