@@ -16,6 +16,15 @@ Models turn over every few months. Agent CLIs and chat clients will keep changin
 
 Wanda exists for one reason: to capture, protect, and continuously compound this personal data asset in a form that stays clean, transparent, and completely yours.
 
+### Two Layers of Personal Data Assets
+
+With optional knowledge workspace binding (`KNOWLEDGE_ROOT`), the personal data assets Wanda serves naturally divide into two complementary layers:
+
+1. Layer 1 — Bot runtime assets: long-term memory, redacted conversation history, self-evolving skills, credentials and boundaries, and recurring schedules. This layer accumulates automatically through daily use with minimal manual upkeep.
+2. Layer 2 — Personal knowledge base: deeper personal context, contacts, tasks, client records, original writing, reading notes, and domain research. Here you design the directory structure, supply materials, and author the knowledge base's `AGENTS.md` and domain skills; the bot reads those rules on demand to get work done and actively helps maintain the vault alongside you.
+
+Keeping the two layers physically separate yet seamlessly connected turns a chat bridge into a true personal bot that stewards your long-term assets.
+
 ## The Three-Layer Split: Focus Everything on the Middle Layer
 
 To protect that long-term asset, Wanda does not spend energy building UI/UX, nor does it reinvent an agent loop. It focuses strictly on doing the personal bot hub in the middle exceptionally well:
@@ -42,7 +51,8 @@ With the fast-moving outer layers delegated to specialized tools, Wanda invests 
 - Self-evolving bot skills: proposal-first drafting, supporting scripts and references, usage telemetry, read-only audits, and content-addressed snapshot rollback.
 - Per-role credentials and safety boundaries: strict state/workspace separation, path allowlists, sensitive-file guards, and full-digest confirmation flows.
 - Proactive schedules and event response: isolated Cron jobs, zero-cost preflight filtering, per-job KV state, decoupled delivery, durable tasks, and local event triggers.
-- Heterogeneous multi-bot collaboration (roadmap): independent per-profile bots powered by different agent backends and models, delegating tasks to each other by strength—and even holding multi-bot conversations.
+- Optional knowledge workspace integration: mount an existing local knowledge base via `KNOWLEDGE_ROOT` while keeping the default working directory private; automatically surface knowledge skills as direct Telegram `/<skill>` slash commands and follow the vault's `AGENTS.md` on demand.
+- Heterogeneous multi-bot collaboration (roadmap): multi-bot + multi-model (`agy` + `pi`) + per-subdomain knowledge binding forms a personal super-assistant team. Each bot runs in its own process, pairs with a chosen model, and focuses on a chosen slice of the knowledge base (for example, a writing bot on DeepSeek bound to a writing folder, a consulting bot on GPT bound to a consulting folder, an investing bot on a local model bound to a wealth folder, and a main bot on Gemini bound to the full vault—purely illustrative scenarios; roles, models, and directory bindings are completely flexible rather than fixed templates).
 
 ## Why Build a Custom Personal Bot System
 
