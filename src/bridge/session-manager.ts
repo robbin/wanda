@@ -67,6 +67,24 @@ export interface AvailableCommand { name: string; description?: string }
 const RESERVED_COMMANDS = new Set([
   "help", "new", "cancel", "cwd", "status", "model", "effort", "mode", "sessions", "resume", "usage", "send", "commands", "topic", "memory", "history", "skills", "cron", "review",
 ]);
+const BRAIN_MCP_SERVER_NAME = "wanda-brain";
+const BRAIN_READ_ONLY_TOOLS = new Set(["memory_read", "session_search"]);
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+function matchReadOnlyBrainTool(toolCall: PermissionRequest["toolCall"]): "memory_read" | "session_search" | undefined {
+  const { name, kind, title, rawInput, args } = toolCall as Record<string, unknown>;
+  if (name !== "call_mcp_tool" || kind !== "execute" || !isRecord(rawInput)) return undefined;
+  const { ServerName, ToolName, Arguments } = rawInput;
+  if (ServerName !== BRAIN_MCP_SERVER_NAME || typeof ToolName !== "string" || !BRAIN_READ_ONLY_TOOLS.has(ToolName)) return undefined;
+  if (title !== `MCP Tool ${ToolName}`) return undefined;
+  if (Arguments !== undefined && !isRecord(Arguments)) return undefined;
+  if (args !== undefined) {
+    if (!isRecord(args) || args.ServerName !== BRAIN_MCP_SERVER_NAME || args.ToolName !== ToolName) return undefined;
+    if (args.Arguments !== undefined && !isRecord(args.Arguments)) return undefined;
+  }
+  return ToolName as "memory_read" | "session_search";
+}
 interface Runtime {
   state: ChatState; loaded: boolean; options: AcpConfigOption[]; version: number; tracker: TurnTracker;
   archiveOrigin: HistoryOrigin; // Original turn source; retained for automatic continuation, never persisted.
@@ -868,6 +886,15 @@ export class SessionManager {
       this.emit({ kind: "question-end", chatKey, question: q });
     }
   }
+  private autoApproveReadOnlyBrainOption(req: PermissionRequest): PermissionRequest["options"][number] | undefined {
+    if (this.config.mcpEnabled === false) return undefined;
+    const toolName = matchReadOnlyBrainTool(req.toolCall);
+    if (!toolName) return undefined;
+    if (toolName === "session_search" && this.config.historyArchiveEnabled === false) return undefined;
+    // Only ever select a single unambiguous allow_once option; never fall back to allow_always.
+    const allowOnce = req.options.filter(o => o.kind === "allow_once");
+    return allowOnce.length === 1 ? allowOnce[0] : undefined;
+  }
   private permission(req: PermissionRequest): void {
     const match = this.findSession(req.sessionId);
     const isolated = !match ? this.isolated.get(req.sessionId) : undefined;
@@ -881,6 +908,12 @@ export class SessionManager {
       void this.client.respondPermission(req.rpcId, { outcome: "cancelled" }).catch(() => {}); return;
     }
     const [chatKey, r] = match;
+    const autoApproveOption = this.autoApproveReadOnlyBrainOption(req);
+    if (autoApproveOption) {
+      this.watch.activity(req.sessionId, this.busy(r));
+      void this.client.respondPermission(req.rpcId, { outcome: "selected", optionId: autoApproveOption.optionId }).catch(() => {});
+      return;
+    }
     let token: string;
     do { token = randomBytes(4).toString("hex"); } while (this.approvals.has(token));
     // Only show selected, useful fields. Unknown/nested values may contain credentials.

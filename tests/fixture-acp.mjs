@@ -111,6 +111,7 @@ if (mode.startsWith("usage-")) {
       const permission = permissions.get(id);
       if (permission) {
         permissions.delete(id); trace.push({ method: "permission-response", result: frame.result });
+        if (permission.finish === false) return;
         if (frame.result?.outcome?.outcome === "cancelled") stop(permission.sessionId);
         else if (mode !== "human-response-hold") {
           update(permission.sessionId, {
@@ -179,6 +180,14 @@ if (mode.startsWith("usage-")) {
       questions.set(requestId, { sessionId: params.sessionId, finish: false });
       send({ id: requestId, method: "elicitation/create", params: { sessionId: params.sessionId, mode: params.mode ?? "form",
         message: params.message ?? "Fixture question", requestedSchema: params.schema ?? schemaFor(params.kind ?? "single") } });
+      response(id, {});
+    }
+    else if (method === "test/permission") {
+      const requestId = params.rpcId;
+      permissions.set(requestId, { sessionId: params.sessionId, finish: false });
+      send({ id: requestId, method: "session/request_permission", params: {
+        sessionId: params.sessionId, toolCall: params.toolCall, options: params.options,
+      } });
       response(id, {});
     }
     else if (method === "test/finish") {
