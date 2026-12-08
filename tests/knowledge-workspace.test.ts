@@ -340,3 +340,43 @@ test("doctor checks configured knowledge existence/type/isolation, stays silent 
   }
   assert.equal(existsSync(resolve(h.root, "missing")), false);
 });
+
+test("skills work as direct Telegram slash commands, carry reply context, and register in menu without colliding", async t => {
+  const h = mockTelegram(t, {}, "normal", { knowledgeWorkspace: true, languageCode: "zh", sessionInstructions: true });
+  const knowledge = h.config.knowledgeRoot!, options = h.manager.memoryOptions();
+  skill(h.cwd, "skill-manager", "meta", "Meta skill manager");
+  const queryPath = skill(knowledge, "query", "QUERY_BODY", "Query personal vault");
+  const articlePath = skill(knowledge, "create-article", "ARTICLE_BODY", "Write long-form article");
+  skill(knowledge, "status", "COLLIDE_BUILTIN", "Collides with built-in /status");
+  skill(knowledge, "a".repeat(33), "TOO_LONG", "Too long for Telegram menu");
+
+  await h.ui.registerCommands();
+  const zhMenu = (h.calls.find(c => c.method === "setMyCommands" && c.payload.language_code === "zh")?.payload.commands ?? []) as Array<{ command: string; description: string }>;
+  assert.ok(zhMenu.some(c => c.command === "query" && c.description.startsWith("[知识库] ")));
+  assert.ok(zhMenu.some(c => c.command === "create_article" && c.description.startsWith("[知识库] ")));
+  assert.equal(zhMenu.some(c => c.command === "skill_manager"), false);
+  assert.equal(zhMenu.filter(c => c.command === "status").length, 1);
+  assert.equal(zhMenu.some(c => c.command.length > 32), false);
+
+  await h.message("/query 查一下我的原则"); await idle(h);
+  assert.ok(prompts(h).at(-1)!.includes(queryPath));
+  assert.ok(prompts(h).at(-1)!.includes("查一下我的原则"));
+  assert.equal(readSkillUsage(options).store.skills.query?.explicitUses, 1);
+
+  await h.message("/create_article 写一篇关于 Wanda 的文章"); await idle(h);
+  assert.ok(prompts(h).at(-1)!.includes(articlePath));
+  assert.ok(prompts(h).at(-1)!.includes("写一篇关于 Wanda 的文章"));
+  assert.equal(readSkillUsage(options).store.skills["create-article"]?.explicitUses, 1);
+
+  await h.media({
+    text: "/query",
+    entities: [{ type: "bot_command", offset: 0, length: 6 }],
+    reply_to_message: { message_id: 50, date: 1, chat: { id: 1, type: "private" }, from: { id: 1, is_bot: false, first_name: "U" }, text: "被引用的原始文章片段" },
+  });
+  await idle(h);
+  assert.ok(prompts(h).at(-1)!.includes(queryPath));
+  assert.ok(prompts(h).at(-1)!.includes("被引用的原始文章片段"));
+
+  await h.message("/does_not_exist");
+  assert.equal(lastText(h), text("zh", "unknownCommand"));
+});

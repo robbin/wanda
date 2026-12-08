@@ -11,7 +11,7 @@ import { formatProposalDetails, formatProposalSummary } from "../bridge/review-f
 import { appendHistory, redactHistory, searchHistory } from "../bridge/history.js";
 import { auditBotSkills, formatSkillAuditReport } from "../bridge/skill-audit.js";
 import { readSkillUsage } from "../bridge/skill-usage.js";
-import { listBotSkills, readBotSkill, skillDescription } from "../bridge/skills.js";
+import { listBotSkills, readBotSkill, skillDescription, SKILL_MANAGER_NAME } from "../bridge/skills.js";
 import { chatKeyFromContext, encodeChatKey, isThreadNotFoundError, isServiceMessage, parseChatKey, sanitizeTopicName, threadOption } from "./topics.js";
 import type { Config } from "../config.js";
 import type { SessionInfo } from "../acp/types.js";
@@ -737,14 +737,52 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     return batcher.enqueue(chatKey, { messageId: message.message_id, mediaGroupId: message.media_group_id,
       textLength: text.length, text, source, replyCronRunId: broadcast?.runId });
   };
+  const resolveSkillCommand = async (raw: string) => {
+    const lowered = raw.toLowerCase(), options = manager.memoryOptions();
+    const candidates = lowered.includes("_") ? [lowered, lowered.replace(/_/g, "-")] : [lowered];
+    for (const candidate of candidates) {
+      const result = await (services.readBotSkill ?? readBotSkill)(options, candidate);
+      if (result.kind === "ok") return result;
+    }
+    return undefined;
+  };
+  const buildMenuCommands = async (locale: Locale) => {
+    const base = commands(locale), seen = new Set(base.map(c => c.command));
+    const listing = await (services.listBotSkills ?? listBotSkills)(manager.memoryOptions());
+    for (const skill of listing.skills) {
+      if (skill.skipped || skill.name === SKILL_MANAGER_NAME || base.length >= 100) continue;
+      const command = skill.name.replace(/-/g, "_");
+      if (!/^[a-z0-9_]{1,32}$/.test(command) || seen.has(command)) continue;
+      seen.add(command);
+      const prefix = skill.source === "knowledge"
+        ? (locale === "zh" ? "[知识库] " : "[knowledge] ") : (locale === "zh" ? "[技能] " : "[skill] ");
+      const summary = skillDescription(skill.description) || skill.name;
+      base.push({ command, description: Array.from(prefix + summary).slice(0, 250).join("") });
+    }
+    return base;
+  };
   const receiveText = async (ctx: Context) => {
     const text = ctx.message!.text!, chatKey = key(ctx);
     if (!hasForwardOrigin(ctx.message!) && text.startsWith("/")) {
       const command = /^\/([A-Za-z][A-Za-z0-9_-]*)(?:@([A-Za-z0-9_]+))?(?=\s|$)/.exec(text);
       if (command?.[2] && command[2].toLowerCase() !== bot.botInfo.username?.toLowerCase()) return;
+      const rawCmd = command?.[1], task = command ? text.slice(command[0].length).trim() : "";
       const native = command ? "/" + command[1] + text.slice(command[0].length) : text;
       manager.userInput(chatKey); await flushInbound(chatKey);
-      if (!await manager.nativeCommand(chatKey, native)) await reply(ctx, ct(ctx, "unknownCommand"));
+      if (await manager.nativeCommand(chatKey, native)) return;
+      if (rawCmd) {
+        const skill = await resolveSkillCommand(rawCmd);
+        if (skill) {
+          const locale = resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(chatKey));
+          manager.setLocale(chatKey, locale);
+          const quoted = extractMessageContext(ctx.message!, { locale, botId: bot.isInited() ? bot.botInfo.id : undefined });
+          const fullTask = applyMessageContext(task, quoted || undefined).trim();
+          await manager.prompt(chatKey, skillUsePrompt(locale, skill.filePath, fullTask || undefined),
+            "/" + rawCmd + (task ? " " + task : ""), skill.name);
+          return;
+        }
+      }
+      await reply(ctx, ct(ctx, "unknownCommand"));
       return;
     }
     if (manager.hasPendingTextQuestion(chatKey) && await manager.answerQuestionText(chatKey, text)) return;
@@ -1797,11 +1835,13 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     },
     registerCommands: async () => {
       const preference = config.locale ?? "auto";
-      await telegramRetry(() => bot.api.setMyCommands(commands(preference === "zh" ? "zh" : "en")));
+      const primary = await buildMenuCommands(preference === "zh" ? "zh" : "en");
+      await telegramRetry(() => bot.api.setMyCommands(primary));
       if (preference === "en") {
         await telegramRetry(() => bot.api.deleteMyCommands({ language_code: "zh" }));
       } else {
-        await telegramRetry(() => bot.api.setMyCommands(commands("zh"), { language_code: "zh" }));
+        const zhCommands = await buildMenuCommands("zh");
+        await telegramRetry(() => bot.api.setMyCommands(zhCommands, { language_code: "zh" }));
       }
     },
     abortPendingOperations: () => { stopping = true; batcher.dispose(); usageAbort.abort(); cronIncidentActions.clear(); invalidateCronShows(); },
