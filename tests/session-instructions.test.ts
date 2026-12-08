@@ -59,7 +59,7 @@ test("SessionManager defaults to enabled without the optional config field", asy
   const fresh = restarted(t, h, true);
   await fresh.manager.prompt("1", "hello");
   assert.equal(promptText(fresh), builtin(h.cwd) + "\n\nhello");
-  assert.equal(pending(fresh.manager), undefined);
+  await until(() => pending(fresh.manager) === undefined);
 });
 for (const content of [undefined, "", " \uFEFF\r\n\t "]) test("missing/blank BOT.md silently injects only builtin: " + JSON.stringify(content), async t => {
   const h = setup(t, { sessionInstructions: true }), logs: string[] = [];
@@ -88,6 +88,7 @@ test("BOT.md BOM/newlines normalize once; snapshot is frozen until /new", async 
   assert.equal(promptText(h), first.text + "\n\nfirst"); assert.equal(promptText(h, 1), "second");
   await h.manager.newSession("1"); await h.manager.prompt("1", "third");
   assert.equal(promptText(h, 2), buildSessionInstructions(instructionsOptions(h)).text + "\n\nthird");
+  await until(() => pending(h.manager) === undefined);
   assert.equal(new StateStore(h.stateFile).get("1")?.sessionInstructionsPending, undefined);
 });
 for (const change of ["cwd", "new-path"]) test("configured BOT.md stays fixed across directory changes: " + change, async t => {
@@ -148,6 +149,7 @@ for (const reset of ["disconnect", "restart"]) test("pending survives before-fir
   else { await h.manager.dispose(); active = restarted(t, h); }
   await active.manager.prompt("1", "first"); await idle(active.manager);
   assert.equal(promptText(active), builtin(h.cwd) + "\n\nfirst");
+  await until(() => pending(active.manager) === undefined);
   assert.equal(new StateStore(h.stateFile).get("1")?.sessionInstructionsPending, undefined);
   if (reset === "disconnect") await h.client.forceReset("test_reset");
   else { await active.manager.dispose(); active = restarted(t, h); }
@@ -263,6 +265,7 @@ test("synchronous dispatch failure retains pending; persistence failure is safel
   const logs: string[] = []; t.mock.method(console, "log", (value: unknown) => logs.push(String(value)));
   t.mock.method(h.store, "set", () => { throw new Error("private host path"); });
   await h.manager.prompt("1", "sent"); await idle(h.manager);
+  await until(() => pending(h.manager) === undefined);
   assert.equal(pending(h.manager), undefined); assert.equal(promptText(h), builtin(h.cwd) + "\n\nsent");
   await h.manager.prompt("1", "next"); assert.equal(promptText(h, 1), "next");
   assert.deepEqual(logs.map(line => JSON.parse(line).event), ["state_invalid"]);
@@ -272,7 +275,11 @@ for (const consumed of [false, true]) test("silent auto-recovery bypasses instru
   t.mock.method(Watch.prototype, "start", () => {});
   const h = setup(t, { sessionInstructions: true, stallRecoveryEnabled: true, stallTimeoutMs: 1000, stallBackoffBaseMs: 0, mode: "native-collab" });
   const watch = h.manager["watch"]; let now = Date.now(); watch["now"] = () => now;
-  if (consumed) { await h.manager.prompt("1", "first"); await idle(h.manager); await h.manager.prompt("1", "silent-hold"); }
+  if (consumed) {
+    await h.manager.prompt("1", "first"); await idle(h.manager);
+    await until(() => pending(h.manager) === undefined);
+    await h.manager.prompt("1", "silent-hold");
+  }
   else {
     await h.manager.nativeCommand("1", "/swarm build");
     // Barrier: let fixture's tools arrive, then simulate their completion and subsequent silence.

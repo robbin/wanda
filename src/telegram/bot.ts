@@ -764,7 +764,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   const receiveText = async (ctx: Context) => {
     const text = ctx.message!.text!, chatKey = key(ctx);
     if (!hasForwardOrigin(ctx.message!) && text.startsWith("/")) {
-      const command = /^\/([A-Za-z][A-Za-z0-9_-]*)(?:@([A-Za-z0-9_]+))?(?=\s|$)/.exec(text);
+      const command = /^\/([A-Za-z0-9][A-Za-z0-9_-]*)(?:@([A-Za-z0-9_]+))?(?=\s|$)/.exec(text);
       if (command?.[2] && command[2].toLowerCase() !== bot.botInfo.username?.toLowerCase()) return;
       const rawCmd = command?.[1], task = command ? text.slice(command[0].length).trim() : "";
       const native = command ? "/" + command[1] + text.slice(command[0].length) : text;

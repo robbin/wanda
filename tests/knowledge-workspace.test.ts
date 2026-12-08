@@ -341,6 +341,24 @@ test("doctor checks configured knowledge existence/type/isolation, stays silent 
   assert.equal(existsSync(resolve(h.root, "missing")), false);
 });
 
+test("numeric skill commands match the menu, aliases, mentions and explicit usage", async t => {
+  const h = mockTelegram(t, {}, "normal", { knowledgeWorkspace: true, languageCode: "zh" });
+  const path = skill(h.config.knowledgeRoot!, "3d-render", "RENDER_BODY", "Render a 3D scene");
+  await h.ui.registerCommands();
+  const menu = h.calls.find(c => c.method === "setMyCommands")!.payload.commands as Array<{ command: string }>;
+  assert.ok(menu.some(c => c.command === "3d_render"));
+  const before = h.calls.length;
+  await h.message("/3d_render@other_bot cube");
+  assert.equal(h.calls.length, before); assert.equal(prompts(h).length, 0);
+  await h.message("/9_missing");
+  assert.equal(lastText(h), text("zh", "unknownCommand")); assert.equal(prompts(h).length, 0);
+  for (const command of ["/3d_render cube", "/3d-render cube", "/3D_RENDER@fixture_bot\ncube"]) {
+    await h.message(command); await idle(h);
+    assert.ok(prompts(h).at(-1)?.includes(path)); assert.ok(prompts(h).at(-1)?.includes("cube"));
+  }
+  assert.equal(readSkillUsage(h.manager.memoryOptions()).store.skills["3d-render"]?.explicitUses, 3);
+});
+
 test("skills work as direct Telegram slash commands, carry reply context, and register in menu without colliding", async t => {
   const h = mockTelegram(t, {}, "normal", { knowledgeWorkspace: true, languageCode: "zh", sessionInstructions: true });
   const knowledge = h.config.knowledgeRoot!, options = h.manager.memoryOptions();

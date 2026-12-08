@@ -72,7 +72,8 @@ interface Runtime {
   archiveOrigin: HistoryOrigin; // Original turn source; retained for automatic continuation, never persisted.
   lastSkillNudgeAt?: number; lastSkillNudgeSkill?: string;
   skillSnapshot?: SkillSnapshot; // Session-local, never part of state schema v1.
-  skillSnapshotPending?: SkillSnapshot; skillSnapshotEpoch: number;
+  skillSnapshotPending?: SkillSnapshot; sessionEpoch: number;
+  instructionsInFlight?: symbol; // Write reservation only; never persisted in ChatState.
   contextUsage?: ContextUsage; contextWarnTier: 0 | 1 | 2; lastTurnUsage?: unknown; availableCommands: Map<string, AvailableCommand>;
   commandsReady: boolean; commandsWaiters: Set<() => void>;
 }
@@ -268,7 +269,7 @@ export class SessionManager {
           Object.assign(state, parent[field] !== undefined ? { [field]: parent[field] } : {});
         }
       }
-      r = { state, loaded: false, options: [], version: 0, skillSnapshotEpoch: 0, archiveOrigin: "interactive", contextWarnTier: 0, availableCommands: new Map(), commandsReady: false, commandsWaiters: new Set(), tracker: new TurnTracker((turn, start) => {
+      r = { state, loaded: false, options: [], version: 0, sessionEpoch: 0, archiveOrigin: "interactive", contextWarnTier: 0, availableCommands: new Map(), commandsReady: false, commandsWaiters: new Set(), tracker: new TurnTracker((turn, start) => {
         if (start) this.watch.track(turn.sessionId);
         this.emit({ kind: start ? "turn-start" : "turn-update", chatKey, turn });
       }, (turn, outcome) => {
@@ -343,7 +344,8 @@ export class SessionManager {
   userInput(chatKey: string): void { this.recovery.invalidate(chatKey, this.runtimes.get(chatKey)?.state.activeSessionId); }
   private clearMetadata(r: Runtime): void {
     r.lastSkillNudgeAt = undefined; r.lastSkillNudgeSkill = undefined;
-    r.skillSnapshot = undefined; r.skillSnapshotPending = undefined; r.skillSnapshotEpoch++;
+    r.skillSnapshot = undefined; r.skillSnapshotPending = undefined; r.sessionEpoch++;
+    r.instructionsInFlight = undefined;
     r.contextWarnTier = 0; r.contextUsage = undefined; r.lastTurnUsage = undefined; r.availableCommands = new Map();
     r.commandsReady = false;
     for (const done of [...r.commandsWaiters]) done();
@@ -514,11 +516,11 @@ export class SessionManager {
     const archiveText = options?.archiveText ?? [images ? images === 1 ? "[image]" : `[${images} images]` : "", caption].filter(Boolean).join("\n");
     const archive = options?.archive !== false && (options?.archiveText !== undefined ||
       !(typeof content === "string" && /^\s*\//.test(content)));
-    const inject = this.sessionInstructionsEnabled && options?.injectInstructions !== false && r.state.sessionInstructionsPending === true &&
+    const inject = this.sessionInstructionsEnabled && options?.injectInstructions !== false && r.state.sessionInstructionsPending === true && !r.instructionsInFlight &&
       !(typeof content === "string" && /^\/compact(?:\s|$)/i.test(content));
     // Suppress duplicate deltas while an earlier pipe write is still pending. Only
     // a contiguous chain of acknowledged writes may advance the committed baseline.
-    const previousSkills = r.skillSnapshotPending ?? r.skillSnapshot, skillEpoch = r.skillSnapshotEpoch;
+    const previousSkills = r.skillSnapshotPending ?? r.skillSnapshot, epoch = r.sessionEpoch;
     const checkSkills = this.sessionInstructionsEnabled && options?.injectInstructions !== false &&
       !/^\s*(?:\/|\[System Auto-Recovery\])/.test(originalText);
     const currentSkills = inject || checkSkills ? snapshotBotSkills(this.memoryOptions()) : undefined;
@@ -541,29 +543,39 @@ export class SessionManager {
     const sessionId = r.state.activeSessionId!;
     const clearPendingSkills = () => { if (nextSkills && r.skillSnapshotPending === nextSkills) r.skillSnapshotPending = undefined; };
     if (nextSkills) r.skillSnapshotPending = nextSkills;
+    // Reserve before prompt(): injected clients may acknowledge synchronously.
+    // A steer/command without this token cannot consume or release the first write.
+    const instructionToken = inject ? Symbol() : undefined;
+    if (instructionToken) r.instructionsInFlight = instructionToken;
+    const releaseInstructions = () => {
+      if (instructionToken && r.instructionsInFlight === instructionToken) r.instructionsInFlight = undefined;
+    };
     let request: ReturnType<AcpClient["prompt"]>;
     try {
       request = this.client.prompt(sessionId, content, { onSent: () => {
-        // A late write callback must not repopulate a reset/deleted/replaced session.
-        if (nextSkills && r.loaded && r.skillSnapshotEpoch === skillEpoch && r.skillSnapshot === previousSkills)
-          r.skillSnapshot = nextSkills;
+        // Resuming the same session id still requires a fresh epoch. Deleted chats
+        // must never be resurrected by a late write, including after setLocale().
+        const live = this.runtimes.get(chatKey) === r && r.loaded && r.sessionEpoch === epoch && r.state.activeSessionId === sessionId;
+        if (live && instructionToken && r.instructionsInFlight === instructionToken) {
+          releaseInstructions();
+          delete r.state.sessionInstructionsPending;
+          try { this.save(chatKey, r); } catch { log("state_invalid"); }
+        }
+        if (nextSkills && live && r.skillSnapshot === previousSkills) r.skillSnapshot = nextSkills;
         clearPendingSkills();
       } });
-    } catch (error) { clearPendingSkills(); throw error; }
+    } catch (error) { releaseInstructions(); clearPendingSkills(); throw error; }
     const { rpcId, promise } = request;
     if (archive) this.archive(chatKey, "user", "message", archiveText, undefined, origin);
     const turn = r.tracker.register(r.state.activeSessionId!, rpcId);
     if (options?.explicitSkill) r.tracker.recordSkills([options.explicitSkill], true);
-    if (inject) {
-      delete r.state.sessionInstructionsPending;
-      try { this.save(chatKey, r); } catch { log("state_invalid"); }
-    }
     this.watch.activity(r.state.activeSessionId!, this.busy(r));
     void promise.then(result => {
       // Do not let a late response from a reset/closed turn repopulate usage.
       if (r.tracker.activeTurn === turn && result.usage !== undefined) r.lastTurnUsage = result.usage;
       r.tracker.settle(rpcId, false, result.stopReason === "cancelled");
     }, error => {
+      releaseInstructions(); // Keep durable pending on an unacknowledged write failure.
       clearPendingSkills(); // Also covers clients that fail before a write acknowledgement.
       if (r.tracker.activeTurn === turn && error instanceof AcpRpcError) turn.failureKind = error.kind;
       r.tracker.settle(rpcId, true);

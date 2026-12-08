@@ -127,39 +127,44 @@ resolve_node() {
 verify_sha256() {
   local checksum_file="$1"
   local archive_file="$2"
-  local expected actual
-  expected="$(awk '{print $1; exit}' "$checksum_file")"
-  [ -n "$expected" ] || { echo "[FAIL] Empty checksum file." >&2; return 1; }
+  local expected actual archive_name
+  archive_name="$(basename "$archive_file")" || return 1
+  # Select exactly one named entry, not the first checksum of an unrelated asset.
+  expected="$(awk -v wanted="$archive_name" '
+    { name=$2; sub(/^\*/, "", name); if (NF == 2 && name == wanted) { count++; value=tolower($1) } }
+    END { if (count != 1) exit 1; print value }
+  ' "$checksum_file")" || { echo "[FAIL] Missing or ambiguous archive checksum." >&2; return 1; }
+  [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || { echo "[FAIL] Invalid archive checksum." >&2; return 1; }
+  # This function is called in a conditional: never depend on errexit here.
   if command -v sha256sum >/dev/null 2>&1; then
-    actual="$(sha256sum "$archive_file" | awk '{print $1}')"
+    actual="$(sha256sum "$archive_file" | awk '{print tolower($1)}')" || return 1
   elif command -v shasum >/dev/null 2>&1; then
-    actual="$(shasum -a 256 "$archive_file" | awk '{print $1}')"
+    actual="$(shasum -a 256 "$archive_file" | awk '{print tolower($1)}')" || return 1
   else
-    actual="$("$NODE_BIN" -e 'const fs=require("fs"),c=require("crypto");console.log(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"))' "$archive_file")"
+    actual="$("$NODE_BIN" -e 'const fs=require("fs"),c=require("crypto");console.log(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"))' "$archive_file")" || return 1
   fi
-  if [ "$expected" != "$actual" ]; then
-    echo "[FAIL] SHA256 verification failed for $(basename "$archive_file")." >&2
+  if [[ ! "$actual" =~ ^[0-9a-f]{64}$ ]] || [ "$expected" != "$actual" ]; then
+    echo "[FAIL] SHA256 verification failed for $archive_name." >&2
     return 1
   fi
+  return 0
 }
 
 build_from_checkout() {
   local src_dir="$1"
   local stage_dir="$2"
   echo "[INFO] Building Wanda from $src_dir ..."
-  if [ ! -f "$src_dir/dist/cli.js" ] || [ ! -d "$src_dir/node_modules/grammy" ]; then
-    if command -v pnpm >/dev/null 2>&1; then
-      (cd "$src_dir" && pnpm install --frozen-lockfile && pnpm build)
-    elif command -v corepack >/dev/null 2>&1; then
-      (cd "$src_dir" && corepack pnpm install --frozen-lockfile && corepack pnpm build)
-    elif command -v npm >/dev/null 2>&1; then
-      (cd "$src_dir" && npm install && npm run build)
-    else
-      echo "[FAIL] Neither pnpm, corepack nor npm found to build Wanda from source." >&2
-      exit 1
-    fi
+  # Existing dist/node_modules may belong to an older checkout. Always rebuild
+  # with the project's locked dependencies; never mutate a pnpm tree via npm.
+  if command -v pnpm >/dev/null 2>&1; then
+    (cd "$src_dir" && pnpm install --frozen-lockfile && pnpm build) || return 1
+  elif command -v corepack >/dev/null 2>&1; then
+    (cd "$src_dir" && corepack pnpm install --frozen-lockfile && corepack pnpm build) || return 1
+  else
+    echo "[FAIL] pnpm or corepack is required to build Wanda from its pnpm lockfile." >&2
+    return 1
   fi
-  "$NODE_BIN" "$src_dir/scripts/package-release.mjs" --stage "$stage_dir"
+  "$NODE_BIN" "$src_dir/scripts/package-release.mjs" --stage "$stage_dir" || return 1
 }
 
 try_release_install() {
@@ -189,11 +194,17 @@ try_release_install() {
   local sums="$tmp_dir/SHA256SUMS"
   echo "[INFO] Downloading Wanda release ${tag} ..."
   curl -fsSL "${base_url}/wanda-${tag}.tar.gz" -o "$archive" 2>/dev/null || return 1
-  curl -fsSL "${base_url}/SHA256SUMS" -o "$sums" 2>/dev/null || return 1
-  verify_sha256 "$sums" "$archive"
-  mkdir -p "$stage_dir"
-  tar -xzf "$archive" -C "$stage_dir"
-  [ -f "$stage_dir/dist/cli.js" ] && [ -f "$stage_dir/dist/index.js" ]
+  # Once an archive exists, missing/invalid verification data is fatal, not a
+  # reason to install different source code. 1 = unavailable; 2 = unsafe release.
+  curl -fsSL "${base_url}/SHA256SUMS" -o "$sums" 2>/dev/null || return 2
+  verify_sha256 "$sums" "$archive" || return 2
+  mkdir -p "$stage_dir" || return 2
+  tar -xzf "$archive" -C "$stage_dir" || return 2
+  local entry
+  for entry in package.json dist/cli.js dist/index.js dist/acp-proxy.js dist/mcp/entry.js dist/ops/service.js; do
+    [ -f "$stage_dir/$entry" ] || { echo "[FAIL] Incomplete release runtime: $entry" >&2; return 2; }
+  done
+  return 0
 }
 
 install_from_github_source() {
@@ -228,7 +239,14 @@ if [ -n "$LOCAL_DIR" ]; then
 elif [ "$FROM_SOURCE" -eq 1 ]; then
   install_from_github_source "$STAGE_DIR" "$TMP_DIR"
 else
-  if ! try_release_install "$STAGE_DIR" "$TMP_DIR"; then
+  if try_release_install "$STAGE_DIR" "$TMP_DIR"; then
+    :
+  else
+    status=$?
+    if [ "$status" -ne 1 ]; then
+      echo "[FAIL] Release verification or extraction failed; installed runtime was not changed." >&2
+      exit "$status"
+    fi
     echo "[INFO] No matching prebuilt release found; falling back to source build..."
     install_from_github_source "$STAGE_DIR" "$TMP_DIR"
   fi
