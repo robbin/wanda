@@ -52,10 +52,9 @@
 1. 配置与安全校验
    - 在 `~/.wanda/.env` 增加可选 `KNOWLEDGE_ROOT`（必须已存在且为目录、位于 `ALLOWED_CWD_ROOTS` 白名单内、不得包含 `STATE_FILE`、不得命中敏感路径或受保护状态路径）。
    - `wanda doctor` 在配置了 `KNOWLEDGE_ROOT` 时自动核验上述约束，未配置时静默跳过。
-2. 默认工作目录切换与 `/cwd reset`
-   - 新会话、Telegram `/topic new` 以及未指定 `job.cwd` 的 Cron 任务，默认工作目录自动取 `KNOWLEDGE_ROOT ?? DEFAULT_CWD`，使底层 `agy` / `pi` 启动即站在个人知识库中，原生发现知识库的 `AGENTS.md` 与 `.agents/skills/`。
-   - 支持 `/cwd reset` 将当前聊天或话题一键重置回有效默认目录；`/cwd` 与 `/status` 清晰展示知识库绑定状态。
-   - 用户的显式 `/cwd <path>` 与 Cron 任务的显式 `job.cwd` 优先级不变。
+2. 默认工作目录保持私有（不污染知识库）与 `/cwd reset`
+   - 新会话、Telegram `/topic new` 以及未指定 `job.cwd` 的 Cron 任务，默认工作目录继续保持在 `DEFAULT_CWD`（`~/.wanda/workspace`），日常随手聊、草稿与临时脚本都落在 Bot 自己院子里，绝不向 `~/Workspace`（Obsidian / Syncthing）掉杂文件。
+   - 知识库由 Wanda 在 Bot 层外挂提供（首轮绑定说明 + 跨目录技能索引 + `/skills` 双层发现与调用）；需要直接站在知识库目录内操作时，可通过 `/cwd ~/Workspace` 或在 Cron 任务里显式设置 `cwd`，用完随时 `/cwd reset` 一键回到 `DEFAULT_CWD`。`/cwd` 与 `/status` 清晰分别展示 `cwd`、`默认目录` 与 `知识库目录`。
 3. 首轮指令注入与跨目录技能索引（Telegram + Paseo 同步）
    - 首轮指令注入精简的知识库绑定说明，明确 `BOT.md`/`MEMORY.md`/`history/`/`schedules.json` 归属大脑目录、领域笔记与产出归属知识库。
    - 切到其他代码仓库（例如 `~/Code/...` 或在 Paseo 打开项目）时，跨目录技能索引自动合并 Bot 私有技能与知识库技能（共享 30 条 / 4 KiB 预算，同名以 Bot 优先，标注 `[knowledge]` 来源与精确 `SKILL.md` 路径）；当前就在 `KNOWLEDGE_ROOT` 中时依赖底层原生发现，不重复注入。

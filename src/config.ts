@@ -39,9 +39,6 @@ export function validateKnowledgeRoot(path: string, roots: string[], stateFile: 
     throw new UiError(UiErrorCode.CwdNotDirectory);
   return canonical;
 }
-export function effectiveWorkDir(config: { defaultCwd: string; knowledgeRoot?: string }): string {
-  return config.knowledgeRoot ?? config.defaultCwd;
-}
 function configuredKnowledgeRoot(path: string, defaultCwd: string, roots: string[], stateFile: string, home: string, readOnly = false): string | undefined {
   if (!path) return undefined;
   const root = validateKnowledgeRoot(path, roots, stateFile, home, readOnly);

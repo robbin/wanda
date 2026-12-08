@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
-import { effectiveWorkDir, loadConfig } from "./config.js";
+import { loadConfig } from "./config.js";
 import { log } from "./logger.js";
 import { seedSkillManager } from "./bridge/skills.js";
 import { StdioTransport } from "./acp/transport.js";
@@ -39,7 +39,7 @@ export async function main(): Promise<void> {
   const client = new RpcAcpClient(() => new StdioTransport({
     binary: config.agyBinary,
     args: ["acp", "--disable-telemetry", ...(config.processPerSession ? ["--process-per-session"] : [])],
-    cwd: effectiveWorkDir(config),
+    cwd: config.defaultCwd,
   }), config.startupTimeoutMs);
   const manager = new SessionManager(client, store, config);
   const review = new ReviewService({

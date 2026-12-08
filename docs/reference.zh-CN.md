@@ -23,7 +23,7 @@
 
 - 出站队列每聊天最多 64 项，全局待投递／有序操作分别最多 512 项。队满时跳过 typing／进度中间态，普通操作拒绝并记录 `telegram_error`。全部出站共用停机信号，Telegram 清理总截止为 5 秒。后台工具状态不随文本 flush 清除，超过 512 个工具后保持 fail-closed，直至会话重置。孤立会话创建超时后，迟到响应仍会关闭孤儿会话，不重置共享后端。发送前预留清理名额，pending 与迟到记录合计最多 256 项；满载拒绝新建需清理的请求，绝不淘汰尚未清理的记录。
 - 各话题独立维护 `/cwd`、ACP 会话（`/new`、`/resume`）、模型/思考强度/模式偏好、输入合批、输出串行队列、内联菜单、审批/提问、进度与异步输出。已被其他聊天或话题绑定的会话不可再次恢复，重启后同样检查。
-- 新话题仅初始继承主聊天的语言和模型/思考强度/模式偏好；默认目录始终回到全局 `KNOWLEDGE_ROOT`（未配置时为 `DEFAULT_CWD`），不继承主聊天改过的 `/cwd`、活动会话或待注入标志。此后修改互不影响；自动语言检测仍遵循 Telegram 客户端语言设置。
+- 新话题仅初始继承主聊天的语言和模型/思考强度/模式偏好；默认目录始终回到全局 `DEFAULT_CWD`，不继承主聊天改过的 `/cwd`、活动会话或待注入标志。此后修改互不影响；自动语言检测仍遵循 Telegram 客户端语言设置。
 - `/topic` 查看用法、模式状态与当前线程；`/topic <名称>` 或 `/topic new <名称>` 新建话题；`/topic rename <新名称>` 在当前具体话题内重命名，不能在主聊天执行。首词 `new`、`rename`、`delete` 是不区分大小写的保留子命令。名称清理控制字符后须为 1–128 个 Unicode 码点。
 - `/topic delete` 仅在当前话题空闲时删除；`/topic delete force` 在 Telegram 确认删除后取消运行中的任务。不能删除主聊天，多余参数只提示用法。先删除 Telegram 话题，再清理本地：普通 API 失败（如最后一个话题不允许删除）会完整保留任务、ACP 会话与状态；返回话题已不存在时仍清理本地残留。
 - 确认删除后丢弃待处理输入/输出与菜单，关闭已加载的 ACP 会话，移除内存 runtime 和 `state.json` 对应条目；不向已删话题或主聊天发送成功提示。空话题删除不会创建状态文件。解绑后可以在其他话题或主聊天 `/resume` 原会话；不会删除工作目录文件或 ACP 历史。若状态删除落盘失败，会记录 `state_invalid`，残留绑定可能继续阻止恢复，需先排除状态存储问题。
@@ -111,7 +111,7 @@ wanda mcp
 
 ## 技能自维护（Skill Manager）
 
-可选配置 `KNOWLEDGE_ROOT` 后，新聊天、新话题及未指定 `cwd` 的定时任务使用知识库目录。`/cwd <path>` 可覆盖当前聊天／话题的默认目录；`/cwd reset` 将其重置为 `KNOWLEDGE_ROOT ?? DEFAULT_CWD`，下次 `/new` 生效，不移动当前会话。`/cwd` 和 `/status` 仅在绑定时显示知识库。已有持久化聊天默认目录及 ACP 宿主指定的会话目录不变。
+可选配置 `KNOWLEDGE_ROOT` 用于在 Bot 层挂载已有的个人知识库目录，不改变默认执行目录：新聊天、新话题及未指定 `cwd` 的定时任务仍默认运行在 `DEFAULT_CWD`，避免日常临时文件污染知识库。`/cwd <path>` 可按需覆盖当前聊天／话题的默认目录（例如临时切到知识库内工作）；`/cwd reset` 将其重置回 `DEFAULT_CWD`，下次 `/new` 生效，不移动当前会话。`/cwd` 和 `/status` 仅在绑定时显示知识库。已有持久化聊天默认目录及 ACP 宿主指定的会话目录不变。
 
 `DEFAULT_CWD` 始终保留 Bot 私有的 `BOT.md`、`MEMORY.md`、`history/`、`schedules.json` 和技能，不迁入知识库。Telegram 与 ACP 首轮指令说明绑定关系：领域笔记、项目资料和正式产出优先放知识库，不重复复制到 `MEMORY.md`。
 
@@ -207,7 +207,7 @@ wanda skills rollback <entryId> <digest>
 
 - 严格 version 1 JSON，最多 50 项／128 KiB，不接受未知字段。ID 为唯一小写字母、数字、下划线或连字符，1–48 字符，首尾为字母或数字；除 `preflight.noAgent: true` 外，`prompt` 必填（提供时 trim 后 1–16000 字符），`name` 可选（1–80，默认 ID），`enabled` 默认 true。
 - 三选一：`cron`（分钟／小时／日／月／星期）、`everyMinutes`（整数 1–10080）或 `at`（必须带 Z 或 ±HH:MM 的 ISO-8601 时间戳）。Cron 支持列表、范围和步长，周日为 0 或 7；日与星期均受限时按 OR，含 `*/n` 或列表中的星号分量（如 `*/1,1`）的通配字段按 AND。表达式空白规范化，时区／表达式／本地分钟槽组成的键最长 512 字符。可选 IANA `timezone`，缺省用宿主机本地时区。
-- `chatId` 默认取白名单第一个用户；显式指定非白名单 ID 会使整个配置无效。可选正整数 `threadId` 仅投递到对应私聊话题，绝不回落主聊天。`cwd` 默认使用已绑定的 `KNOWLEDGE_ROOT`，未配置时使用 `DEFAULT_CWD`，必须通过工作目录白名单与状态隔离校验。
+- `chatId` 默认取白名单第一个用户；显式指定非白名单 ID 会使整个配置无效。可选正整数 `threadId` 仅投递到对应私聊话题，绝不回落主聊天。`cwd` 默认使用 `DEFAULT_CWD`（如需在知识库目录内执行，可在任务中显式指定 `cwd`），必须通过工作目录白名单与状态隔离校验。
 - `mode` 默认 `full`：临时会话尝试底层 `auto`，自动审批仅选择 `allow_once`（优先）或 `allow_always`。这相当于授权无人值守执行，不是沙箱。其他模式（`auto`、`accept-edits`、`default`、`plan`）拒绝交互审批；所有模式均拒绝交互提问。可选 `model`（≤120 字符）／`effort`（≤64），仅在会话声明支持时设置。`timeoutSeconds` 默认 300，范围 30–1800。
 - `heartbeat: true` 仅当执行成功、无文件请求且 trim 后回复严格为 `[[NO_NOTIFY]]`（忽略大小写）时静默；自动运行不发消息、不归档，手动运行向命令来源聊天发简短提示。
 - 新增或修改定时任务后，必须在 Telegram 通过 `/cron show <id>` 核对，再点击一次性确认按钮（绑定聊天、消息与完整摘要，10 分钟过期），或携带显示的完整 64 位 SHA-256 摘要发送 `/cron approve <id> <digest>`（hex 不区分大小写，必须完整相等），之后才会自动执行。缺少摘要、使用短前缀或审阅后定义已变更都会拒绝批准，须重新查看核对。授权将除 `enabled` 外所有规范化实质字段的 SHA-256 哈希原子保存到 Agent 工作区不可访问的隔离运行态；已有任务没有哈希也需确认。`preflight`（含参数）、`contextFrom`、`mirrorToSession` 变更也须重新审阅批准；未使用新字段时保持旧摘要兼容。定义变更后重新待确认，不显示下次时间，同一待确认定义状态不重复记录 `cron_skipped_unapproved`。确认 `mode: full` 即显式授予无人值守自动审批。
@@ -301,8 +301,8 @@ ACP_PROXY_SOURCE=paseo
 | `AUTO_SEED_SKILL_MANAGER` | `true` | 启动时仅在缺失时种下 Bot 元技能，只允许 `true` / `false`，绝不覆盖 |
 | `SKILL_NUDGE_MIN_TOOLS` | `6` | Telegram 回合结束技能轻提醒阈值：整数 3–50，或 `0` 关闭；不属于 ACP 大脑配置 |
 | `CONTEXT_WARN_PERCENT` | `75` | 上下文提醒阈值：整数 50–95，或 `0` 关闭 |
-| `DEFAULT_CWD` | `~/.wanda/workspace` | Bot 私有大脑目录及回退工作目录（启动时以 `0700` 自动创建） |
-| `KNOWLEDGE_ROOT` | 空 | 可选个人知识库目录；留空回退 `DEFAULT_CWD`。须已存在、位于 `ALLOWED_CWD_ROOTS` 内，不包含 `STATE_FILE`，不命中敏感或受保护状态路径。绝不自动创建；doctor 对缺失或无效目录报 FAIL。规范化后等同 `DEFAULT_CWD` 时取消独立绑定。 |
+| `DEFAULT_CWD` | `~/.wanda/workspace` | Bot 私有大脑与默认工作目录（启动时以 `0700` 自动创建） |
+| `KNOWLEDGE_ROOT` | 空 | 可选个人知识库目录（在 Bot 层外挂，不改变 `DEFAULT_CWD` 默认工作目录）。须已存在、位于 `ALLOWED_CWD_ROOTS` 内，不包含 `STATE_FILE`，不命中敏感或受保护状态路径。绝不自动创建；doctor 对缺失或无效目录报 FAIL。规范化后等同 `DEFAULT_CWD` 时取消独立绑定。 |
 | `ALLOWED_CWD_ROOTS` | 空 | 允许切换的工作目录根路径（逗号分隔）；留空默认限制在当前用户家目录内 |
 | `STATE_FILE` | `~/.wanda/state/state.json` | 桥接状态文件（会话 ID、偏好配置、语言记忆），与工作目录强制隔离 |
 | `AGY_BINARY` | `agy` | 官方 `agy` 可执行文件路径（在 `launchd` / `systemd` 下建议填绝对路径） |

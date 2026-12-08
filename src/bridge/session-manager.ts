@@ -5,7 +5,7 @@ import { AcpRpcError, type AcpClient, type AcpConfigOption } from "../acp/client
 import { sessionSchema } from "../acp/types.js";
 import type { ContextUsage, ElicitationRequest, ElicitationResult, PermissionRequest, PromptContentBlock, SessionInfo, SessionUpdate } from "../acp/types.js";
 import { Watch } from "../acp/watch.js";
-import { canonicalPath, effectiveWorkDir, validateCwd, type Config } from "../config.js";
+import { canonicalPath, validateCwd, type Config } from "../config.js";
 import { redact, log } from "../logger.js";
 import { StateStore, type ChatState } from "./state-store.js";
 import { MAX_TURN_TEXT_CHARS, TurnTracker, turnText, type ActiveTurn, type TurnOutcome } from "./turn-tracker.js";
@@ -260,7 +260,7 @@ export class SessionManager {
     if (!r) {
       let state = this.store.get(chatKey);
       if (!state) {
-        state = { defaultCwd: effectiveWorkDir(this.config), updatedAt: new Date().toISOString() };
+        state = { defaultCwd: this.config.defaultCwd, updatedAt: new Date().toISOString() };
         const parentKey = parentChatKey(chatKey);
         const parent = parentKey ? this.runtimes.get(parentKey)?.state ?? this.store.get(parentKey) : undefined;
         if (parent) for (const field of ["locale", "preferredModel", "preferredEffort", "preferredMode"] as const) {
@@ -767,7 +767,7 @@ export class SessionManager {
     }, undefined);
   }
   resetCwd(chatKey: string): Promise<void> {
-    return this.setCwd(chatKey, effectiveWorkDir(this.config));
+    return this.setCwd(chatKey, this.config.defaultCwd);
   }
   setCwd(chatKey: string, path: string): Promise<void> {
     this.userInput(chatKey);

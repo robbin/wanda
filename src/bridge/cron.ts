@@ -2,7 +2,7 @@ import { lstatSync, type Stats } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
-import { canonicalPath, effectiveWorkDir, validateCwd, within, type Config } from "../config.js";
+import { canonicalPath, validateCwd, within, type Config } from "../config.js";
 import { log } from "../logger.js";
 import { extractOutboundFiles, isSensitivePath } from "./outbound-files.js";
 import { CronKvStore, applyCronKvPatch, type CronKvPatch } from "./cron-kv.js";
@@ -118,7 +118,7 @@ export class SchedulesStore {
         const chatId = job.chatId ?? this.options.allowedIds.values().next().value;
         if (!chatId || !this.options.allowedIds.has(chatId)) fail();
         return { ...job, prompt: job.prompt ?? "", name: job.name ?? job.id, chatId,
-          cwd: validateCwd(job.cwd ?? effectiveWorkDir(this.options), this.options.allowedRoots, this.options.stateFile) };
+          cwd: validateCwd(job.cwd ?? this.options.defaultCwd, this.options.allowedRoots, this.options.stateFile) };
       });
       this.signature = "ok:" + signature;
       return { result: { kind: "ok", config: { version: 1, jobs }, exists: true }, raw, stat };
