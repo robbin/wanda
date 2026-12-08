@@ -74,7 +74,7 @@ export interface BotServices { fetch?: typeof globalThis.fetch; queryUsage?: typ
   skillProposals?: Pick<SkillProposalService, "list" | "show" | "approve" | "reject"> & Partial<Pick<SkillProposalService, "history" | "showHistory" | "rollback">>;
   auditBotSkills?: typeof auditBotSkills; readSkillUsage?: typeof readSkillUsage;
   listBotSkills?: typeof listBotSkills; readBotSkill?: typeof readBotSkill }
-export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> & Partial<Pick<Config, "agyBinary" | "locale" | "messageBatchMs" | "albumDebounceMs" | "historyArchiveEnabled">>, manager: SessionManager,
+export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> & Partial<Pick<Config, "knowledgeRoot" | "agyBinary" | "locale" | "messageBatchMs" | "albumDebounceMs" | "historyArchiveEnabled">>, manager: SessionManager,
   backend: () => { version: string; pid?: number; connected: boolean }, services: BotServices = {}) {
   const bot = new Bot(config.token);
   let scheduler = services.cron;
@@ -1261,7 +1261,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       const task = args[2];
       manager.setLocale(chatKey, locale);
       manager.userInput(chatKey); await flushInbound(chatKey);
-      await manager.prompt(chatKey, skillUsePrompt(locale, resolve(options.defaultCwd, ".agents", "skills", result.name, "SKILL.md"), task),
+      await manager.prompt(chatKey, skillUsePrompt(locale, result.filePath, task),
         "/skills use " + result.name + (task ? " " + task : ""), result.name);
       return;
     }
@@ -1269,6 +1269,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     if (!name) {
       const result = await (services.listBotSkills ?? listBotSkills)(options);
       const usage = (services.readSkillUsage ?? readSkillUsage)(options);
+      const showSource = !!options.knowledgeRoot && result.skills.some(skill => skill.source === "knowledge");
       const entries = result.skills.map(skill => {
         const record = Object.hasOwn(usage.store.skills, skill.name) ? usage.store.skills[skill.name] : undefined;
         const activity = usage.kind === "degraded" ? "" : "\n" + (record
@@ -1276,10 +1277,10 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
           : ct(ctx, "skillUnused"));
         const flags = [skill.invalidFrontmatter ? ct(ctx, "skillsInvalidFrontmatter") : "",
           skill.nameMismatch ? ct(ctx, "skillsNameMismatch") : "", skill.skipped ? ct(ctx, "skillsSkipped") : ""].filter(Boolean);
-        return ct(ctx, "skillsHeader", { name: skill.name, bytes: skill.bytes, subdirs: skill.subdirs.join(", ") || ct(ctx, "none") }) +
+        return ct(ctx, "skillsHeader", { name: skill.name + (showSource ? ` [${skill.source}]` : ""), bytes: skill.bytes, subdirs: skill.subdirs.join(", ") || ct(ctx, "none") }) +
           "\n" + (skillDescription(skill.description) || ct(ctx, "skillsNoDescription")) + (flags.length ? "\n[" + flags.join("; ") + "]" : "") + activity;
       });
-      await reply(ctx, [ct(ctx, entries.length ? "skillsTitle" : "skillsEmpty"), ...entries,
+      await reply(ctx, [ct(ctx, entries.length ? (showSource ? "skillsCombinedTitle" : "skillsTitle") : "skillsEmpty"), ...entries,
         ...(result.truncatedList ? [ct(ctx, "skillsListTruncated")] : []), ct(ctx, "skillsHint")].join("\n\n"));
       return;
     }
@@ -1287,7 +1288,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     if (result.kind !== "ok") {
       await reply(ctx, ct(ctx, result.kind === "invalid-name" ? "skillInvalidName" : result.kind === "missing" ? "skillMissing" : "skillSkipped")); return;
     }
-    await reply(ctx, ct(ctx, "skillsHeader", { name: result.name, bytes: result.bytes, subdirs: result.subdirs.join(", ") || ct(ctx, "none") }) +
+    await reply(ctx, ct(ctx, "skillsHeader", { name: result.name + (options.knowledgeRoot && result.source === "knowledge" ? " [knowledge]" : ""), bytes: result.bytes, subdirs: result.subdirs.join(", ") || ct(ctx, "none") }) +
       (result.truncated ? "\n" + ct(ctx, "skillTruncated") : ""));
     for (const chunk of splitText(renderTables(result.text || ct(ctx, "skillEmpty"))))
       await sendFormatted(chunk, (body, mode) => sendText(key(ctx), body, { parse_mode: mode }));
@@ -1355,8 +1356,8 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   bot.command("cwd", safe(async ctx => {
     await flushInbound(key(ctx));
     const arg = argument(ctx);
-    if (arg) { await manager.setCwd(key(ctx), arg); await reply(ctx, ct(ctx, "cwdUpdated")); }
-    else { const s = manager.snapshot(key(ctx)).state; await reply(ctx, ct(ctx, "cwdView", { cwd: s.activeSessionCwd ?? ct(ctx, "notCreated"), defaultCwd: s.defaultCwd })); }
+    if (arg) { if (arg === "reset") await manager.resetCwd(key(ctx)); else await manager.setCwd(key(ctx), arg); await reply(ctx, ct(ctx, "cwdUpdated")); }
+    else { const s = manager.snapshot(key(ctx)).state; await reply(ctx, ct(ctx, "cwdView", { cwd: s.activeSessionCwd ?? ct(ctx, "notCreated"), defaultCwd: s.defaultCwd }) + (config.knowledgeRoot ? "\n" + ct(ctx, "knowledgeRoot", { path: config.knowledgeRoot }) : "")); }
   }));
   const topicsEnabled = () => bot.isInited() && Boolean(bot.botInfo.has_topics_enabled);
   const topicStatus = (ctx: Context) => {
@@ -1428,7 +1429,8 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       task: t ? ct(ctx, "taskDetails", { state: ct(ctx, t.canceling ? "canceling" : "running"),
         seconds: Math.max(0, Math.round((Date.now() - t.startedAt) / 1000)), steer: t.steerCount }) : ct(ctx, "idle"),
       approvals: t?.pendingApprovals.size ?? 0, questions: t?.pendingQuestions.size ?? 0,
-      context: formatContextUsage(snapshot.contextUsage, manager.locale(key(ctx))) }) + "\n" + topicStatus(ctx));
+      context: formatContextUsage(snapshot.contextUsage, manager.locale(key(ctx))) }) + "\n" + topicStatus(ctx) +
+      (config.knowledgeRoot ? "\n" + ct(ctx, "knowledgeRoot", { path: config.knowledgeRoot }) : ""));
   }));
   for (const [command, id, prefix] of [["model", "model", "m"], ["effort", "thought_level", "e"], ["mode", "mode", "md"]] as const) {
     bot.command(command, safe(async ctx => {

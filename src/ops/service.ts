@@ -331,6 +331,7 @@ export async function runService(args: string[], deps = createDependencies()): P
         const env = { ...parsed };
         const configPath = (p: string) => p === "~" || p.startsWith("~/") ? p : resolve(deps.repoRoot, p);
         for (const key of ["DEFAULT_CWD", "STATE_FILE"]) if (env[key]) env[key] = configPath(env[key]);
+        if (env.KNOWLEDGE_ROOT?.trim()) env.KNOWLEDGE_ROOT = configPath(env.KNOWLEDGE_ROOT.trim());
         if (env.ALLOWED_CWD_ROOTS?.trim()) env.ALLOWED_CWD_ROOTS = env.ALLOWED_CWD_ROOTS.split(",").map(p => configPath(p.trim())).join(",");
         return loadConfig(env, deps.home, { readOnly: true });
       } catch { return fail("Configuration or STATE_FILE / DEFAULT_CWD isolation invalid (values suppressed)."); }
@@ -351,6 +352,11 @@ export async function runService(args: string[], deps = createDependencies()): P
       let c: Config | undefined;
       try { c = config(); report("OK", "Configuration and STATE_FILE / DEFAULT_CWD isolation"); }
       catch { report("FAIL", "Configuration or STATE_FILE / DEFAULT_CWD isolation invalid (values suppressed)"); }
+      if (parsed?.KNOWLEDGE_ROOT?.trim()) {
+        let valid = false;
+        try { valid = !!c && deps.fs.statSync(c.knowledgeRoot ?? c.defaultCwd).isDirectory(); } catch { /* Missing is FAIL, never mkdir. */ }
+        report(valid ? "OK" : "FAIL", "KNOWLEDGE_ROOT exists, is a directory and passes isolation checks");
+      }
       if (c) {
         if (!deps.fs.existsSync(c.defaultCwd)) report("WARN", "DEFAULT_CWD will be created when the bot starts");
         if (deps.fs.existsSync(c.stateFile)) report((deps.fs.statSync(c.stateFile).mode & 0o077) ? "WARN" : "OK", "state.json permissions; recommended chmod 600");

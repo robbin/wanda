@@ -113,7 +113,7 @@ test("use follows inbound ordering and service validation", async t => {
   let reads = 0;
   const h = mockTelegram(t, { readBotSkill: (options, name) => {
     reads++; assert.equal(options.defaultCwd, h.cwd); assert.equal(name, "demo");
-    return { kind: "ok", name: "demo", text: "NOT_IN_PROMPT", bytes: 13, limit: 32768, truncated: false, description: "", subdirs: [] };
+    return { kind: "ok", name: "demo", filePath: resolve(h.cwd, ".agents/skills/demo/SKILL.md"), source: "bot", text: "NOT_IN_PROMPT", bytes: 13, limit: 32768, truncated: false, description: "", subdirs: [] };
   } }, "normal", { messageBatchMs: 60_000 });
   await h.message("queued"); await h.message("/skills use demo task");
   assert.equal(reads, 1); assert.equal(prompts(h)[0], "queued"); assert.match(prompts(h)[1]!, /SKILL.md/);

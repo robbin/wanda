@@ -1,0 +1,335 @@
+import test, { type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { effectiveWorkDir, loadBrainConfig, loadConfig } from "../src/config.js";
+import { UiError, UiErrorCode, t as text } from "../src/i18n.js";
+import { buildSessionInstructions } from "../src/bridge/instructions.js";
+import { buildCrossCwdSkillIndex, listBotSkills, readBotSkill, seedSkillManager,
+  MAX_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_SKILLS, MAX_SKILLS_LIST, type SkillOptions } from "../src/bridge/skills.js";
+import { extractSkillNamesFromToolUpdate, readSkillUsage } from "../src/bridge/skill-usage.js";
+import { auditBotSkills } from "../src/bridge/skill-audit.js";
+import { SkillProposalService, skillProposalDigest } from "../src/bridge/skill-proposals.js";
+import { CronScheduler, SchedulesStore, jobDigest } from "../src/bridge/cron.js";
+import type { IsolatedTaskOptions } from "../src/bridge/session-manager.js";
+import type { PromptContentBlock } from "../src/acp/types.js";
+import { StateStore } from "../src/bridge/state-store.js";
+import { AcpProxy } from "../src/acp/proxy.js";
+import { createDependencies, runService } from "../src/ops/service.js";
+import { runCli } from "../src/cli.js";
+import { setup, temp, until } from "./helpers.js";
+import { emitUpdate, mockTelegram } from "./telegram-helpers.js";
+
+function fixture(t: TestContext) {
+  const root = temp(t), defaultCwd = resolve(root, "brain"), knowledgeRoot = resolve(root, "knowledge"), project = resolve(root, "project");
+  for (const dir of [defaultCwd, knowledgeRoot, project]) mkdirSync(dir);
+  const stateFile = resolve(root, "state/state.json"), options: SkillOptions = { defaultCwd, knowledgeRoot, stateFile, allowedRoots: [root] };
+  const env = { DEFAULT_CWD: defaultCwd, KNOWLEDGE_ROOT: knowledgeRoot, STATE_FILE: stateFile, ALLOWED_CWD_ROOTS: root,
+    TELEGRAM_BOT_TOKEN: "42:offline-test-only", TELEGRAM_ALLOWED_USER_IDS: "987654321", AUTO_SEED_SKILL_MANAGER: "false", WANDA_MCP_ENABLED: "false" };
+  return { root, defaultCwd, knowledgeRoot, project, stateFile, options, env };
+}
+const content = (name: string, body = "# Verified workflow\n\nRead the inputs and verify the final result.", description = "Reusable research notes workflow") =>
+  `---\nname: ${name}\ndescription: ${description}\n---\n${body}\n`;
+function skill(root: string, name: string, body?: string, description?: string) {
+  const path = resolve(root, ".agents/skills", name, "SKILL.md");
+  mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, content(name, body, description)); return path;
+}
+function tree(root: string): string {
+  if (!existsSync(root)) return "missing";
+  const visit = (path: string): unknown => {
+    const s = lstatSync(path);
+    return [path, s.mode, s.isFile() ? readFileSync(path).toString("hex") : s.isDirectory() ? readdirSync(path).sort().map(n => visit(resolve(path, n))) : "link"];
+  };
+  return JSON.stringify(visit(root));
+}
+const sends = (h: ReturnType<typeof mockTelegram>) => h.calls.filter(c => c.method === "sendMessage");
+const lastText = (h: ReturnType<typeof mockTelegram>) => String(sends(h).at(-1)?.payload.text);
+const prompts = (h: ReturnType<typeof setup>) => h.sent.filter(f => f.method === "session/prompt").map(f =>
+  ((f.params as { prompt: PromptContentBlock[] }).prompt).filter(b => b.type === "text").map(b => b.text).join("\n"));
+const idle = async (h: ReturnType<typeof setup>, key = "1") => until(() => !h.manager.snapshot(key).turn);
+
+for (const loader of [loadConfig, loadBrainConfig]) test(`${loader.name}: optional binding validates without creating knowledge directories`, t => {
+  const h = fixture(t), unbound = { ...h.env, KNOWLEDGE_ROOT: undefined };
+  const old = loader(unbound, h.root);
+  assert.equal(old.knowledgeRoot, undefined); assert.equal(effectiveWorkDir(old), h.defaultCwd);
+  assert.deepEqual(loader({ ...unbound, KNOWLEDGE_ROOT: "  " }, h.root), old);
+  assert.deepEqual(loader({ ...unbound, KNOWLEDGE_ROOT: h.defaultCwd + "/." }, h.root), old);
+  const alias = resolve(h.root, "alias"); symlinkSync(h.defaultCwd, alias);
+  assert.deepEqual(loader({ ...unbound, KNOWLEDGE_ROOT: alias }, h.root), old);
+  const bound = loader({ ...h.env, KNOWLEDGE_ROOT: "  ~/knowledge/../knowledge  " }, h.root);
+  assert.equal(bound.knowledgeRoot, h.knowledgeRoot); assert.equal(effectiveWorkDir(bound), h.knowledgeRoot);
+  const missing = resolve(h.root, "typo"), freshBrain = resolve(h.root, "fresh-brain");
+  assert.throws(() => loader({ ...h.env, DEFAULT_CWD: freshBrain, KNOWLEDGE_ROOT: missing }, h.root),
+    (e: unknown) => e instanceof UiError && e.code === UiErrorCode.CwdNotDirectory);
+  assert.equal(existsSync(missing), false); assert.equal(existsSync(freshBrain), false);
+  assert.equal(loader({ ...h.env, KNOWLEDGE_ROOT: missing }, h.root, { readOnly: true }).knowledgeRoot, missing);
+  assert.equal(existsSync(missing), false);
+  const file = resolve(h.root, "file"); writeFileSync(file, "not a directory");
+  for (const readOnly of [false, true]) {
+    for (const [path, code] of [[file, UiErrorCode.CwdNotDirectory], [h.root, UiErrorCode.CwdContainsState],
+      [resolve(h.root, "state/cache/child"), UiErrorCode.CwdNotAllowed],
+      [resolve(h.root, ".ssh"), UiErrorCode.CwdNotAllowed], [resolve(h.root, ".env"), UiErrorCode.CwdNotAllowed],
+      [resolve(h.root, ".wanda/state"), UiErrorCode.CwdNotAllowed], [dirname(h.root), UiErrorCode.CwdNotAllowed]] as const) {
+      assert.throws(() => loader({ ...h.env, KNOWLEDGE_ROOT: path }, h.root, { readOnly }),
+        (e: unknown) => e instanceof UiError && e.code === code, path);
+    }
+  }
+  // Canonical state aliases must not bypass isolation, including a still-missing target.
+  const stateLink = resolve(h.root, "state-alias"); symlinkSync(resolve(h.knowledgeRoot, "state.json"), stateLink);
+  writeFileSync(resolve(h.knowledgeRoot, "state.json"), "state");
+  assert.throws(() => loader({ ...h.env, STATE_FILE: stateLink }, h.root),
+    (e: unknown) => e instanceof UiError && e.code === UiErrorCode.CwdContainsState);
+  const sensitive = resolve(h.root, ".ssh"); mkdirSync(sensitive);
+  const safeAlias = resolve(h.root, "safe-alias"); symlinkSync(sensitive, safeAlias);
+  assert.throws(() => loader({ ...h.env, KNOWLEDGE_ROOT: safeAlias }, h.root));
+  const sensitiveAlias = resolve(h.root, ".aws"); symlinkSync(h.knowledgeRoot, sensitiveAlias);
+  assert.throws(() => loader({ ...h.env, KNOWLEDGE_ROOT: sensitiveAlias }, h.root));
+});
+
+test("unbound defaults, prompt bytes, skill listing and state version retain their legacy contract", async t => {
+  const h = mockTelegram(t, {}, "normal", { languageCode: "en" });
+  assert.equal(h.manager.snapshot("1").state.defaultCwd, h.cwd);
+  const defaultConfig = loadBrainConfig({}, h.root, { readOnly: true });
+  assert.equal(defaultConfig.defaultCwd, resolve(h.root, ".wanda/workspace"));
+  for (const [channel, bytes, hash] of [
+    ["telegram", 6983, "d33bf39d1707d05810c8f644cce8065098de0f2e226ab4268655239393a85c8d"],
+    ["acp", 4430, "d4b6e9ac3bcbd87510081e388a824b936f333bbca665328f478fd9e021ed9e9b"],
+  ] as const) {
+    const prompt = buildSessionInstructions({ defaultCwd: "/wanda/workspace", stateFile: "/wanda/state/state.json", allowedRoots: ["/wanda"], channel }).text;
+    assert.equal(Buffer.byteLength(prompt), bytes); assert.equal(createHash("sha256").update(prompt).digest("hex"), hash);
+  }
+  skill(h.cwd, "private"); skill(h.other, "external");
+  assert.deepEqual(listBotSkills(h.manager.memoryOptions()).skills.map(s => s.name), ["private"]);
+  await h.message("/skills"); assert.doesNotMatch(lastText(h), /\[bot\]|\[knowledge\]/);
+  await h.message("/cwd"); assert.equal(lastText(h), text("en", "cwdView", { cwd: text("en", "notCreated"), defaultCwd: h.cwd }));
+  await h.message("/status"); assert.doesNotMatch(lastText(h), /Knowledge library/);
+  await h.message("/cwd " + h.other); await h.message("/cwd reset");
+  assert.equal(h.manager.snapshot("1").state.defaultCwd, h.cwd);
+  const saved = JSON.parse(readFileSync(h.stateFile, "utf8"));
+  assert.equal(saved.version, 1); assert.doesNotMatch(JSON.stringify(saved), /knowledgeRoot/);
+});
+
+for (const locale of ["en", "zh"] as const) test(`Telegram binding, topic defaults, reset and actual knowledge skill invocation: ${locale}`, async t => {
+  const h = mockTelegram(t, {}, "normal", { knowledgeWorkspace: true, hasTopicsEnabled: true, languageCode: locale, sessionInstructions: true });
+  const knowledge = h.config.knowledgeRoot!, options = h.manager.memoryOptions();
+  const botPath = skill(h.cwd, "private"), knowledgePath = skill(knowledge, "research", "KNOWLEDGE_WORKFLOW_BODY");
+  skill(knowledge, "_shared"); skill(knowledge, "private", "SHADOW_BODY");
+  writeFileSync(resolve(h.cwd, "BOT.md"), "BOT_IDENTITY"); writeFileSync(resolve(h.cwd, "MEMORY.md"), "BOT_FACT");
+  writeFileSync(resolve(knowledge, "BOT.md"), "DO_NOT_LOAD_KNOWLEDGE_BOT");
+  const before = tree(knowledge);
+  assert.equal(h.manager.snapshot("1").state.defaultCwd, knowledge);
+  await h.message("/cwd"); assert.ok(lastText(h).includes(text(locale, "knowledgeRoot", { path: knowledge })));
+  await h.message("/status"); assert.ok(lastText(h).includes(text(locale, "knowledgeRoot", { path: knowledge })));
+  await h.message("/skills"); assert.match(lastText(h), /private \[bot\]/); assert.match(lastText(h), /research \[knowledge\]/);
+  assert.doesNotMatch(lastText(h), /_shared/);
+  await h.message("/skills research"); assert.ok(sends(h).some(c => String(c.payload.text).includes("KNOWLEDGE_WORKFLOW_BODY")));
+  await h.message("/skills audit"); assert.ok(lastText(h).includes("research")); assert.equal(h.launches(), 0);
+  await h.message("/skills use research verify"); await idle(h);
+  const first = prompts(h)[0]!;
+  assert.ok(first.includes(knowledgePath)); assert.ok(first.includes(botPath)); assert.ok(first.includes("Knowledge: " + knowledge));
+  assert.ok(first.includes("BOT_IDENTITY")); assert.ok(first.includes("BOT_FACT"));
+  assert.doesNotMatch(first, /SHADOW_BODY|KNOWLEDGE_WORKFLOW_BODY|DO_NOT_LOAD_KNOWLEDGE_BOT|research \[knowledge\]:/);
+  assert.equal(h.manager.snapshot("1").state.activeSessionCwd, knowledge);
+  assert.equal(readSkillUsage(options).store.skills.research?.explicitUses, 1);
+  await h.message("/cwd " + h.other); await h.message("/new");
+  assert.equal(h.manager.snapshot("1").state.activeSessionCwd, h.other);
+  await h.message("hello"); await idle(h);
+  assert.match(prompts(h).at(-1)!, /research \[knowledge\]:/);
+  await h.message("/topic new Knowledge");
+  assert.equal(h.manager.snapshot("1:1000").state.defaultCwd, knowledge);
+  await h.message("/cwd " + h.other, 1, "private", 1000);
+  await h.message("/cwd reset", 1, "private", 1000);
+  assert.equal(h.manager.snapshot("1:1000").state.defaultCwd, knowledge);
+  assert.equal(h.manager.snapshot("1").state.defaultCwd, h.other);
+  await h.message("/cwd reset");
+  assert.equal(h.manager.snapshot("1").state.defaultCwd, knowledge);
+  assert.equal(h.manager.snapshot("1").state.activeSessionCwd, h.other, "reset only changes the next session default");
+  await h.message("/new"); assert.equal(h.manager.snapshot("1").state.activeSessionCwd, knowledge);
+  assert.equal(tree(knowledge), before, "Bot assets and audit never write the knowledge tree");
+  assert.ok(existsSync(resolve(h.cwd, "history")));
+  const persisted = new StateStore(h.stateFile);
+  assert.equal(persisted.get("1")?.defaultCwd, knowledge);
+  assert.equal(JSON.parse(readFileSync(h.stateFile, "utf8")).version, 1);
+});
+
+test("existing saved chat cwd is not migrated when a knowledge binding is added", async t => {
+  const h = setup(t, { knowledgeWorkspace: true });
+  h.store.set("old", { defaultCwd: h.other, updatedAt: new Date().toISOString() });
+  assert.equal(h.manager.snapshot("old").state.defaultCwd, h.other);
+  await h.manager.newSession("old"); assert.equal(h.manager.snapshot("old").state.activeSessionCwd, h.other);
+  await h.manager.newSession("fresh", h.other); assert.equal(h.manager.snapshot("fresh").state.activeSessionCwd, h.other);
+});
+
+test("Cron reads schedules only from the Bot brain and executes implicit/explicit cwd correctly", async t => {
+  const h = fixture(t), config = loadConfig(h.env, h.root), starts: IsolatedTaskOptions[] = [];
+  writeFileSync(resolve(h.defaultCwd, "schedules.json"), JSON.stringify({ version: 1, jobs: [
+    { id: "implicit", cron: "* * * * *", prompt: "implicit" }, { id: "explicit", cron: "* * * * *", prompt: "explicit", cwd: h.project },
+  ] }));
+  writeFileSync(resolve(h.knowledgeRoot, "schedules.json"), "invalid and must never be read");
+  const before = tree(h.knowledgeRoot), manager = { runIsolatedTask: async (o: IsolatedTaskOptions) => {
+    starts.push(o); return { status: "ok" as const, text: "done", cwd: o.cwd, durationMs: 1 };
+  } };
+  const scheduler = new CronScheduler(config, manager, async () => "ok", { now: () => new Date("2026-01-01T00:00:00Z") });
+  t.after(() => scheduler.stop());
+  const jobs = scheduler.listJobs().jobs;
+  assert.deepEqual(jobs.map(j => j.cwd), [h.knowledgeRoot, h.project]);
+  for (const job of jobs) assert.equal(scheduler.approveJob(job.id, jobDigest(job)).kind, "ok");
+  scheduler.tick(); await until(() => starts.length === 2 && scheduler.listJobs().jobs.every(j => !j.running));
+  assert.deepEqual(starts.map(j => j.cwd), [h.knowledgeRoot, h.project]);
+  const legacy = new SchedulesStore({ ...h.options, knowledgeRoot: undefined, allowedIds: new Set([1]) }).read();
+  assert.equal(legacy.kind, "ok"); if (legacy.kind === "ok") assert.equal(legacy.config.jobs[0]!.cwd, h.defaultCwd);
+  assert.equal(tree(h.knowledgeRoot), before);
+});
+
+test("dual skill roots share limits, reject unsafe sources, skip helpers and prefer Bot names", t => {
+  const h = fixture(t), bot = skill(h.defaultCwd, "same", "BOT_BODY"), knowledge = skill(h.knowledgeRoot, "same", "KNOWLEDGE_BODY");
+  const research = skill(h.knowledgeRoot, "research"); skill(h.knowledgeRoot, "_shared");
+  const link = resolve(h.knowledgeRoot, ".agents/skills/linked"); symlinkSync(dirname(research), link);
+  const hard = resolve(h.knowledgeRoot, ".agents/skills/hard/SKILL.md"); mkdirSync(dirname(hard)); linkSync(research, hard);
+  const listing = listBotSkills(h.options);
+  assert.deepEqual(listing.skills.map(s => [s.name, s.source]), [["same", "bot"], ["hard", "knowledge"], ["research", "knowledge"]]);
+  assert.equal(readBotSkill(h.options, "linked").kind, "skipped"); assert.equal(readBotSkill(h.options, "hard").kind, "skipped");
+  const selected = readBotSkill(h.options, "same"); assert.equal(selected.kind, "ok");
+  if (selected.kind === "ok") { assert.equal(selected.filePath, bot); assert.equal(selected.source, "bot"); assert.match(selected.text, /BOT_BODY/); }
+  assert.match(readFileSync(knowledge, "utf8"), /KNOWLEDGE_BODY/);
+  assert.equal(readBotSkill({ ...h.options, allowedRoots: [h.defaultCwd] }, "research").kind, "skipped");
+  assert.equal(readBotSkill({ ...h.options, stateFile: resolve(h.knowledgeRoot, "state.json") }, "research").kind, "skipped");
+  const sensitive = resolve(h.root, ".ssh"); skill(sensitive, "secret");
+  assert.equal(readBotSkill({ ...h.options, knowledgeRoot: sensitive }, "secret").kind, "skipped");
+  const alias = resolve(h.root, "alias"); symlinkSync(h.knowledgeRoot, alias);
+  assert.equal(readBotSkill({ ...h.options, knowledgeRoot: alias }, "same").kind, "ok", "Bot priority is independent of unsafe knowledge root");
+  assert.equal(readBotSkill({ ...h.options, knowledgeRoot: alias }, "research").kind, "skipped");
+  assert.equal(readBotSkill(h.options, "_shared").kind, "invalid-name");
+  for (let i = 0; i < 55; i++) skill(h.knowledgeRoot, `k-${String(i).padStart(2, "0")}`);
+  const capped = listBotSkills(h.options); assert.equal(capped.skills.length, MAX_SKILLS_LIST); assert.equal(capped.truncatedList, true);
+  assert.equal(capped.skills[0]?.source, "bot");
+});
+
+test("cross-cwd indexes cover only non-native roots with shared count/byte budgets", t => {
+  const h = fixture(t), bot = skill(h.defaultCwd, "private"), knowledge = skill(h.knowledgeRoot, "research");
+  skill(h.knowledgeRoot, "private");
+  for (const channel of ["telegram", "acp"] as const) {
+    const native = buildSessionInstructions({ ...h.options, sessionCwd: h.knowledgeRoot, channel }).text;
+    assert.ok(native.includes(bot)); assert.ok(!native.includes(knowledge)); assert.match(native, /Knowledge:/);
+    assert.ok(native.includes(h.defaultCwd)); assert.match(native, /BOT.md, MEMORY.md, history\/, schedules.json remain/);
+    const other = buildSessionInstructions({ ...h.options, sessionCwd: h.project, channel }).text;
+    assert.ok(other.includes(bot)); assert.ok(other.includes(knowledge)); assert.match(other, /research \[knowledge\]/);
+    const atBrain = buildCrossCwdSkillIndex(h.options, h.defaultCwd);
+    assert.ok(atBrain.includes(knowledge)); assert.ok(!atBrain.includes(bot));
+  }
+  assert.equal(buildCrossCwdSkillIndex({ ...h.options, knowledgeRoot: undefined }, h.defaultCwd), "");
+  for (let i = 0; i < 35; i++) skill(i < 10 ? h.defaultCwd : h.knowledgeRoot, `skill-${i}`, undefined, "Short description");
+  const index = buildCrossCwdSkillIndex(h.options, h.project);
+  assert.ok(Buffer.byteLength(index) <= MAX_SKILL_INDEX_BYTES);
+  assert.ok(index.split("\n").filter(l => l.startsWith("- ")).length <= MAX_SKILL_INDEX_SKILLS);
+  assert.match(index, /skills omitted/); assert.match(index, /\[bot\]/); assert.match(index, /\[knowledge\]/);
+});
+
+test("ACP proxy preserves host cwd, binds once, indexes both roots, and records knowledge telemetry", t => {
+  const h = fixture(t), config = loadBrainConfig(h.env, h.root), proxy = new AcpProxy(config);
+  const bot = skill(h.defaultCwd, "private"), knowledge = skill(h.knowledgeRoot, "research");
+  const before = tree(h.knowledgeRoot);
+  const wire = (frame: object) => JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n";
+  const up = (frame: object) => JSON.parse(proxy.upstream(wire(frame)));
+  const down = (frame: object) => proxy.downstream(wire(frame));
+  for (const [i, cwd] of [h.knowledgeRoot, h.project, h.defaultCwd].entries()) {
+    const id = `s${i}`;
+    assert.equal(up({ id, method: "session/new", params: { cwd } }).params.cwd, cwd);
+    down({ id, result: { sessionId: id } });
+    const promptId = `p${i}`, prompt = up({ id: promptId, method: "session/prompt", params: { sessionId: id, prompt: "hello" } }).params.prompt;
+    assert.ok(prompt.includes("Knowledge: " + h.knowledgeRoot)); assert.equal(prompt.includes(knowledge), cwd !== h.knowledgeRoot);
+    assert.equal(prompt.includes(bot), cwd !== h.defaultCwd);
+    down({ method: "session/update", params: { sessionId: id, update: { sessionUpdate: "tool_call", toolCallId: "read", title: "Read", rawInput: { path: knowledge }, status: "completed" } } });
+    down({ id: promptId, result: { stopReason: "end_turn" } });
+    assert.equal(up({ id: `second-${i}`, method: "session/prompt", params: { sessionId: id, prompt: "second" } }).params.prompt, "second");
+    down({ id: `second-${i}`, result: { stopReason: "end_turn" } });
+  }
+  const usage = readSkillUsage(h.options); assert.equal(usage.store.skills.research?.uses, 3); assert.equal(usage.store.skills.research?.channels.acp, 3);
+  assert.ok(existsSync(resolve(h.defaultCwd, "history"))); assert.equal(tree(h.knowledgeRoot), before);
+});
+
+test("Telegram tool telemetry recognizes both actual roots and supporting files once per turn", async t => {
+  const h = mockTelegram(t, {}, "normal", { knowledgeWorkspace: true }), knowledge = h.config.knowledgeRoot!;
+  const bot = skill(h.cwd, "private"), path = skill(knowledge, "research");
+  assert.deepEqual(extractSkillNamesFromToolUpdate(h.cwd, { rawInput: { command: `read '${bot}' '${path}'` } }, [h.root], knowledge), ["private", "research"]);
+  assert.deepEqual(extractSkillNamesFromToolUpdate(h.cwd, { rawInput: { cwd: knowledge, path: ".agents/skills/research/references/a.md" } }, [h.root], knowledge), ["research"]);
+  assert.deepEqual(extractSkillNamesFromToolUpdate(h.cwd, { rawInput: { path } }, [h.cwd], knowledge), []);
+  assert.deepEqual(extractSkillNamesFromToolUpdate(h.cwd, { rawInput: { path: `${knowledge}/.agents/skills/../research/SKILL.md` } }, [h.root], knowledge), []);
+  await h.manager.prompt("1", "silent-hold");
+  for (const [i, file] of [bot, path, path].entries()) await emitUpdate(h, { sessionUpdate: "tool_call", toolCallId: String(i), title: "read", rawInput: { path: file }, status: "completed" });
+  await h.client["request"]("test/finish", { sessionId: h.manager.snapshot("1").state.activeSessionId }).promise;
+  await idle(h);
+  const usage = readSkillUsage(h.manager.memoryOptions());
+  for (const name of ["private", "research"]) { assert.equal(usage.store.skills[name]?.uses, 1); assert.equal(usage.store.skills[name]?.channels.telegram, 1); }
+});
+
+test("read-only audit and CLI resolve references under each root, detect cross-root overlap, and ignore knowledge builtin version", async t => {
+  const h = fixture(t);
+  const body = "# Research report analysis workflow\n\nRead references/good.md then scripts/missing.sh and verify results.";
+  skill(h.defaultCwd, "bot-research", body); const k = skill(h.knowledgeRoot, "knowledge-research", body);
+  mkdirSync(resolve(dirname(k), "references")); writeFileSync(resolve(dirname(k), "references/good.md"), "verified reference");
+  skill(h.knowledgeRoot, "skill-manager", "External custom manager");
+  const invalid = skill(h.knowledgeRoot, "bad"); writeFileSync(invalid, "# Missing metadata\n\nA long enough skill body.");
+  const before = tree(h.root), report = auditBotSkills(h.options, { now: new Date("2099-01-01T00:00:00Z") });
+  assert.deepEqual(report.skills.map(s => s.name), ["bot-research", "bad", "knowledge-research", "skill-manager"]);
+  assert.ok(report.findings.some(f => f.code === "invalid_frontmatter" && f.skill === "bad"));
+  assert.ok(report.findings.some(f => f.code === "never_used" && f.skill === "knowledge-research"));
+  assert.ok(report.findings.some(f => f.code === "potential_overlap" && f.relatedSkill === "knowledge-research"));
+  assert.ok(report.findings.some(f => f.code === "broken_reference" && f.skill === "bot-research" && f.path === "references/good.md"));
+  assert.ok(!report.findings.some(f => f.code === "broken_reference" && f.skill === "knowledge-research" && f.path === "references/good.md"));
+  assert.ok(report.findings.some(f => f.code === "broken_reference" && f.skill === "knowledge-research" && f.path === "scripts/missing.sh"));
+  assert.ok(!report.findings.some(f => f.code.startsWith("builtin_")));
+  const output: string[] = [];
+  assert.equal(await runCli(["skills", "audit", "--json"], { appRoot: h.root, home: h.root, cwd: h.root, env: h.env,
+    stdout: line => output.push(line), stderr: line => assert.fail(line) }), 0);
+  assert.ok(JSON.parse(output.at(-1)!).skills.some((s: { name: string }) => s.name === "knowledge-research"));
+  assert.equal(tree(h.root), before);
+});
+
+test("seed, propose, approve and rollback never target knowledge skills; digests stay compatible", t => {
+  const h = fixture(t); skill(h.knowledgeRoot, "research", "ORIGINAL_KNOWLEDGE");
+  const before = tree(h.knowledgeRoot);
+  assert.equal(seedSkillManager(h.options).kind, "seeded");
+  assert.ok(existsSync(resolve(h.defaultCwd, ".agents/skills/skill-manager/SKILL.md")));
+  const service = new SkillProposalService(h.options);
+  for (const action of ["update", "delete"] as const) {
+    const result = service.propose({ name: "research", action, rationale: "test private isolation", ...(action === "update" ? { content: content("research") } : {}) });
+    assert.equal(result.kind, "error", "knowledge-only skills are not proposal targets");
+  }
+  const proposal = service.propose({ name: "research", action: "create", rationale: "private workflow", content: content("research", "BOT_PRIVATE_COPY") });
+  assert.equal(proposal.kind, "ok"); if (proposal.kind !== "ok" || !proposal.proposal) return assert.fail("missing proposal");
+  const p = proposal.proposal;
+  assert.equal(p.digest, skillProposalDigest(p)); assert.equal(p.baseSkillHash, "missing");
+  assert.equal(tree(h.knowledgeRoot), before);
+  assert.equal(service.approve(p.proposalId, p.digest).kind, "ok");
+  const botPath = resolve(h.defaultCwd, ".agents/skills/research/SKILL.md"); assert.match(readFileSync(botPath, "utf8"), /BOT_PRIVATE_COPY/);
+  const history = service.history(); assert.equal(history.kind, "ok");
+  if (history.kind !== "ok" || !history.entries?.[0]) return assert.fail("missing ledger entry");
+  const entry = history.entries[0]; assert.equal(service.rollback(entry.entryId, entry.digest).kind, "ok");
+  assert.equal(existsSync(botPath), false); assert.equal(tree(h.knowledgeRoot), before);
+  assert.equal(JSON.parse(readFileSync(resolve(h.root, "state/skill-proposals.json"), "utf8")).version, 1);
+  assert.equal(JSON.parse(readFileSync(resolve(h.root, "state/skill-ledger.json"), "utf8")).version, 1);
+});
+
+test("doctor checks configured knowledge existence/type/isolation, stays silent when absent, and never mkdirs", async t => {
+  const h = fixture(t), envFile = resolve(h.root, ".env"), node = resolve(h.root, "bin/node");
+  mkdirSync(dirname(node)); writeFileSync(node, "offline node"); mkdirSync(resolve(h.root, "dist")); writeFileSync(resolve(h.root, "dist/index.js"), "fixture");
+  const deps = createDependencies({ platform: "darwin", home: h.root, repoRoot: h.root, cwd: h.root, execPath: node, uid: 501, env: {},
+    run: () => ({ code: 0, stdout: "v24.18.0" }) });
+  const run = async (knowledgeRoot?: string) => {
+    const env = { ...h.env, KNOWLEDGE_ROOT: knowledgeRoot };
+    writeFileSync(envFile, Object.entries(env).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}=${v}`).join("\n"), { mode: 0o600 });
+    const before = tree(h.root), result = await runService(["doctor", "--dry-run", "--env-file", envFile], deps);
+    assert.equal(tree(h.root), before); return result;
+  };
+  assert.doesNotMatch((await run()).output, /KNOWLEDGE_ROOT/);
+  for (const path of [h.knowledgeRoot, "knowledge", h.defaultCwd]) {
+    const r = await run(path); assert.match(r.output, /\[OK\] KNOWLEDGE_ROOT/); assert.equal(r.exitCode, 0);
+  }
+  const file = resolve(h.root, "not-directory"); writeFileSync(file, "file");
+  for (const path of [resolve(h.root, "missing"), file, h.root, dirname(h.root), resolve(h.root, ".ssh"), resolve(h.root, "state/cache")]) {
+    const r = await run(path); assert.match(r.output, /\[FAIL\] KNOWLEDGE_ROOT/); assert.equal(r.exitCode, 1);
+  }
+  assert.equal(existsSync(resolve(h.root, "missing")), false);
+});

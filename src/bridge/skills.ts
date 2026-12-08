@@ -162,7 +162,9 @@ export function parseSkillFrontmatter(text: string): { name: string; description
   return { name, description, valid: !malformed && SKILL_NAME_PATTERN.test(name) && !!description };
 }
 
+export type SkillSource = "bot" | "knowledge";
 export interface BotSkill {
+  source: SkillSource;
   name: string; filePath: string; description: string; bytes: number; subdirs: string[];
   invalidFrontmatter: boolean; nameMismatch: boolean; skipped: boolean;
 }
@@ -202,7 +204,7 @@ function loadSkill(options: SkillOptions, name: string): SkillRead {
 export function readBotSkillSource(options: SkillOptions, name: string): SkillRead {
   return SKILL_NAME_PATTERN.test(name) ? loadSkill(options, name) : { kind: "skipped" };
 }
-export function listBotSkills(options: SkillOptions): { skills: BotSkill[]; truncatedList: boolean } {
+function listSkillRoot(options: SkillOptions, source: SkillSource): { skills: BotSkill[]; truncatedList: boolean } {
   try {
     const dirs = directories(options);
     const names = readdirSync(rootPath(options), { withFileTypes: true })
@@ -211,12 +213,29 @@ export function listBotSkills(options: SkillOptions): { skills: BotSkill[]; trun
     verifyDirectories(options, dirs);
     const skills = names.slice(0, MAX_SKILLS_LIST).map(name => {
       const result = loadSkill(options, name), fm = parseSkillFrontmatter(result.kind === "ok" ? result.text : "");
-      return { name, filePath: resolve(rootPath(options), name, SKILL_FILENAME), description: fm.description,
+      return { source, name, filePath: resolve(rootPath(options), name, SKILL_FILENAME), description: fm.description,
         bytes: result.kind === "ok" ? result.bytes : 0, subdirs: result.kind === "ok" ? result.subdirs : [],
         invalidFrontmatter: result.kind === "ok" && !fm.valid, nameMismatch: !!fm.name && fm.name !== name, skipped: result.kind !== "ok" };
     });
     return { skills, truncatedList: names.length > MAX_SKILLS_LIST };
   } catch { return { skills: [], truncatedList: false }; }
+}
+/** Discovery only: write paths and snapshots remain bound to the Bot brain. */
+function discoverSkills(options: SkillOptions): { skills: BotSkill[]; truncatedList: boolean } {
+  const bot = listSkillRoot(options, "bot");
+  if (!options.knowledgeRoot || canonicalPath(options.knowledgeRoot) === canonicalPath(options.defaultCwd)) return bot;
+  const knowledge = listSkillRoot({ ...options, defaultCwd: options.knowledgeRoot }, "knowledge");
+  // Check even names beyond the Bot listing cap, so a knowledge skill never shadows a Bot skill.
+  const skills = [...bot.skills, ...knowledge.skills.filter(skill => {
+    try { lstatSync(resolve(rootPath(options), skill.name)); return false; }
+    catch (error) { return missing(error); }
+  })];
+  return { skills, truncatedList: bot.truncatedList || knowledge.truncatedList };
+}
+export function listBotSkills(options: SkillOptions): { skills: BotSkill[]; truncatedList: boolean } {
+  const result = discoverSkills(options);
+  return { skills: result.skills.slice(0, MAX_SKILLS_LIST),
+    truncatedList: result.truncatedList || result.skills.length > MAX_SKILLS_LIST };
 }
 export interface SkillSnapshotEntry { name: string; filePath: string; digest: string }
 export type SkillSnapshot = ReadonlyMap<string, SkillSnapshotEntry>;
@@ -283,15 +302,23 @@ function truncateUtf8(text: string, limit: number): string {
   return newline > 0 ? prefix.slice(0, newline) : prefix;
 }
 export type ReadBotSkill = { kind: "invalid-name" | "missing" | "skipped" } | {
-  kind: "ok"; name: string; text: string; bytes: number; limit: number; truncated: boolean; description: string; subdirs: string[];
+  kind: "ok"; name: string; filePath: string; source: SkillSource; text: string; bytes: number; limit: number; truncated: boolean; description: string; subdirs: string[];
 };
 export function readBotSkill(options: SkillOptions, rawName: string): ReadBotSkill {
   const name = rawName.trim();
   if (!SKILL_NAME_PATTERN.test(name)) return { kind: "invalid-name" };
-  const result = loadSkill(options, name);
+  let scope = options, source: SkillSource = "bot";
+  let result = loadSkill(scope, name);
+  if (result.kind === "missing" && options.knowledgeRoot) {
+    // A present but incomplete/unsafe Bot skill must not silently resolve to a different source.
+    try { lstatSync(resolve(rootPath(options), name)); return result; }
+    catch (error) { if (!missing(error)) return { kind: "skipped" }; }
+    scope = { ...options, defaultCwd: options.knowledgeRoot }; source = "knowledge";
+    result = loadSkill(scope, name);
+  }
   if (result.kind !== "ok") return result;
   const truncated = Buffer.byteLength(result.text) > MAX_SKILL_BYTES;
-  return { ...result, name, text: truncated ? truncateUtf8(result.text, MAX_SKILL_BYTES) : result.text,
+  return { ...result, name, source, filePath: resolve(rootPath(scope), name, SKILL_FILENAME), text: truncated ? truncateUtf8(result.text, MAX_SKILL_BYTES) : result.text,
     limit: MAX_SKILL_BYTES, truncated, description: parseSkillFrontmatter(result.text).description };
 }
 export function skillDescription(text: string): string {
@@ -309,14 +336,17 @@ export function checkBuiltinSkillManager(options: SkillOptions): BuiltinSkillMan
 }
 export function buildCrossCwdSkillIndex(options: SkillOptions, sessionCwd?: string): string {
   try {
-    if (!sessionCwd || canonicalPath(sessionCwd) === canonicalPath(options.defaultCwd)) return "";
-    const { skills, truncatedList } = listBotSkills(options), usable = skills.filter(skill => !skill.skipped);
+    if (!sessionCwd) return "";
+    const cwd = canonicalPath(sessionCwd);
+    if (!options.knowledgeRoot && cwd === canonicalPath(options.defaultCwd)) return "";
+    const { skills, truncatedList } = discoverSkills(options), usable = skills.filter(skill => !skill.skipped &&
+      cwd !== canonicalPath(skill.source === "knowledge" ? options.knowledgeRoot! : options.defaultCwd));
     const lines: string[] = [];
     const note = (count: number) => `[… ${count}${truncatedList ? "+" : ""} skills omitted]`;
     for (const skill of usable.slice(0, MAX_SKILL_INDEX_SKILLS)) {
       // Paths with embedded line/control characters cannot form a trustworthy single-line index.
       if (cleanMemoryText(skill.filePath).replace(/\s+/gu, " ") !== skill.filePath) break;
-      const line = `- ${skill.name}: ${skillDescription(skill.description) || "No description"} (${skill.filePath})`;
+      const line = `- ${skill.name}${options.knowledgeRoot ? ` [${skill.source}]` : ""}: ${skillDescription(skill.description) || "No description"} (${skill.filePath})`;
       const remaining = usable.length - lines.length - 1;
       const candidate = [...lines, line, ...(remaining || truncatedList ? [note(remaining)] : [])].join("\n");
       if (Buffer.byteLength(candidate) > MAX_SKILL_INDEX_BYTES) break;

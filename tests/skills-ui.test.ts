@@ -36,9 +36,9 @@ for (const locale of ["en", "zh"] as const) test("skills bilingual commands are 
 for (const locale of ["en", "zh"] as const) test("skills injected list/read services cover all markers and empty formatting fallback: " + locale, async t => {
   let options: unknown, name = "";
   const h = mockTelegram(t, {
-    listBotSkills: o => { options = o; return { skills: [{ name: "demo", filePath: "unused", bytes: 12, description: "", subdirs: [],
+    listBotSkills: o => { options = o; return { skills: [{ source: "bot", name: "demo", filePath: "unused", bytes: 12, description: "", subdirs: [],
       skipped: true, invalidFrontmatter: true, nameMismatch: true }], truncatedList: true }; },
-    readBotSkill: (o, n) => { options = o; name = n; return { kind: "ok", name: n, bytes: 0, limit: MAX_SKILL_BYTES, truncated: false, text: "", description: "", subdirs: [] }; },
+    readBotSkill: (o, n) => { options = o; name = n; return { kind: "ok", name: n, filePath: "unused", source: "bot", bytes: 0, limit: MAX_SKILL_BYTES, truncated: false, text: "", description: "", subdirs: [] }; },
   }, "normal", { languageCode: locale, api: (method, payload) => {
     if (method === "sendMessage" && payload.parse_mode === "HTML") throw { error_code: 400, description: "Bad Request: can't parse entities" };
   } });

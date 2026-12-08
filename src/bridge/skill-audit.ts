@@ -7,7 +7,7 @@ import { optionalStat } from "./secure-json-file.js";
 import { isValidSkillSupportingPath, readSupportingFile } from "./skill-supporting-files.js";
 import { readSkillUsage, type SkillUsageRecord } from "./skill-usage.js";
 import { checkBuiltinSkillManager, listBotSkills, parseSkillFrontmatter, readBotSkillSource, snapshotBotSkills,
-  SKILL_MANAGER_NAME, type SkillOptions } from "./skills.js";
+  SKILL_MANAGER_NAME, type SkillOptions, type SkillSource } from "./skills.js";
 
 export type SkillAuditCode = "builtin_outdated" | "builtin_unsafe" | "invalid_frontmatter" | "name_mismatch" |
   "unreadable_skill" | "oversized_skill" | "empty_body" | "broken_reference" | "never_used" | "stale" | "high_friction" | "potential_overlap";
@@ -20,6 +20,7 @@ export interface SkillAuditFinding {
   similarity?: number;
 }
 export interface SkillAuditActivity {
+  source?: SkillSource;
   name: string;
   uses: number;
   explicitUses: number;
@@ -87,14 +88,19 @@ export function auditBotSkills(options: SkillOptions, opts: { now?: Date; staleD
     if (builtin.kind === "unsafe") finding("builtin_unsafe", SKILL_MANAGER_NAME);
     if (optionalStat(resolve(dirname(options.stateFile), "skills.lock"))) { degrade("skills"); degrade("ledger"); }
     const listing = listBotSkills(options);
-    if (listing.truncatedList || snapshotBotSkills(options) === undefined) degrade("skills");
+    if (listing.truncatedList || snapshotBotSkills(options) === undefined ||
+      (options.knowledgeRoot && snapshotBotSkills({ ...options, defaultCwd: options.knowledgeRoot }) === undefined)) degrade("skills");
+    const showSource = !!options.knowledgeRoot && listing.skills.some(skill => skill.source === "knowledge");
     const tokenSets = new Map<string, Set<string>>();
     for (const skill of listing.skills) {
       const record = Object.hasOwn(usage.store.skills, skill.name) ? usage.store.skills[skill.name] : undefined;
-      const summary = activity(skill.name, record, ledger); report.skills.push(summary);
+      const summary = activity(skill.name, record, ledger);
+      if (showSource) summary.source = skill.source;
+      report.skills.push(summary);
       if ((summary.uses >= 3 && summary.turnFailures / summary.uses >= 0.4) || summary.rollbacks >= 2)
         finding("high_friction", skill.name);
-      const read = readBotSkillSource(options, skill.name);
+      const scope = skill.source === "knowledge" ? { ...options, defaultCwd: options.knowledgeRoot! } : options;
+      const read = readBotSkillSource(scope, skill.name);
       if (read.kind !== "ok") { finding("unreadable_skill", skill.name); continue; }
       const fm = parseSkillFrontmatter(read.text), body = stripFrontmatter(read.text);
       if (!fm.valid) finding("invalid_frontmatter", skill.name);
@@ -102,14 +108,14 @@ export function auditBotSkills(options: SkillOptions, opts: { now?: Date; staleD
       if (read.bytes > 16 * 1024) finding("oversized_skill", skill.name, "info");
       if (body.replace(/[#*`\s_-]/g, "").length < 12) finding("empty_body", skill.name);
       for (const path of references(body)) {
-        try { if (!readSupportingFile(options, skill.name, path)) finding("broken_reference", skill.name, "warning", { path }); }
+        try { if (!readSupportingFile(scope, skill.name, path)) finding("broken_reference", skill.name, "warning", { path }); }
         catch { finding("broken_reference", skill.name, "warning", { path }); degrade("skills"); }
       }
       const created: number[] = ledger.entries.filter(e => e.name === skill.name).map(e => Date.parse(e.recordedAt));
       try { created.push(lstatSync(skill.filePath).mtimeMs, lstatSync(dirname(skill.filePath)).mtimeMs); }
       catch { degrade("skills"); }
       if (created.length) summary.createdAt = new Date(Math.min(...created)).toISOString();
-      if (skill.name !== SKILL_MANAGER_NAME) {
+      if (skill.source !== "bot" || skill.name !== SKILL_MANAGER_NAME) {
         if (usage.kind === "ok" && !usage.readOnly) {
           if (!summary.uses && summary.createdAt && now.getTime() - Date.parse(summary.createdAt) > days(opts.unusedGraceDays, 30) * DAY)
             finding("never_used", skill.name, "info");
@@ -153,7 +159,7 @@ export function formatSkillAuditReport(report: SkillAuditReport, locale: Locale,
   }
   out.push(zh ? "活跃度：" : "Activity:");
   for (const s of report.skills) out.push(zh ?
-    `- ${escapeUnsafeDisplayText(s.name)}：使用 ${s.uses}，显式 ${s.explicitUses}，失败 ${s.turnFailures}，回滚 ${s.rollbacks}；最近 ${s.lastUsedAt ?? "从未"}` :
-    `- ${escapeUnsafeDisplayText(s.name)}: uses ${s.uses}, explicit ${s.explicitUses}, failures ${s.turnFailures}, rollbacks ${s.rollbacks}; last ${s.lastUsedAt ?? "never"}`);
+    `- ${escapeUnsafeDisplayText(s.name)}${s.source ? ` [${s.source}]` : ""}：使用 ${s.uses}，显式 ${s.explicitUses}，失败 ${s.turnFailures}，回滚 ${s.rollbacks}；最近 ${s.lastUsedAt ?? "从未"}` :
+    `- ${escapeUnsafeDisplayText(s.name)}${s.source ? ` [${s.source}]` : ""}: uses ${s.uses}, explicit ${s.explicitUses}, failures ${s.turnFailures}, rollbacks ${s.rollbacks}; last ${s.lastUsedAt ?? "never"}`);
   return out.join("\n");
 }

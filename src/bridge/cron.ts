@@ -2,7 +2,7 @@ import { lstatSync, type Stats } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
-import { canonicalPath, validateCwd, within, type Config } from "../config.js";
+import { canonicalPath, effectiveWorkDir, validateCwd, within, type Config } from "../config.js";
 import { log } from "../logger.js";
 import { extractOutboundFiles, isSensitivePath } from "./outbound-files.js";
 import { CronKvStore, applyCronKvPatch, type CronKvPatch } from "./cron-kv.js";
@@ -34,6 +34,7 @@ export interface CronJobState {
   approvedDigest?: string; recentSlots?: string[]; incident?: CronIncident;
 }
 export interface CronOptions {
+  knowledgeRoot?: string;
   defaultCwd: string; allowedRoots: string[]; stateFile: string; allowedIds: Set<number>;
 }
 const idSchema = z.string().regex(/^[a-z0-9](?:[a-z0-9_-]{0,46}[a-z0-9])?$/);
@@ -117,7 +118,7 @@ export class SchedulesStore {
         const chatId = job.chatId ?? this.options.allowedIds.values().next().value;
         if (!chatId || !this.options.allowedIds.has(chatId)) fail();
         return { ...job, prompt: job.prompt ?? "", name: job.name ?? job.id, chatId,
-          cwd: validateCwd(job.cwd ?? this.options.defaultCwd, this.options.allowedRoots, this.options.stateFile) };
+          cwd: validateCwd(job.cwd ?? effectiveWorkDir(this.options), this.options.allowedRoots, this.options.stateFile) };
       });
       this.signature = "ok:" + signature;
       return { result: { kind: "ok", config: { version: 1, jobs }, exists: true }, raw, stat };
@@ -295,7 +296,7 @@ export class CronScheduler {
   private queue: PendingRun[] = [];
   private unapproved = new Map<string, string>();
   private running = new Map<string, { run: PendingRun; done: Promise<void> }>();
-  constructor(private config: Pick<Config, "defaultCwd" | "allowedCwdRoots" | "stateFile" | "allowedIds" | "cronEnabled" | "cronMaxConcurrency">,
+  constructor(private config: Pick<Config, "knowledgeRoot" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "allowedIds" | "cronEnabled" | "cronMaxConcurrency">,
     private manager: { runIsolatedTask(options: IsolatedTaskOptions): Promise<IsolatedTaskResult> }, private deliver: CronDelivery,
     private options: { now?: () => Date; tickIntervalMs?: number } = {}) {
     this.now = options.now ?? (() => new Date()); this.startedAt = this.now().getTime();

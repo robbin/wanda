@@ -104,7 +104,8 @@ export function executeSkillsArgs(
   parsed: ParsedSkillsArgs,
   readStdin: () => string = () => new TextDecoder("utf-8", { fatal: true }).decode(readFdBounded(0, 256 * 1024)),
 ): SkillProposalResult {
-  // Audit is dispatched separately with read-only brain options, never through proposal storage.
+  // Audit is dispatched separately with read-only brain options (including KNOWLEDGE_ROOT).
+  // Proposal/approval/rollback storage remains strictly under DEFAULT_CWD.
   if (parsed.action === "audit") return { kind: "error", error: "invalid_input", message: "Audit requires the read-only audit dispatcher." };
   if (parsed.action === "propose") {
     let input = parsed.input;

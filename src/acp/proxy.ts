@@ -101,7 +101,7 @@ export class AcpProxy {
   private readonly brain;
   private readonly brainMcp?: StdioMcpServer;
   constructor(private readonly config: BrainConfig) {
-    this.brain = { defaultCwd: config.defaultCwd, allowedRoots: config.allowedCwdRoots,
+    this.brain = { knowledgeRoot: config.knowledgeRoot, defaultCwd: config.defaultCwd, allowedRoots: config.allowedCwdRoots,
       stateFile: config.stateFile, historyArchiveEnabled: config.historyArchiveEnabled };
     this.brainMcp = buildBrainMcp(config);
   }
@@ -189,7 +189,7 @@ export class AcpProxy {
       const id = this.current.get(params.sessionId), update = object(params.update), content = object(update?.content);
       const prompt = id === undefined ? undefined : this.prompts.get(id);
       if (prompt && (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update")) {
-        for (const name of extractSkillNamesFromToolUpdate(this.config.defaultCwd, update, this.config.allowedCwdRoots))
+        for (const name of extractSkillNamesFromToolUpdate(this.config.defaultCwd, update, this.config.allowedCwdRoots, this.config.knowledgeRoot))
           if (prompt.usedSkills.size < 64) prompt.usedSkills.add(name);
         prompt.hadToolFailure ||= update.status === "failed";
       }

@@ -40,7 +40,11 @@ function reportInvalid(): void { try { log("skill_usage_state_invalid"); } catch
 function close(fd?: number): void { if (fd !== undefined) try { closeSync(fd); } catch { /* No raw diagnostics. */ } }
 
 /** Pure lexical extraction, not command execution or filesystem canonicalization. */
-export function extractSkillNamesFromToolUpdate(defaultCwd: string, update: Record<string, unknown>, allowedRoots?: string[]): string[] {
+export function extractSkillNamesFromToolUpdate(defaultCwd: string, update: Record<string, unknown>, allowedRoots?: string[], knowledgeRoot?: string): string[] {
+  if (knowledgeRoot) return [...new Set([
+    ...extractSkillNamesFromToolUpdate(defaultCwd, update, allowedRoots),
+    ...extractSkillNamesFromToolUpdate(knowledgeRoot, update, allowedRoots),
+  ])].sort();
   try {
     const expand = (p: string) => p === "~" ? homedir() : p.startsWith("~/") ? resolve(homedir(), p.slice(2)) : p;
     if (hasUnsafeDisplayControl(defaultCwd) || !isAbsolute(expand(defaultCwd))) return [];

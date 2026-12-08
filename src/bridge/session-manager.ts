@@ -5,7 +5,7 @@ import { AcpRpcError, type AcpClient, type AcpConfigOption } from "../acp/client
 import { sessionSchema } from "../acp/types.js";
 import type { ContextUsage, ElicitationRequest, ElicitationResult, PermissionRequest, PromptContentBlock, SessionInfo, SessionUpdate } from "../acp/types.js";
 import { Watch } from "../acp/watch.js";
-import { canonicalPath, validateCwd, type Config } from "../config.js";
+import { canonicalPath, effectiveWorkDir, validateCwd, type Config } from "../config.js";
 import { redact, log } from "../logger.js";
 import { StateStore, type ChatState } from "./state-store.js";
 import { MAX_TURN_TEXT_CHARS, TurnTracker, turnText, type ActiveTurn, type TurnOutcome } from "./turn-tracker.js";
@@ -162,7 +162,7 @@ export class SessionManager {
   private stopping = false;
   private sessionInstructionsEnabled: boolean;
   constructor(readonly client: AcpClient, private store: StateStore,
-    private config: Pick<Config, "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "locale" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "skillNudgeMinTools">> & RecoveryOptions & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean }) {
+    private config: Pick<Config, "knowledgeRoot" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "locale" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "skillNudgeMinTools">> & RecoveryOptions & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean }) {
     this.sessionInstructionsEnabled = config.sessionInstructions ?? true;
     client.configureBrain?.(config);
     this.asyncOutput = new AsyncOutputBuffer({
@@ -228,7 +228,7 @@ export class SessionManager {
         if (runtime.tracker.activeTurn) {
           this.asyncOutput.recordTurnUpdate(chatKey, id, update);
           if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")
-            runtime.tracker.recordSkills(extractSkillNamesFromToolUpdate(this.config.defaultCwd, update, this.config.allowedCwdRoots));
+            runtime.tracker.recordSkills(extractSkillNamesFromToolUpdate(this.config.defaultCwd, update, this.config.allowedCwdRoots, this.config.knowledgeRoot));
           runtime.tracker.update(update);
           this.watch.activity(id, this.busy(runtime));
         } else this.asyncOutput.observe(chatKey, id, update);
@@ -260,7 +260,7 @@ export class SessionManager {
     if (!r) {
       let state = this.store.get(chatKey);
       if (!state) {
-        state = { defaultCwd: this.config.defaultCwd, updatedAt: new Date().toISOString() };
+        state = { defaultCwd: effectiveWorkDir(this.config), updatedAt: new Date().toISOString() };
         const parentKey = parentChatKey(chatKey);
         const parent = parentKey ? this.runtimes.get(parentKey)?.state ?? this.store.get(parentKey) : undefined;
         if (parent) for (const field of ["locale", "preferredModel", "preferredEffort", "preferredMode"] as const) {
@@ -292,7 +292,7 @@ export class SessionManager {
     return r;
   }
   memoryOptions(): MemoryOptions {
-    return { defaultCwd: this.config.defaultCwd, allowedRoots: [...this.config.allowedCwdRoots], stateFile: this.config.stateFile };
+    return { ...(this.config.knowledgeRoot ? { knowledgeRoot: this.config.knowledgeRoot } : {}), defaultCwd: this.config.defaultCwd, allowedRoots: [...this.config.allowedCwdRoots], stateFile: this.config.stateFile };
   }
   private archive(chatKey: string, role: "user" | "assistant", kind: "message" | "async" | "partial", text: string, sessionId?: string, origin: HistoryOrigin = "interactive"): void {
     const state = this.runtimes.get(chatKey)?.state;
@@ -525,7 +525,7 @@ export class SessionManager {
     const delta = !inject && currentSkills && previousSkills ? formatSkillDeltaNotice(previousSkills, currentSkills) : undefined;
     const nextSkills = inject || !previousSkills || delta ? currentSkills : undefined;
     if (inject) {
-      const { text, customSkipped, memorySkipped, memoryTruncated } = buildSessionInstructions({ defaultCwd: this.config.defaultCwd,
+      const { text, customSkipped, memorySkipped, memoryTruncated } = buildSessionInstructions({ knowledgeRoot: this.config.knowledgeRoot, defaultCwd: this.config.defaultCwd,
         allowedRoots: this.config.allowedCwdRoots, stateFile: this.config.stateFile,
         sessionCwd: r.state.activeSessionCwd ?? r.state.defaultCwd });
       if (customSkipped) log("bot_instructions_skipped");
@@ -765,6 +765,9 @@ export class SessionManager {
       else if (id === "mode") r.state.preferredMode = value;
       this.save(chatKey, r);
     }, undefined);
+  }
+  resetCwd(chatKey: string): Promise<void> {
+    return this.setCwd(chatKey, effectiveWorkDir(this.config));
   }
   setCwd(chatKey: string, path: string): Promise<void> {
     this.userInput(chatKey);

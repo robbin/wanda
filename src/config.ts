@@ -2,6 +2,8 @@ import { mkdirSync, realpathSync, statSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve, dirname, basename, relative, isAbsolute } from "node:path";
 import { z } from "zod";
+import { isSensitivePath } from "./bridge/outbound-files.js";
+import { isProtectedStatePath, protectedStatePaths } from "./bridge/file-safety.js";
 import { UiError, UiErrorCode, type LocalePreference } from "./i18n.js";
 
 export function expandPath(path: string, home = homedir()): string {
@@ -25,6 +27,26 @@ export function validateCwd(path: string, roots: string[], stateFile: string, ho
   if (within(canonicalPath(stateFile), cwd)) throw new UiError(UiErrorCode.CwdContainsState);
   return cwd;
 }
+/** Validate without creating a user's knowledge directory, including lexical aliases. */
+export function validateKnowledgeRoot(path: string, roots: string[], stateFile: string, home = homedir(), readOnly = false): string {
+  const raw = expandPath(path.trim(), home), canonical = canonicalPath(raw);
+  if (!roots.some(root => within(canonical, canonicalPath(root)))) throw new UiError(UiErrorCode.CwdNotAllowed);
+  const states = protectedStatePaths(stateFile);
+  if (states.some(state => within(state, canonical) || within(state, raw))) throw new UiError(UiErrorCode.CwdContainsState);
+  if ([raw, canonical].some(p => isSensitivePath(p) || isProtectedStatePath(p, states)))
+    throw new UiError(UiErrorCode.CwdNotAllowed);
+  if ((!readOnly || existsSync(canonical)) && (!existsSync(canonical) || !statSync(canonical).isDirectory()))
+    throw new UiError(UiErrorCode.CwdNotDirectory);
+  return canonical;
+}
+export function effectiveWorkDir(config: { defaultCwd: string; knowledgeRoot?: string }): string {
+  return config.knowledgeRoot ?? config.defaultCwd;
+}
+function configuredKnowledgeRoot(path: string, defaultCwd: string, roots: string[], stateFile: string, home: string, readOnly = false): string | undefined {
+  if (!path) return undefined;
+  const root = validateKnowledgeRoot(path, roots, stateFile, home, readOnly);
+  return root === canonicalPath(defaultCwd) ? undefined : root;
+}
 const envSchema = z.object({
   MESSAGE_BATCH_MS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(0).max(10000)).default(1200),
   ALBUM_DEBOUNCE_MS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(100).max(5000)).default(800),
@@ -41,6 +63,7 @@ const envSchema = z.object({
   TELEGRAM_BOT_TOKEN: z.string().trim().min(1),
   TELEGRAM_ALLOWED_USER_IDS: z.string().trim().regex(/^[1-9]\d*(\s*,\s*[1-9]\d*)*$/),
   DEFAULT_CWD: z.string().default("~/.wanda/workspace"),
+  KNOWLEDGE_ROOT: z.string().trim().default(""),
   STATE_FILE: z.string().default("~/.wanda/state/state.json"),
   ALLOWED_CWD_ROOTS: z.string().default(""),
   AGY_BINARY: z.string().min(1).default("agy"),
@@ -56,11 +79,12 @@ const envSchema = z.object({
   REVIEW_AUTO_MAX_RUNS_PER_DAY: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(24)).default(4),
 });
 const brainEnvSchema = envSchema.pick({
-  DEFAULT_CWD: true, STATE_FILE: true, ALLOWED_CWD_ROOTS: true, AGY_BINARY: true,
+  DEFAULT_CWD: true, KNOWLEDGE_ROOT: true, STATE_FILE: true, ALLOWED_CWD_ROOTS: true, AGY_BINARY: true,
   HISTORY_ARCHIVE_ENABLED: true, AUTO_SEED_SKILL_MANAGER: true, WANDA_MCP_ENABLED: true,
 }).extend({ ACP_PROXY_SOURCE: z.string().regex(/^[a-zA-Z0-9._-]{1,32}$/).default("paseo") });
 
 export interface BrainConfig {
+  knowledgeRoot?: string;
   defaultCwd: string; stateFile: string; allowedCwdRoots: string[]; agyBinary: string;
   historyArchiveEnabled: boolean; autoSeedSkillManager: boolean; proxySource: string; mcpEnabled: boolean;
 }
@@ -72,8 +96,10 @@ export function loadBrainConfig(env: NodeJS.ProcessEnv = process.env, home = hom
     ? e.ALLOWED_CWD_ROOTS.split(",").map(p => canonicalPath(expandPath(p.trim(), home))) : [canonicalPath(home)];
   if (within(canonicalPath(stateFile), canonicalPath(defaultCwd))) throw new UiError(UiErrorCode.CwdContainsState);
   if (!roots.some(root => within(canonicalPath(defaultCwd), root))) throw new Error("Default cwd is outside allowed roots");
+  const knowledgeRoot = configuredKnowledgeRoot(e.KNOWLEDGE_ROOT, defaultCwd, roots, stateFile, home, options.readOnly);
   if (!options.readOnly) mkdirSync(defaultCwd, { recursive: true, mode: 0o700 });
   return {
+    ...(knowledgeRoot ? { knowledgeRoot } : {}),
     defaultCwd: options.readOnly && !existsSync(defaultCwd)
       ? canonicalPath(defaultCwd) : validateCwd(defaultCwd, roots, stateFile, home),
     stateFile, allowedCwdRoots: roots, agyBinary: e.AGY_BINARY,
@@ -89,6 +115,7 @@ export function sanitizeChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.P
 }
 
 export interface Config {
+  knowledgeRoot?: string;
   cronEnabled: boolean; cronMaxConcurrency: number;
   locale: LocalePreference;
   autoSeedSkillManager: boolean;
@@ -113,8 +140,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
   // Check isolation before any mkdir, including a state-file symlink.
   if (within(canonicalPath(stateFile), canonicalPath(defaultCwd))) throw new UiError(UiErrorCode.CwdContainsState);
   if (!roots.some(r => within(canonicalPath(defaultCwd), r))) throw new Error("默认目录不在允许范围内");
+  const knowledgeRoot = configuredKnowledgeRoot(e.KNOWLEDGE_ROOT, defaultCwd, roots, stateFile, home, options.readOnly);
   if (!options.readOnly) mkdirSync(defaultCwd, { recursive: true, mode: 0o700 });
-  return { skillNudgeMinTools: e.SKILL_NUDGE_MIN_TOOLS, mcpEnabled: e.WANDA_MCP_ENABLED === "true", cronEnabled: e.CRON_ENABLED === "true", cronMaxConcurrency: e.CRON_MAX_CONCURRENCY, autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true", historyArchiveEnabled: e.HISTORY_ARCHIVE_ENABLED === "true", contextWarnPercent: e.CONTEXT_WARN_PERCENT, messageBatchMs: e.MESSAGE_BATCH_MS, albumDebounceMs: e.ALBUM_DEBOUNCE_MS, locale: e.BOT_LOCALE, token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids),
+  return { ...(knowledgeRoot ? { knowledgeRoot } : {}), skillNudgeMinTools: e.SKILL_NUDGE_MIN_TOOLS, mcpEnabled: e.WANDA_MCP_ENABLED === "true", cronEnabled: e.CRON_ENABLED === "true", cronMaxConcurrency: e.CRON_MAX_CONCURRENCY, autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true", historyArchiveEnabled: e.HISTORY_ARCHIVE_ENABLED === "true", contextWarnPercent: e.CONTEXT_WARN_PERCENT, messageBatchMs: e.MESSAGE_BATCH_MS, albumDebounceMs: e.ALBUM_DEBOUNCE_MS, locale: e.BOT_LOCALE, token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids),
     defaultCwd: options.readOnly && !existsSync(defaultCwd)
       ? canonicalPath(defaultCwd) : validateCwd(defaultCwd, roots, stateFile, home), stateFile,
     allowedCwdRoots: roots, agyBinary: e.AGY_BINARY,
