@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { AcpRpcError } from "../src/acp/client.js";
 import { BackendRpcError, PI_CAPABILITIES } from "../src/backend/types.js";
 import { ensurePiSessionDirectory, findPiSessionFile, listPiSessions, MAX_SESSION_HEADER_BYTES, piSessionDirectory } from "../src/backend/pi-sessions.js";
+import { formatPiToolTitle } from "../src/backend/pi-rpc-client.js";
 import { parseSupportedPiVersion, checkPiVersion } from "../src/backend/pi-version.js";
 import { temp, until } from "./helpers.js";
 import { piSetup } from "./pi-helpers.js";
@@ -52,11 +53,24 @@ test("Pi maps text/thought/tools/usage and synthetically closes unfinished tools
     h.updates.length = 0; await h.client.prompt(sessionId, prompt).promise;
     assert.ok(h.updates.some(e => e.update.sessionUpdate === "agent_thought_chunk"));
     const start = h.updates.find(e => e.update.sessionUpdate === "tool_call")!.update;
-    assert.deepEqual([start.toolCallId, start.name, start.status, start.rawInput], ["tool-1", "read", "in_progress", { path: "test.txt" }]);
+    assert.deepEqual([start.toolCallId, start.name, start.title, start.status, start.rawInput], ["tool-1", "read", "read: test.txt", "in_progress", { path: "test.txt" }]);
     const end = h.updates.find(e => e.update.sessionUpdate === "tool_call_update")!.update;
+    assert.equal(end.title, "read: test.txt");
     assert.equal(end.status, prompt.startsWith("unclosed") ? "cancelled" : prompt === "tool-fail" ? "failed" : "completed");
     assert.ok(h.updates.some(e => e.update.sessionUpdate === "usage_update" && e.update.used === 1200 && e.update.size === 10000));
   }
+});
+test("Pi tool title formatter shows bounded redacted summaries for bash, files, search and MCP", () => {
+  assert.equal(formatPiToolTitle("bash", { command: "wanda profile list --json\necho second" }), "bash: wanda profile list --json");
+  assert.doesNotMatch(formatPiToolTitle("bash", { command: "curl -H 'Bearer secret123' https://private.invalid/?k=1" }), /secret123|private\.invalid/);
+  assert.equal(formatPiToolTitle("read", { path: "/Users/robbin/.wanda/profiles/pepper/workspace/BOT.md" }), "read: workspace/BOT.md");
+  assert.equal(formatPiToolTitle("edit", { file_path: "src/config.ts" }), "edit: src/config.ts");
+  assert.equal(formatPiToolTitle("grep", { pattern: "PI_MODEL", path: "src/config.ts" }), "grep: PI_MODEL (src/config.ts)");
+  assert.equal(formatPiToolTitle("ls", { path: "/Users/robbin/.wanda/profiles" }), "ls: .wanda/profiles");
+  assert.equal(formatPiToolTitle("mcp__wanda_brain__memory_read", {}), "wanda-brain: memory_read");
+  assert.equal(formatPiToolTitle("mcp__wanda_brain__knowledge_search", { query: "budget 2026" }), "wanda-brain: knowledge_search (budget 2026)");
+  assert.equal(formatPiToolTitle("mcp__chrome_devtools__take_snapshot", {}), "chrome_devtools: take_snapshot");
+  assert.equal(formatPiToolTitle("codemode", { code: "return 1" }), "codemode");
 });
 for (const [prompt, kind] of [["429", "rate_limited"], ["503", "overloaded"], ["unknown", "unknown"], ["retry-fail", "overloaded"]] as const)
   test("Pi classifies and redacts final errors: " + prompt, async t => {

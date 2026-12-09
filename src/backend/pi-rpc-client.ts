@@ -26,6 +26,49 @@ const statsSchema = z.object({ sessionFile: z.string().optional(), sessionId: z.
 });
 const RESERVED = new Set(["help", "new", "cancel", "cwd", "status", "model", "effort", "mode", "sessions", "resume", "usage", "provider", "send", "commands", "topic", "memory", "history", "skills", "cron", "review", "compact"]);
 const record = (v: unknown): Record<string, unknown> => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
+const singleLine = (value: string, max: number): string => {
+  const cleaned = redact(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
+  return cleaned.length > max ? cleaned.slice(0, max - 1) + "…" : cleaned;
+};
+const shortPath = (value: string): string => {
+  const parts = value.replace(/\\/g, "/").split("/").filter(Boolean);
+  return singleLine(parts.length > 2 ? parts.slice(-2).join("/") : value, 60);
+};
+export function formatPiToolTitle(toolName: string, args: unknown): string {
+  const input = record(args);
+  const str = (key: string) => typeof input[key] === "string" && input[key].trim() ? input[key] as string : undefined;
+  if (toolName === "bash" || toolName === "powershell") {
+    const command = str("command");
+    if (command) {
+      const first = command.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? command;
+      const preview = singleLine(first, 64);
+      if (preview) return `${toolName}: ${preview}`;
+    }
+  } else if (toolName === "read" || toolName === "write" || toolName === "edit") {
+    const path = str("path") ?? str("file_path");
+    if (path) {
+      const preview = shortPath(path);
+      if (preview) return `${toolName}: ${preview}`;
+    }
+  } else if (toolName === "grep" || toolName === "find") {
+    const pattern = str("pattern") ?? str("query");
+    const path = str("path");
+    if (pattern) return `${toolName}: ${singleLine(pattern, 48)}${path ? " (" + shortPath(path) + ")" : ""}`;
+    if (path) return `${toolName}: ${shortPath(path)}`;
+  } else if (toolName === "ls") {
+    const path = str("path");
+    if (path) return `ls: ${shortPath(path)}`;
+  } else if (toolName.startsWith("mcp__wanda_brain__")) {
+    const sub = toolName.slice("mcp__wanda_brain__".length);
+    const query = str("query");
+    return query ? `wanda-brain: ${sub} (${singleLine(query, 40)})` : `wanda-brain: ${sub}`;
+  } else if (toolName.startsWith("mcp__")) {
+    const rest = toolName.slice(5);
+    const split = rest.indexOf("__");
+    if (split > 0 && split < rest.length - 2) return `${rest.slice(0, split)}: ${rest.slice(split + 2)}`;
+  }
+  return toolName;
+}
 class DeliveryError extends Error {
   constructor(readonly sent: boolean, reason: string) { super(reason); }
 }
@@ -42,7 +85,7 @@ interface ProcessSession {
   child: ChildProcessWithoutNullStreams; fingerprint?: ProcessFingerprint; sessionId?: string;
   alive: boolean; closing?: Promise<void>; pending: Map<string, Pending>; writes: Promise<void>;
   state?: z.infer<typeof stateSchema>; models: z.infer<typeof modelSchema>[]; levels: string[];
-  turn?: Turn; tools: Map<string, string>; approvalMode: ApprovalMode; isolated: boolean;
+  turn?: Turn; tools: Map<string, { name: string; title: string }>; approvalMode: ApprovalMode; isolated: boolean;
 }
 export interface PiRpcClientOptions {
   binary?: string; stateFile: string; model?: string; thinking?: string; approvalMode?: string; env?: NodeJS.ProcessEnv;
@@ -238,12 +281,15 @@ export class PiRpcClient implements AgentBackend {
         this.emit(p, { sessionUpdate: event.type === "text_delta" ? "agent_message_chunk" : "agent_thought_chunk", content: { type: "text", text: event.delta } });
     } else if (frame.type === "tool_execution_start" && typeof frame.toolCallId === "string" && typeof frame.toolName === "string") {
       if (p.tools.size >= 2048) { this.fail(p, "invalid_protocol"); return; }
-      p.tools.set(frame.toolCallId, frame.toolName);
-      this.emit(p, { sessionUpdate: "tool_call", toolCallId: frame.toolCallId, title: frame.toolName, name: frame.toolName, status: "in_progress", rawInput: frame.args });
+      const title = formatPiToolTitle(frame.toolName, frame.args);
+      p.tools.set(frame.toolCallId, { name: frame.toolName, title });
+      this.emit(p, { sessionUpdate: "tool_call", toolCallId: frame.toolCallId, title, name: frame.toolName, status: "in_progress", rawInput: frame.args });
     } else if (frame.type === "tool_execution_end" && typeof frame.toolCallId === "string") {
-      const name = typeof frame.toolName === "string" ? frame.toolName : p.tools.get(frame.toolCallId);
+      const tracked = p.tools.get(frame.toolCallId);
+      const name = typeof frame.toolName === "string" ? frame.toolName : tracked?.name;
+      const title = tracked?.title ?? name;
       p.tools.delete(frame.toolCallId);
-      this.emit(p, { sessionUpdate: "tool_call_update", toolCallId: frame.toolCallId, title: name, name, status: frame.isError ? "failed" : "completed" });
+      this.emit(p, { sessionUpdate: "tool_call_update", toolCallId: frame.toolCallId, title, name, status: frame.isError ? "failed" : "completed" });
     } else if (frame.type === "message_end") {
       const message = record(frame.message);
       if (message.role !== "assistant") return;
@@ -301,7 +347,7 @@ export class PiRpcClient implements AgentBackend {
     }
   }
   private closeTools(p: ProcessSession): void {
-    for (const [id, name] of p.tools) this.emit(p, { sessionUpdate: "tool_call_update", toolCallId: id, title: name, name, status: "cancelled" });
+    for (const [id, tool] of p.tools) this.emit(p, { sessionUpdate: "tool_call_update", toolCallId: id, title: tool.title, name: tool.name, status: "cancelled" });
     p.tools.clear();
   }
   private usage(p: ProcessSession, used: unknown, size: unknown): void {

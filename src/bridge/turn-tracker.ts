@@ -23,6 +23,7 @@ export interface ActiveTurn {
   textTruncated?: boolean; textChars?: number; activeToolsOverflow?: boolean;
   thoughtChars: number; currentSegmentText: string; completedSegments: string[];
   completedTools: number; failedTools: number; cancelledTools: number; launchedAgents: number; lastFinishedTool?: string;
+  recentTools?: Array<{ title: string; status: "completed" | "failed" | "cancelled" }>;
   usedSkills: Set<string>; explicitSkills: Set<string>;
   activeTools: Map<string, ToolSummary>; pendingApprovals: Set<string>; pendingQuestions: Set<string>; startedAt: number; lastActivityAt: number;
 }
@@ -52,7 +53,7 @@ export class TurnTracker {
       const now = Date.now();
       this.activeTurn = { turnId: randomUUID(), sessionId, inFlightPrompts: new Set(), steerCount: 0,
         canceling: false, substantiveProgress: false, textChars: 0, textTruncated: false, thoughtChars: 0, currentSegmentText: "", completedSegments: [],
-        completedTools: 0, failedTools: 0, cancelledTools: 0, launchedAgents: 0, lastFinishedTool: undefined,
+        completedTools: 0, failedTools: 0, cancelledTools: 0, launchedAgents: 0, lastFinishedTool: undefined, recentTools: [],
         usedSkills: new Set(), explicitSkills: new Set(), activeTools: new Map(), pendingApprovals: new Set(), pendingQuestions: new Set(), startedAt: now, lastActivityAt: now };
       this.failed = false; this.finishedToolIds.clear(); this.agentToolIds.clear();
       this.done = new Promise(resolve => { this.resolveDone = resolve; });
@@ -86,7 +87,7 @@ export class TurnTracker {
       t.currentSegmentText += chunk;
       t.textChars = (t.textChars ?? 0) + (chunk.length ? chunk.length + separator : 0);
       if (content.text.length > remaining) t.textTruncated = true;
-      if (content.text.trim().length > 0) { t.substantiveProgress = true; t.lastFinishedTool = undefined; }
+      if (content.text.trim().length > 0) { t.substantiveProgress = true; t.lastFinishedTool = undefined; t.recentTools = []; }
     }
     if (update.sessionUpdate === "agent_thought_chunk" && typeof content?.text === "string")
       t.thoughtChars += content.text.length;
@@ -108,6 +109,10 @@ export class TurnTracker {
           else if (status === "failed") t.failedTools++;
           else t.cancelledTools++;
           t.lastFinishedTool = title;
+          const outcomeStatus: "completed" | "failed" | "cancelled" = status === "completed" ? "completed" : status === "failed" ? "failed" : "cancelled";
+          if (title) {
+            t.recentTools = [...(t.recentTools ?? []), { title, status: outcomeStatus }].slice(-3);
+          }
           t.activeTools.delete(update.toolCallId); t.substantiveProgress = true;
         } else if (old || t.activeTools.size < MAX_TOOL_IDS) t.activeTools.set(update.toolCallId, { title, status, category });
         else t.activeToolsOverflow = true; // Fail closed: untracked tools must not admit automatic recovery.

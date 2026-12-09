@@ -96,8 +96,22 @@ export class ProgressRenderer {
       const elapsed = Math.max(0, Math.floor((this.now() - turn.startedAt) / 15_000) * 15);
       if (!turn.canceling && !turn.pendingApprovals.size && !turn.pendingQuestions.size &&
         (turn.launchedAgents > 0 || turn.completedTools + turn.failedTools + turn.cancelledTools > 0 || turn.activeTools.size > 1 || elapsed >= 15)) {
-        if (!turn.activeTools.size && !turn.currentSegmentText.trim() && turn.lastFinishedTool)
-          status += "\n" + t(locale, "lastFinishedProgress", { title: redact(turn.lastFinishedTool, locale).slice(0, 60) });
+        if (!turn.currentSegmentText.trim()) {
+          const recent = turn.recentTools ?? [];
+          if (!turn.activeTools.size && turn.lastFinishedTool) {
+            const earlier = recent.slice(0, -1).slice(-2);
+            for (const step of earlier) {
+              const mark = step.status === "completed" ? "✓" : step.status === "failed" ? "✗" : "⊘";
+              status += `\n${mark} ${redact(step.title, locale).slice(0, 60)}`;
+            }
+            status += "\n" + t(locale, "lastFinishedProgress", { title: redact(turn.lastFinishedTool, locale).slice(0, 60) });
+          } else if (turn.activeTools.size && recent.length) {
+            for (const step of recent.slice(-2)) {
+              const mark = step.status === "completed" ? "✓" : step.status === "failed" ? "✗" : "⊘";
+              status += `\n${mark} ${redact(step.title, locale).slice(0, 60)}`;
+            }
+          }
+        }
         const summary: string[] = [];
         if (turn.launchedAgents) summary.push(t(locale, "agentsSummary", { count: turn.launchedAgents }));
         if (turn.completedTools) summary.push(t(locale, "completedToolsSummary", { done: turn.completedTools }));
