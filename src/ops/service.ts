@@ -8,6 +8,7 @@ import { parseEnv } from "node:util";
 import { canonicalPath, loadConfig, type Config } from "../config.js";
 import { checkBuiltinSkillManager, type BuiltinSkillManagerStatus } from "../bridge/skills.js";
 import { checkAgyVersion } from "../index.js";
+import { validateGeminiApiProfile } from "../acp/gemini-profile.js";
 
 const commands = ["doctor", "install", "uninstall", "start", "stop", "restart", "status", "logs"] as const;
 type Command = typeof commands[number];
@@ -63,7 +64,7 @@ export type Runner = (binary: string, args: string[], env: NodeJS.ProcessEnv) =>
 export interface Dependencies {
   platform: string; home: string; repoRoot: string; cwd: string; execPath: string; uid: number;
   env: NodeJS.ProcessEnv;
-  fs: Pick<typeof fs, "existsSync" | "readFileSync" | "statSync" | "realpathSync" | "mkdirSync" | "writeFileSync" | "chmodSync" | "rmSync" | "lstatSync" | "openSync" | "closeSync" | "fstatSync" | "fsyncSync" | "fchmodSync" | "renameSync" | "unlinkSync">;
+  fs: Pick<typeof fs, "readdirSync" | "existsSync" | "readFileSync" | "statSync" | "realpathSync" | "mkdirSync" | "writeFileSync" | "chmodSync" | "rmSync" | "lstatSync" | "openSync" | "closeSync" | "fstatSync" | "fsyncSync" | "fchmodSync" | "renameSync" | "unlinkSync">;
   run: Runner;
   checkSkillManager?: (options: { defaultCwd: string; allowedRoots: string[]; stateFile: string }) => BuiltinSkillManagerStatus;
 }
@@ -247,6 +248,7 @@ export function parseDotEnv(text: string): NodeJS.ProcessEnv {
   return parseEnv(text);
 }
 const logEvents = new Set(["unauthorized_blocked", "outbound_file_blocked", "topic_not_found", "bot_instructions_skipped", "memory_skipped", "memory_truncated", "history_write_failed", "mcp_mount_conflict", "mcp_mount_unavailable", "skill_seed_failed", "backend_reset", "telegram_error",
+  "provider_switched", "provider_fallback_key_missing",
   "startup_failed", "started", "stopped", "state_invalid", "stall_detected", "stall_recovery", "cron_delivery_state_invalid", "cron_delivery_failed", "cron_delivery_uncertain", "cron_delivery_resent", "cron_delivery_discarded", "cron_config_invalid", "cron_state_invalid", "cron_run_started", "cron_run_completed",
   "review_run_started", "review_run_completed", "review_run_failed", "review_state_invalid",
   "review_auto_started", "review_auto_skipped_limit", "review_auto_skipped_busy",
@@ -352,6 +354,14 @@ export async function runService(args: string[], deps = createDependencies()): P
       let c: Config | undefined;
       try { c = config(); report("OK", "Configuration and STATE_FILE / DEFAULT_CWD isolation"); }
       catch { report("FAIL", "Configuration or STATE_FILE / DEFAULT_CWD isolation invalid (values suppressed)"); }
+      if (parsed?.GEMINI_FALLBACK_API_KEY?.trim()) {
+        report("OK", "Gemini API fallback: configured");
+        try {
+          if (!c) throw new Error();
+          validateGeminiApiProfile(c, deps.fs);
+          report("OK", "Gemini API profile isolation and path safety (no symlinks)");
+        } catch { report("FAIL", "Gemini API profile isolation or path safety invalid (values suppressed)"); }
+      } else report("OK", "Gemini API fallback: not configured (optional)");
       if (parsed?.KNOWLEDGE_ROOT?.trim()) {
         let valid = false;
         try { valid = !!c && deps.fs.statSync(c.knowledgeRoot ?? c.defaultCwd).isDirectory(); } catch { /* Missing is FAIL, never mkdir. */ }

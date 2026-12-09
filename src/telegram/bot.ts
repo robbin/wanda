@@ -16,12 +16,15 @@ import { chatKeyFromContext, encodeChatKey, isThreadNotFoundError, isServiceMess
 import type { Config } from "../config.js";
 import type { SessionInfo } from "../acp/types.js";
 import type { SessionManager, PendingApproval, PendingQuestion, BridgeEvent } from "../bridge/session-manager.js";
-import { log, redact } from "../logger.js";
+import { log, redact, redactSecrets } from "../logger.js";
 import { ProgressRenderer } from "./progress-renderer.js";
 import { OutboundFileError, extractOutboundFiles, parseOutboundRequest, safeOutboundFilename, type OutboundFileRequest, type OutboundFileErrorCode } from "../bridge/outbound-files.js";
 import { sendOutboundFile } from "./outbound.js";
 import { bridgeAbortSignal, type AbortSignalLike, abortable, checkAbort, telegramRetry as retry, sendFormatted as formatted, splitText, splitPlainText, renderTables, formatContextUsage } from "./formatter.js";
-import { queryUsage, formatUsageResult, type UsageResult } from "../acp/usage.js";
+import { queryUsage, formatUsageResult, GeminiWeeklyQuotaProbe, type UsageResult } from "../acp/usage.js";
+import { ProviderActions, parseProviderArgument, type ProviderActionKind } from "./provider-actions.js";
+import type { FrontendProvider } from "../bridge/state-store.js";
+import { redactTelegramText } from "./provider-redaction.js";
 import { AttachmentError, downloadAttachment, imagePrompt, IMAGE_MIME_TYPES, MAX_INLINE_IMAGE_BYTES, type AttachmentSource } from "./attachments.js";
 import { InboundBatcher, type InboundEntry } from "./inbound-batcher.js";
 import { applyMessageContext, extractMessageContext, hasForwardOrigin } from "./context.js";
@@ -74,7 +77,7 @@ export interface BotServices { fetch?: typeof globalThis.fetch; queryUsage?: typ
   skillProposals?: Pick<SkillProposalService, "list" | "show" | "approve" | "reject"> & Partial<Pick<SkillProposalService, "history" | "showHistory" | "rollback">>;
   auditBotSkills?: typeof auditBotSkills; readSkillUsage?: typeof readSkillUsage;
   listBotSkills?: typeof listBotSkills; readBotSkill?: typeof readBotSkill }
-export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> & Partial<Pick<Config, "knowledgeRoot" | "agyBinary" | "locale" | "messageBatchMs" | "albumDebounceMs" | "historyArchiveEnabled">>, manager: SessionManager,
+export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> & Partial<Pick<Config, "knowledgeRoot" | "agyBinary" | "locale" | "messageBatchMs" | "albumDebounceMs" | "historyArchiveEnabled" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort">>, manager: SessionManager,
   backend: () => { version: string; pid?: number; connected: boolean }, services: BotServices = {}) {
   const bot = new Bot(config.token);
   let scheduler = services.cron;
@@ -139,6 +142,8 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     for (const [token, action] of skillHistoryActions) if (action.chatKey === chatKey) skillHistoryActions.delete(token);
     skillMenus.delete(chatKey);
   };
+  const providerActions = new ProviderActions();
+  let providerEpoch = 0;
   const menus = new Map<string, Menu>();
   const sessionMenus = new Map<string, SessionMenu>();
   const memoryActions = new Map<string, MemoryAction>();
@@ -173,7 +178,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     for (const [token, action] of cronDeliveryActions) if (action.expires <= Date.now()) cronDeliveryActions.delete(token);
     for (const [token, action] of cronIncidentActions) if (action.expires <= Date.now()) cronIncidentActions.delete(token);
   };
-  const cronActionTimer = setInterval(() => { pruneCronActions(); pruneReviewActions(); pruneSkillActions(); }, 60000); cronActionTimer.unref();
+  const cronActionTimer = setInterval(() => { pruneCronActions(); pruneReviewActions(); pruneSkillActions(); providerActions.prune(); }, 60000); cronActionTimer.unref();
   const finalJobs = new Map<string, Promise<void>>();
   const renderers = new Map<string, { chatKey: string; renderer: ProgressRenderer; skillFlight: SkillFlight }>();
   // Tombstones suppress late updates, queued output and cancellation cards after confirmed deletion.
@@ -196,9 +201,17 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   // Cover Context helpers and administrative APIs too, including grammY's polyfill polling signals.
   bot.api.config.use((prev, method, payload, signal) => withShutdownSignal(signal, combined => {
     checkAbort(combined);
-    return abortable(prev(method, payload, combined as unknown as typeof signal), combined);
+    return abortable(prev(method, redactTelegramText(payload), combined as unknown as typeof signal), combined);
   }));
   let usageJob: Promise<UsageResult> | undefined;
+  const sharedUsage = (): Promise<UsageResult> => {
+    if (usageJob) return usageJob;
+    const job = Promise.resolve().then(() => (services.queryUsage ?? queryUsage)(config.agyBinary ?? "agy", { signal: usageAbort.signal }));
+    usageJob = job;
+    void job.finally(() => { if (usageJob === job) usageJob = undefined; }).catch(() => {});
+    return job;
+  };
+  const quotaProbe = new GeminiWeeklyQuotaProbe(sharedUsage);
   const deliveries = new Set<Promise<unknown>>();
   const outputJobs = new Map<string, Promise<unknown>>();
   const outputQueueDepth = new Map<string, number>();
@@ -237,7 +250,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   const sendText = (chatKey: string, text: string, options: { parse_mode?: "HTML"; reply_markup?: InlineKeyboard } = {}, signal?: AbortSignal) => withShutdownSignal(signal, signal => {
     checkAbort(signal); assertTopicOpen(chatKey);
     const { chatId, threadId } = parseChatKey(chatKey);
-    return abortable(bot.api.sendMessage(chatId, text, { ...threadOption(threadId), ...options },
+    return abortable(bot.api.sendMessage(chatId, redactSecrets(text), { ...threadOption(threadId), ...options },
       signal as unknown as Parameters<typeof bot.api.sendMessage>[3]), signal);
   });
   const typing = (chatKey: string, extraSignal?: AbortSignal) => ordered(chatKey, () => withShutdownSignal(extraSignal, async signal => {
@@ -248,7 +261,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   const editText = (chatKey: string, messageId: number, text: string,
     options: Parameters<typeof bot.api.editMessageText>[3], extraSignal?: AbortSignal) => withShutdownSignal(extraSignal, signal => {
     checkAbort(signal); assertTopicOpen(chatKey);
-    return abortable(bot.api.editMessageText(parseChatKey(chatKey).chatId, messageId, text, options,
+    return abortable(bot.api.editMessageText(parseChatKey(chatKey).chatId, messageId, redactSecrets(text), options,
       signal as unknown as Parameters<typeof bot.api.editMessageText>[4]), signal);
   });
   const send = (chatKey: string, text: string, keyboard?: InlineKeyboard, extraSignal?: AbortSignal) => withShutdownSignal(extraSignal, signal =>
@@ -272,7 +285,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       checkAbort(signal);
       if (deletedTopics.has(chatKey)) return;
       try {
-        const file = manager.prepareOutboundFile(chatKey, request.rawPath, request.caption, baseCwd);
+        const file = manager.prepareOutboundFile(chatKey, request.rawPath, request.caption === undefined ? undefined : redactSecrets(request.caption), baseCwd);
         await sendOutboundFile(api, chatKey, file, signal);
       } catch (error) {
         checkAbort(signal);
@@ -359,10 +372,10 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
         // Runs only after queue admission and cancellation/topic checks, before the first request.
         context.onAttemptStart?.(); attempted = true;
         if (result.status === "ok") {
-          const { text: cleanText, requests, truncated } = context.preExtracted ?? extractOutboundFiles(result.text);
+          const { text: cleanText, requests, truncated } = context.preExtracted ?? extractOutboundFiles(redactSecrets(result.text));
           const body = recovery + "⏰ " + name + "\n\n" + (cleanText.trim() ? cleanText : requests.length > 0
             ? tr(chatKey, "outboundCompleted", { count: requests.length }) : tr(chatKey, "cronEmptyOutput")) + truncation;
-          for (const chunk of splitText(renderTables(body))) {
+          for (const chunk of splitText(renderTables(redactSecrets(body)))) {
             if (flight.invalidated) return;
             await sendFormatted(chunk, async (text, mode) => {
               // Rechecked for HTML fallback and every retry, not just once per chunk.
@@ -446,8 +459,52 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     questionJobs.set(q.token, job);
     void job.finally(() => { if (questionJobs.get(q.token) === job) questionJobs.delete(q.token); });
   };
+  const removeProviderButtons = async (chatKey: string, messageId: number) => {
+    try { await bot.api.editMessageReplyMarkup(parseChatKey(chatKey).chatId, messageId, { reply_markup: { inline_keyboard: [] } }); }
+    catch (error) { deliveryError(error); }
+  };
+  const clearProviderCards = (chatKey?: string) => {
+    const cards = providerActions.clear(chatKey), seen = new Set<string>();
+    for (const card of cards) {
+      const id = card.chatKey + ":" + card.messageId;
+      if (seen.has(id) || deletedTopics.has(card.chatKey)) continue;
+      seen.add(id); deliver(() => removeProviderButtons(card.chatKey, card.messageId));
+    }
+  };
+  const providerName = (chatKey: string, provider = manager.activeProvider()) => tr(chatKey, provider === "gemini_api" ? "providerApi" : "providerSubscription");
+  const providerCard = async (chatKey: string, text: string, kinds: ProviderActionKind[], live: () => boolean, revision?: number) => {
+    if (!live()) return;
+    const provider = manager.activeProvider(), epoch = providerEpoch;
+    const message = await send(chatKey, text);
+    if (!live() || epoch !== providerEpoch) return;
+    const keyboard = new InlineKeyboard();
+    const labels = { api: "providerApiButton", retry: "providerRetryButton", sub: "providerSubButton", keep: "providerKeepButton" } as const;
+    for (const kind of kinds) keyboard.text(tr(chatKey, labels[kind]), providerActions.add({
+      kind, chatKey, messageId: message.message_id, provider, epoch, revision,
+    })).row();
+    try {
+      await bot.api.editMessageReplyMarkup(parseChatKey(chatKey).chatId, message.message_id, { reply_markup: keyboard });
+    } catch (error) {
+      providerActions.clear(chatKey, message.message_id); throw error;
+    }
+    if (!live() || epoch !== providerEpoch) {
+      providerActions.clear(chatKey, message.message_id);
+      await removeProviderButtons(chatKey, message.message_id);
+    }
+  };
   const event = (e: BridgeEvent) => {
+    if (e.kind === "provider-switched") {
+      providerEpoch++; clearProviderCards();
+      // Backend-independent proposal menus remain valid; session/model/effort/recovery menus do not.
+      for (const [chatKey, menu] of [...menus, ...sessionMenus]) deliver(() => removeProviderButtons(chatKey, menu.messageId));
+      menus.clear(); sessionMenus.clear();
+      for (const action of memoryActions.values()) deliver(() => removeProviderButtons(action.chatKey, action.messageId));
+      for (const action of skillNudgeActions.values()) deliver(() => removeProviderButtons(action.chatKey, action.messageId));
+      memoryActions.clear(); skillNudgeActions.clear();
+      return;
+    }
     if (e.kind === "chat-deleted") {
+      providerActions.clear(e.chatKey); menus.delete(e.chatKey); sessionMenus.delete(e.chatKey);
       batcher.clearChat(e.chatKey);
       for (const flight of inboundFlights) if (flight.chatKey === e.chatKey) flight.invalidated = true;
       scheduler?.broadcasts.clearChat(e.chatKey);
@@ -460,6 +517,36 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       finalJobs.delete(e.chatKey); return;
     }
     if (usageAbort.signal.aborted || deletedTopics.has(e.chatKey)) return;
+    if (e.kind === "rate-limit-detected") {
+      if (!config.geminiFallbackApiKey || manager.activeProvider() !== "subscription") return;
+      const epoch = providerEpoch;
+      const live = () => !usageAbort.signal.aborted && !deletedTopics.has(e.chatKey) && epoch === providerEpoch &&
+        manager.activeProvider() === "subscription" && manager.isRateLimitCurrent(e.chatKey, e.revision);
+      const final = finalJobs.get(e.chatKey) ?? Promise.resolve();
+      deliver(async () => {
+        const result = await quotaProbe.probe();
+        await final;
+        if (!live()) return;
+        await ordered(e.chatKey, async () => {
+          if (!live()) return;
+          const percent = (value?: number) => value === undefined ? tr(e.chatKey, "notMeasured") : (value * 100).toFixed(1) + "%";
+          if (result.status === "available") {
+            const five = result.fiveHour;
+            await send(e.chatKey, tr(e.chatKey, "providerAvailable", { remaining: percent(result.remaining),
+              fiveHour: five ? tr(e.chatKey, five.disabled ? "providerFiveHourDisabled" : "providerFiveHour", {
+                remaining: percent(five.remaining), reset: five.reset ?? tr(e.chatKey, "notProvided"),
+              }) : "" }));
+            return;
+          }
+          const canRetry = !e.hadToolCalls && manager.canRetryLastFailed(e.chatKey);
+          const text = tr(e.chatKey, result.status === "exhausted" ? "providerExhausted" : "providerUnknown", {
+            reset: result.reset ?? tr(e.chatKey, "notProvided"), model: config.geminiFallbackModel ?? "gemini-4-neon",
+            effort: config.geminiFallbackEffort ?? "medium", background: tr(e.chatKey, "providerBackground"),
+          }) + (canRetry ? "" : "\n" + tr(e.chatKey, "providerNoReplay"));
+          await providerCard(e.chatKey, text, canRetry ? ["retry", "api"] : ["api"], live, e.revision);
+        });
+      }); return;
+    }
     if (e.kind === "skill-nudge") {
       const final = finalJobs.get(e.chatKey) ?? Promise.resolve();
       const flight: SkillFlight = { chatKey: e.chatKey, invalidated: false };
@@ -523,7 +610,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     if (e.kind === "async-output") {
       // Capture cwd before queuing: /new or /resume may switch sessions during delivery.
       const baseCwd = manager.outboundBaseCwd(e.chatKey);
-      const proposals = extractSkillProposalDirectives(e.text);
+      const proposals = extractSkillProposalDirectives(redactSecrets(e.text));
       const { text: cleanText, requests, truncated } = extractOutboundFiles(proposals.text);
       deliver(async () => {
         const flight: SkillFlight = { chatKey: e.chatKey, invalidated: false, signal: usageAbort.signal };
@@ -532,7 +619,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
           await ordered(e.chatKey, async () => {
             if (!isSkillFlightLive(flight)) return;
             if (cleanText.trim()) {
-              for (const chunk of splitText(renderTables(cleanText))) {
+              for (const chunk of splitText(renderTables(redactSecrets(cleanText)))) {
                 if (!isSkillFlightLive(flight)) return;
                 await sendFormatted(chunk, (body, mode) => sendText(e.chatKey, body, { parse_mode: mode }));
               }
@@ -611,7 +698,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   };
   const sendChunks = async (chatKey: string, text: string, keyboard?: InlineKeyboard, split = splitText, signal?: AbortSignal) => {
     let id = 0;
-    const chunks = split(text);
+    const chunks = split(redactSecrets(text));
     for (let index = 0; index < chunks.length; index++)
       id = (await send(chatKey, chunks[index]!, index === chunks.length - 1 ? keyboard : undefined, signal)).message_id;
     return id;
@@ -794,7 +881,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     const s = manager.snapshot(chatKey);
     const st = (name: MessageKey) => tr(chatKey, name);
     const missing = st(s.loaded ? "unsupportedModel" : "notLoaded");
-    return tr(chatKey, "summary", { session: s.state.activeSessionId?.slice(0, 8) ?? st("none"),
+    return tr(chatKey, "summary", { session: s.state.activeSessionId === undefined ? st("none") : redactSecrets(s.state.activeSessionId).slice(0, 8),
       cwd: s.state.activeSessionCwd ?? st("notCreated"), defaultCwd: s.state.defaultCwd,
       options: ["model", "thought_level", "mode"].map(id =>
         id + st("separator") + (s.options.find(o => o.id === id)?.currentValue ?? missing)).join("\n") });
@@ -935,7 +1022,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   };
   const sendSkillChunks = async (flight: SkillFlight, text: string, keyboard?: InlineKeyboard) => {
     let messageId: number | undefined;
-    const chunks = splitPlainText(text);
+    const chunks = splitPlainText(redactSecrets(text));
     for (let i = 0; i < chunks.length; i++) {
       if (!isSkillFlightLive(flight)) return undefined;
       messageId = (await send(flight.chatKey, chunks[i]!, i === chunks.length - 1 ? keyboard : undefined, flight.signal)).message_id;
@@ -1328,7 +1415,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     }
     await reply(ctx, ct(ctx, "skillsHeader", { name: result.name + (options.knowledgeRoot && result.source === "knowledge" ? " [knowledge]" : ""), bytes: result.bytes, subdirs: result.subdirs.join(", ") || ct(ctx, "none") }) +
       (result.truncated ? "\n" + ct(ctx, "skillTruncated") : ""));
-    for (const chunk of splitText(renderTables(result.text || ct(ctx, "skillEmpty"))))
+    for (const chunk of splitText(renderTables(redactSecrets(result.text || ct(ctx, "skillEmpty")))))
       await sendFormatted(chunk, (body, mode) => sendText(key(ctx), body, { parse_mode: mode }));
   }));
   bot.command("memory", safe(async ctx => {
@@ -1338,7 +1425,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     await reply(ctx, ct(ctx, "memoryHeader", { used: (result.bytes / 1024).toFixed(1),
       limit: (MAX_MEMORY_BYTES / 1024).toFixed(1), percent: result.percent.toFixed(1) }) +
       (result.truncated ? "\n" + ct(ctx, "memoryTruncated") : ""));
-    for (const chunk of splitText(renderTables(result.text || ct(ctx, "memoryEmpty"))))
+    for (const chunk of splitText(renderTables(redactSecrets(result.text || ct(ctx, "memoryEmpty")))))
       await sendFormatted(chunk, (body, mode) => sendText(key(ctx), body, { parse_mode: mode }));
   }));
   bot.command("history", safe(async ctx => {
@@ -1350,7 +1437,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       const date = new Date(match.ts);
       return ct(ctx, "historyEntry", { date: Number.isFinite(date.getTime()) ? date.toISOString() : ct(ctx, "unknownTime"),
         source: threadId === undefined ? ct(ctx, "mainChat") : ct(ctx, "topicThread", { id: threadId }),
-        session: match.sessionId?.slice(0, 8) ?? ct(ctx, "none"), role: role(match.role), kind: match.kind, excerpt: match.excerpt }) +
+        session: match.sessionId === undefined ? ct(ctx, "none") : redactSecrets(match.sessionId).slice(0, 8), role: role(match.role), kind: match.kind, excerpt: match.excerpt }) +
         (match.contextExcerpt ? "\n" + ct(ctx, "historyContext", { role: role(match.contextRole ?? "assistant"), excerpt: match.contextExcerpt }) : "");
     });
     await reply(ctx, [ct(ctx, entries.length ? "historyTitle" : "historyEmpty"), ...(result.relaxed ? [ct(ctx, "historyRelaxed")] : []), ...entries,
@@ -1367,9 +1454,32 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     await manager.prompt(key(ctx), "/compact" + (arg ? " " + arg : ""));
   }));
   bot.command("usage", safe(async ctx => {
-    // Coalesce simultaneous queries rather than spawning unbounded one-off CLIs.
-    const job = usageJob ??= (services.queryUsage ?? queryUsage)(config.agyBinary ?? "agy", { signal: usageAbort.signal });
-    try { await reply(ctx, formatUsageResult(await job, manager.locale(key(ctx)))); } finally { if (usageJob === job) usageJob = undefined; }
+    // Manual queries and quota probes share the same subscription-only process.
+    const result = await sharedUsage();
+    await reply(ctx, formatUsageResult(result, manager.locale(key(ctx))) +
+      (manager.activeProvider() === "gemini_api" ? "\n\n" + ct(ctx, "providerUsageHint") : ""));
+  }));
+  bot.command("provider", safe(async ctx => {
+    const chatKey = key(ctx), arg = argument(ctx);
+    if (arg) {
+      const provider = parseProviderArgument(arg);
+      if (!provider) { await reply(ctx, ct(ctx, "providerUsage")); return; }
+      await flushInbound(chatKey);
+      const changed = await manager.switchProvider(provider);
+      await reply(ctx, ct(ctx, changed ? "providerSwitched" : "providerSame", { provider: providerName(chatKey, provider) }));
+      return;
+    }
+    const provider = manager.activeProvider(), epoch = providerEpoch, s = manager.snapshot(chatKey);
+    const api = provider === "gemini_api";
+    const text = ct(ctx, "providerOverview", {
+      status: ct(ctx, "providerStatus", { provider: providerName(chatKey, provider) }),
+      model: s.options.find(o => o.id === "model")?.currentValue ?? (api ? s.state.apiPreferredModel ?? config.geminiFallbackModel ?? "gemini-4-neon" : s.state.preferredModel) ?? ct(ctx, "notLoaded"),
+      effort: s.options.find(o => o.id === "thought_level")?.currentValue ?? (api ? s.state.apiPreferredEffort ?? config.geminiFallbackEffort ?? "medium" : s.state.preferredEffort) ?? ct(ctx, "notLoaded"),
+      background: ct(ctx, "providerBackground"),
+    });
+    clearProviderCards(chatKey);
+    if (!config.geminiFallbackApiKey) { await reply(ctx, text + "\n\n" + ct(ctx, "providerUnavailable")); return; }
+    await providerCard(chatKey, text, [api ? "sub" : "api"], () => !usageAbort.signal.aborted && !deletedTopics.has(chatKey) && epoch === providerEpoch);
   }));
   bot.command("commands", safe(async ctx => {
     const list = await manager.listNativeCommands(key(ctx)), locale = manager.locale(key(ctx));
@@ -1426,7 +1536,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
         else { log("telegram_error"); await reply(ctx, ct(ctx, "topicDeleteFailed")); return; }
       }
       deletedTopics.add(chatKey);
-      batcher.clearChat(chatKey); menus.delete(chatKey); sessionMenus.delete(chatKey);
+      batcher.clearChat(chatKey); menus.delete(chatKey); sessionMenus.delete(chatKey); providerActions.clear(chatKey);
       for (const [token, action] of memoryActions) if (action.chatKey === chatKey) memoryActions.delete(token);
       for (const [token, action] of cronApproveActions) if (action.chatKey === chatKey) cronApproveActions.delete(token);
       for (const [token, action] of cronDeliveryActions) if (action.chatKey === chatKey) cronDeliveryActions.delete(token);
@@ -1467,13 +1577,15 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       task: t ? ct(ctx, "taskDetails", { state: ct(ctx, t.canceling ? "canceling" : "running"),
         seconds: Math.max(0, Math.round((Date.now() - t.startedAt) / 1000)), steer: t.steerCount }) : ct(ctx, "idle"),
       approvals: t?.pendingApprovals.size ?? 0, questions: t?.pendingQuestions.size ?? 0,
-      context: formatContextUsage(snapshot.contextUsage, manager.locale(key(ctx))) }) + "\n" + topicStatus(ctx) +
+      context: formatContextUsage(snapshot.contextUsage, manager.locale(key(ctx))) }) + "\n" +
+      ct(ctx, "providerStatus", { provider: providerName(key(ctx)) }) +
+      (manager.activeProvider() === "gemini_api" ? "\n" + ct(ctx, "providerBackground") : "") + "\n" + topicStatus(ctx) +
       (config.knowledgeRoot ? "\n" + ct(ctx, "knowledgeRoot", { path: config.knowledgeRoot }) : ""));
   }));
   for (const [command, id, prefix] of [["model", "model", "m"], ["effort", "thought_level", "e"], ["mode", "mode", "md"]] as const) {
     bot.command(command, safe(async ctx => {
       const chatKey = key(ctx); await flushInbound(chatKey); await manager.ensureSession(chatKey);
-      const s = manager.snapshot(chatKey), option = s.options.find(o => o.id === id);
+      const epoch = providerEpoch, s = manager.snapshot(chatKey), option = s.options.find(o => o.id === id);
       if (!option) { await reply(ctx, ct(ctx, id === "thought_level" ? "effortUnsupported" : "configUnsupported")); return; }
       const arg = argument(ctx).toLowerCase();
       const matches = option.options.filter(o => command === "model" ? o.value.toLowerCase().includes(arg) || o.name.toLowerCase().includes(arg) : o.value.toLowerCase() === arg);
@@ -1488,18 +1600,21 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
         choices.set(data, { id, value: o.value }); keyboard.text(redact(o.name, manager.locale(chatKey)).slice(0, 100), data).row();
       });
       const messageId = await reply(ctx, (arg ? ct(ctx, "noMatch") : "") + ct(ctx, "configCurrent", { id, value: option.currentValue }), keyboard);
+      if (epoch !== providerEpoch) { await removeProviderButtons(chatKey, messageId); return; }
       menus.set(chatKey, { messageId, expires: Date.now() + MENU_TTL, version: s.version, sessionId: s.state.activeSessionId, choices });
     }));
   }
   bot.command("sessions", safe(async ctx => {
-    const chatKey = key(ctx), sessions = await manager.listSessions(chatKey, argument(ctx) === "all");
+    const chatKey = key(ctx), epoch = providerEpoch, sessions = await manager.listSessions(chatKey, argument(ctx) === "all");
+    if (epoch !== providerEpoch) return;
     if (!sessions.length) { sessionMenus.delete(chatKey); await reply(ctx, ct(ctx, "noSessions")); return; }
     const keyboard = new InlineKeyboard();
     const text = sessions.map((s, index) => {
       keyboard.text(ct(ctx, "resumeButton", { number: index + 1 }), "r:" + index).row();
-      return (index + 1) + ". " + redact(s.title ?? s.sessionId, manager.locale(chatKey)).slice(0, 120) + " [" + basename(s.cwd ?? ct(ctx, "unknownCwd")) + "]\n" + s.sessionId.slice(0, 8) + " · " + (s.updatedAt ?? ct(ctx, "unknownTime"));
+      return (index + 1) + ". " + redact(s.title ?? s.sessionId, manager.locale(chatKey)).slice(0, 120) + " [" + basename(s.cwd ?? ct(ctx, "unknownCwd")) + "]\n" + redactSecrets(s.sessionId).slice(0, 8) + " · " + (s.updatedAt ?? ct(ctx, "unknownTime"));
     }).join("\n\n");
     const messageId = await reply(ctx, text, keyboard);
+    if (epoch !== providerEpoch) { await removeProviderButtons(chatKey, messageId); return; }
     sessionMenus.set(chatKey, { messageId, expires: Date.now() + MENU_TTL, sessions, version: manager.snapshot(chatKey).version });
   }));
   bot.command("resume", safe(async ctx => {
@@ -1511,6 +1626,30 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   bot.on("callback_query:data", safe(async ctx => {
     const data = ctx.callbackQuery!.data!, chatKey = key(ctx);
     const ack = (text: string) => telegramRetry(() => ctx.answerCallbackQuery({ text }));
+    if (data.startsWith("pv:")) {
+      // Validate binding, expiry and action; remove every sibling synchronously before the first await.
+      const action = providerActions.consume(data, chatKey, ctx.callbackQuery!.message?.message_id);
+      if (!action) { await ack(ct(ctx, "menuExpired")); return; }
+      const live = () => action.epoch === providerEpoch && action.provider === manager.activeProvider() &&
+        !usageAbort.signal.aborted && !deletedTopics.has(chatKey) &&
+        (action.revision === undefined || manager.isRateLimitCurrent(chatKey, action.revision));
+      const valid = live();
+      const removal = removeProviderButtons(chatKey, action.messageId);
+      await Promise.all([removal, ack(ct(ctx, valid ? "setting" : "providerChanged"))]);
+      if (!valid || !live()) return;
+      if (action.kind === "keep") { await reply(ctx, ct(ctx, "providerKept")); return; }
+      if (action.kind === "retry") {
+        if (manager.activeProvider() !== "subscription" || manager.snapshot(chatKey).turn || !manager.canRetryLastFailed(chatKey)) {
+          await reply(ctx, ct(ctx, "providerChanged")); return;
+        }
+        await manager.retryLastFailed(chatKey); // Switch + replay is one guarded backend operation.
+      } else {
+        const provider: FrontendProvider = action.kind === "api" ? "gemini_api" : "subscription";
+        const changed = await manager.switchProvider(provider);
+        await reply(ctx, ct(ctx, changed ? "providerSwitched" : "providerSame", { provider: providerName(chatKey, provider) }));
+      }
+      return;
+    }
     const nudge = /^sn:([dx]):([a-f0-9]{16})$/.exec(data);
     if (nudge) {
       const token = nudge[2]!, action = skillNudgeActions.get(token);
@@ -1579,9 +1718,9 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
         // Leave room for the receipt even when the original detail fills a chunk.
         const original = ctx.callbackQuery!.message;
         const text = original && "text" in original ? original.text ?? "" : "";
-        const prefix = splitPlainText(text, 4096 - receipt.length - 4)[0] ?? "";
+        const prefix = splitPlainText(redactSecrets(text), 4096 - receipt.length - 4)[0] ?? "";
         const updated = prefix + (prefix.length < text.length ? "…" : "") + "\n\n" + receipt;
-        await bot.api.editMessageText(parseChatKey(chatKey).chatId, action.messageId, updated, { reply_markup: { inline_keyboard: [] } });
+        await editText(chatKey, action.messageId, updated, { reply_markup: { inline_keyboard: [] } });
       } catch (error) { deliveryError(error); await reply(ctx, receipt); }
       await ack(receipt.slice(0, 200)); return;
     }
@@ -1785,13 +1924,14 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       await ack(ok ? ct(ctx, "approvalSubmitted") : ct(ctx, "approvalExpired")); return;
     }
     await flushInbound(chatKey);
-    const messageId = ctx.callbackQuery!.message?.message_id, s = manager.snapshot(chatKey);
+    const epoch = providerEpoch, messageId = ctx.callbackQuery!.message?.message_id, s = manager.snapshot(chatKey);
     if (/^r:\d+$/.test(data)) {
       const menu = sessionMenus.get(chatKey), session = menu?.sessions[Number(data.slice(2))];
       if (!menu || !session || menu.messageId !== messageId || menu.expires <= Date.now() || menu.version !== s.version) { await ack(ct(ctx, "sessionsExpired")); return; }
       if (s.turn) { await ack(ct(ctx, "cancelFirst")); return; }
       manager.userInput(chatKey);
       sessionMenus.delete(chatKey); await ack(ct(ctx, "resuming"));
+      if (epoch !== providerEpoch) { await reply(ctx, ct(ctx, "providerChanged")); return; }
       await manager.resumeSession(chatKey, session); await reply(ctx, ct(ctx, "resumed") + "\n" + summary(chatKey)); return;
     }
     const menu = menus.get(chatKey), choice = menu?.choices.get(data);
@@ -1800,6 +1940,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     }
     manager.userInput(chatKey);
     menus.delete(chatKey); await ack(ct(ctx, "setting"));
+    if (epoch !== providerEpoch) { await reply(ctx, ct(ctx, "providerChanged")); return; }
     await manager.setConfig(chatKey, choice.id, choice.value);
     await reply(ctx, ct(ctx, "configSet", { id: choice.id, value: choice.value, next: manager.snapshot(chatKey).turn ? ct(ctx, "nextTurn") : "" }));
   }));
@@ -1844,10 +1985,10 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
         await telegramRetry(() => bot.api.setMyCommands(zhCommands, { language_code: "zh" }));
       }
     },
-    abortPendingOperations: () => { stopping = true; batcher.dispose(); usageAbort.abort(); cronIncidentActions.clear(); invalidateCronShows(); },
+    abortPendingOperations: () => { stopping = true; batcher.dispose(); usageAbort.abort(); providerActions.clear(); cronIncidentActions.clear(); invalidateCronShows(); },
     outputQueueStats: () => ({ depths: new Map(outputQueueDepth), pending: pendingOutputCount, deliveries: deliveries.size }),
     dispose: async (timeoutMs = 5000) => {
-      stopping = true; batcher.dispose(); usageAbort.abort(); skillNudgeActions.clear(); memoryActions.clear(); cronApproveActions.clear(); cronDeliveryActions.clear(); cronIncidentActions.clear(); invalidateCronShows(); cronShows.clear(); reviewActions.clear(); reviewShowActions.clear(); reviewMenus.clear(); skillActions.clear(); skillShowActions.clear(); skillHistoryActions.clear(); skillHistoryShowActions.clear(); skillMenus.clear(); for (const entry of inFlightSkillSends) entry.invalidated = true; inFlightSkillSends.clear(); for (const entry of inFlightReviewSends) entry.invalidated = true; inFlightReviewSends.clear();
+      stopping = true; batcher.dispose(); usageAbort.abort(); providerActions.clear(); skillNudgeActions.clear(); memoryActions.clear(); cronApproveActions.clear(); cronDeliveryActions.clear(); cronIncidentActions.clear(); invalidateCronShows(); cronShows.clear(); reviewActions.clear(); reviewShowActions.clear(); reviewMenus.clear(); skillActions.clear(); skillShowActions.clear(); skillHistoryActions.clear(); skillHistoryShowActions.clear(); skillMenus.clear(); for (const entry of inFlightSkillSends) entry.invalidated = true; inFlightSkillSends.clear(); for (const entry of inFlightReviewSends) entry.invalidated = true; inFlightReviewSends.clear();
       clearInterval(cronActionTimer); unsubscribe();
       const cleanup = Promise.allSettled([...inboundJobs.values(), ...(usageJob ? [usageJob] : []), ...(reviewJob ? [reviewJob] : []),
         ...[...renderers.values()].map(({ renderer }) => renderer.dispose()), ...deliveries, ...outputJobs.values(), ...finalJobs.values()]);

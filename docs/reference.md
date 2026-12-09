@@ -6,6 +6,7 @@ This document holds the full behavioral specifications, security boundaries, env
 
 ## Contents
 
+- [Gemini API frontend fallback](#gemini-api-frontend-fallback)
 - [Private Topics (Threaded Mode)](#private-topics-threaded-mode)
 - [Replies, Forwards & Batching](#replies-forwards--batching)
 - [Agent File Delivery](#agent-file-delivery)
@@ -16,6 +17,18 @@ This document holds the full behavioral specifications, security boundaries, env
 - [Configuration](#configuration)
 - [Keep It Running](#keep-it-running)
 - [Security & Scope](#security--scope)
+
+## Gemini API frontend fallback
+
+Configure the optional `GEMINI_FALLBACK_API_KEY` on the host to enable explicit Telegram frontend switching between subscription and Gemini API. Without it, no API process or isolated profile is created; `/provider` only shows status and a configuration hint. Never send a key in Telegram.
+
+- `/provider` shows the active provider, model, effort and a switch button. `/provider api` (aliases `gemini`, `gemini_api`) selects API; `/provider sub` (aliases `subscription`, `default`) returns to subscription. Switching is global across chats/topics, not per topic.
+- Switching is refused while any frontend turn is active; wait or use `/cancel` in that chat. Switching cancels old approvals/questions and clears old session, model, effort and fallback menus. Failed backend preparation preserves the original provider. API authentication uses an isolated profile, never the default subscription profile. Its process and tools hold the API key; switching back closes the API process group.
+- Subscription and API model/effort preferences are saved separately. `GEMINI_FALLBACK_MODEL` defaults to `gemini-4-neon` and `GEMINI_FALLBACK_EFFORT` to `medium`, used only without saved API preferences. `/sessions` and `/resume` operate on the current provider. A switch starts new sessions, with a bounded recent-turn handoff when history archives are enabled and available—not a full context migration.
+- `/status` shows the active frontend provider and its client's connection/PID. Background `/cron` and automatic/manual `/review` always use subscription, never fallback API credit. `/usage` always queries the primary subscription; in API mode it suggests `/provider sub` when quota recovers. Returning to subscription is manual.
+- A subscription frontend rate limit immediately finishes with an interruption notice, then checks Gemini weekly quota asynchronously (single flight; successful results cached for 60 seconds). Exhaustion offers a confirmation card; available weekly quota yields only a weekly/5h summary; failed/unknown checks offer an explicitly uncertain fallback card. A 503 overload does not trigger this flow. No branch silently switches to API.
+- “Switch to API and retry last input” appears only if the failed turn ran no tools and its input cache is still valid. Otherwise only switching is offered to avoid duplicate side effects. Failed input and `pv:` one-shot tokens stay in memory for 15 minutes; tokens are capped at 64, bound to chat/topic and message, and all sibling choices are atomically consumed on first click. New input/session/provider changes invalidate old retry confirmations, and stale probe results are discarded.
+- Restart preserves the selected provider; removing the key safely restores subscription. API mode consumes paid/promotional API credit; check its balance with the API account. `acp-proxy` neither reads these settings nor participates in switching.
 
 ## Private Topics (Threaded Mode)
 
@@ -307,6 +320,9 @@ All environment variables are documented in [`.env.example`](../.env.example):
 | `STATE_FILE` | `~/.wanda/state/state.json` | Persisted chat state (session ID, preferences, locale), kept isolated from any workspace |
 | `AGY_BINARY` | `agy` | Path to the official `agy` binary (use an absolute path under `launchd` / `systemd`) |
 | `AGY_PROCESS_PER_SESSION` | `true` | Passes `--process-per-session` to `agy acp` |
+| `GEMINI_FALLBACK_API_KEY` | Empty (disabled) | API key for explicit Telegram frontend switching only; excluded from subscription, usage and review processes |
+| `GEMINI_FALLBACK_MODEL` | `gemini-4-neon` | Default when no API model preference is saved |
+| `GEMINI_FALLBACK_EFFORT` | `medium` | Default when no API effort preference is saved |
 | `CANCEL_TIMEOUT_MS` | `5000` | Fallback timeout before forcibly resetting a wedged backend after `/cancel` |
 | `STARTUP_TIMEOUT_MS` | `90000` | Timeout for `initialize` and control RPC calls |
 | `QUIET_NOTICE_MS` | `0` | Optional observational notice (in ms) when no progress arrives during idle thinking; `0` disables it and never auto-cancels |

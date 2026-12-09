@@ -2,6 +2,8 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { rpcSchema, type JsonRpcMessage } from "./types.js";
 import { stopProcessGroup } from "./process-group.js";
+import { sanitizeChildEnv } from "../config.js";
+import { registerSecret } from "../logger.js";
 
 export interface OwnedTransport {
   readonly pid: number | undefined;
@@ -57,7 +59,11 @@ export class NdjsonDecoder {
   }
 }
 
-export interface SpawnTransportOptions { binary: string; args?: string[]; cwd?: string; env?: NodeJS.ProcessEnv }
+export interface SpawnTransportOptions {
+  binary: string; args?: string[]; cwd?: string; env?: NodeJS.ProcessEnv;
+  /** Explicit opt-in for the isolated Gemini API factory only; never inherited. */
+  geminiApiKey?: string;
+}
 export class StdioTransport implements OwnedTransport {
   private child: ChildProcessWithoutNullStreams;
   private messages = new Set<(frame: JsonRpcMessage) => void>();
@@ -69,9 +75,11 @@ export class StdioTransport implements OwnedTransport {
   get usable(): boolean { return this.alive; }
   constructor(options: SpawnTransportOptions) {
     // Do not expose the bridge's Telegram token to the agent/tool subprocesses.
-    const env = { ...(options.env ?? process.env) };
-    delete env.TELEGRAM_BOT_TOKEN;
-    delete env.TELEGRAM_ALLOWED_USER_IDS;
+    const env = sanitizeChildEnv(options.env ?? process.env);
+    if (options.geminiApiKey) {
+      registerSecret(options.geminiApiKey);
+      env.GEMINI_API_KEY = options.geminiApiKey;
+    }
     this.child = spawn(options.binary, options.args ?? ["acp", "--disable-telemetry", "--process-per-session"], {
       cwd: options.cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"],
     });

@@ -2,21 +2,27 @@ import { mkdirSync, chmodSync, readFileSync, writeFileSync, renameSync, lstatSyn
 import { dirname } from "node:path";
 import { z } from "zod";
 import type { Locale } from "../i18n.js";
+import { redactSecrets } from "../logger.js";
+export type FrontendProvider = "subscription" | "gemini_api";
+const providerSchema = z.enum(["subscription", "gemini_api"]);
 export interface ChatState {
   locale?: Locale;
   sessionInstructionsPending?: boolean;
-  activeSessionId?: string; activeSessionCwd?: string; defaultCwd: string;
+  activeSessionId?: string; activeSessionCwd?: string; activeSessionProvider?: FrontendProvider; defaultCwd: string;
+  apiPreferredModel?: string; apiPreferredEffort?: string;
   preferredModel?: string; preferredEffort?: string; preferredMode?: string; updatedAt: string;
 }
-export interface PersistedState { version: 1; chats: Record<string, ChatState> }
+export interface PersistedState { version: 1; activeProvider?: FrontendProvider; chats: Record<string, ChatState> }
 const chatSchema = z.object({
   locale: z.enum(["zh", "en"]).optional(),
   sessionInstructionsPending: z.boolean().optional(),
+  activeSessionProvider: providerSchema.optional(),
+  apiPreferredModel: z.string().optional(), apiPreferredEffort: z.string().optional(),
   activeSessionId: z.string().optional(), activeSessionCwd: z.string().optional(), defaultCwd: z.string(),
   preferredModel: z.string().optional(), preferredEffort: z.string().optional(), preferredMode: z.string().optional(),
   updatedAt: z.string(),
 });
-const stateSchema = z.object({ version: z.literal(1), chats: z.record(z.string(), chatSchema) });
+const stateSchema = z.object({ version: z.literal(1), activeProvider: providerSchema.optional(), chats: z.record(z.string(), chatSchema) });
 export class StateStore {
   private state: PersistedState;
   constructor(readonly file: string) {
@@ -29,19 +35,24 @@ export class StateStore {
       this.state = { version: 1, chats: {} };
     }
   }
+  activeProvider(): FrontendProvider { return this.state.activeProvider ?? "subscription"; }
+  setActiveProvider(provider: FrontendProvider): void { this.write({ ...this.state, activeProvider: provider }); }
   get(chatKey: string): ChatState | undefined { const value = this.state.chats[chatKey]; return value ? { ...value } : undefined; }
   entries(): Array<[string, ChatState]> { return Object.entries(this.state.chats).map(([key, state]) => [key, { ...state }]); }
   set(chatKey: string, value: ChatState): void {
-    this.write({ version: 1, chats: { ...this.state.chats, [chatKey]: { ...value } } });
+    this.write({ ...this.state, chats: { ...this.state.chats, [chatKey]: { ...value } } });
   }
   delete(chatKey: string): boolean {
     if (!Object.hasOwn(this.state.chats, chatKey)) return false;
     const chats = { ...this.state.chats };
     delete chats[chatKey];
-    this.write({ version: 1, chats });
+    this.write({ ...this.state, chats });
     return true;
   }
   private write(next: PersistedState): void {
+    const serialized = JSON.stringify(next, null, 2) + "\n";
+    // Reject rather than rewrite identifiers/preferences: redacted IDs cannot be resumed safely.
+    if (redactSecrets(serialized) !== serialized) throw new Error("sensitive_state_rejected");
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
     chmodSync(dirname(this.file), 0o700);
     const temp = this.file + ".tmp." + process.pid;
@@ -50,7 +61,7 @@ export class StateStore {
     try {
       const fd = openSync(temp, "wx", 0o600);
       created = true;
-      try { writeFileSync(fd, JSON.stringify(next, null, 2) + "\n"); fsyncSync(fd); }
+      try { writeFileSync(fd, serialized); fsyncSync(fd); }
       finally { closeSync(fd); }
       renameSync(temp, this.file);
       const dir = openSync(dirname(this.file), "r");

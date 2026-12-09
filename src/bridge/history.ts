@@ -3,7 +3,7 @@ import { constants, closeSync, fchmodSync, fstatSync, lstatSync, mkdirSync, open
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { canonicalPath, within } from "../config.js";
-import { log } from "../logger.js";
+import { log, redactSecrets } from "../logger.js";
 import { isSensitivePath } from "./outbound-files.js";
 import { protectedStatePaths, isProtectedStatePath } from "./file-safety.js";
 
@@ -43,6 +43,7 @@ const hiddenField = "[sensitive field hidden]";
 
 /** Unlike log redaction, ordinary web links remain useful in the archive. */
 export function redactHistory(text: string): string {
+  text = redactSecrets(text);
   let secrets: Set<string> | undefined;
   const learn = (raw: string): string => {
     const value = /^(["'`])[\s\S]*\1$/.test(raw) ? raw.slice(1, -1) : raw;
@@ -161,9 +162,9 @@ export function appendHistory(options: HistoryOptions, entry: HistoryEntry): voi
     fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
     verifyHistoryFile(loc, path, fd, before); fchmodSync(fd, 0o600); verifyHistoryFile(loc, path, fd, before);
     // Generate once at append time; neither caller fields nor quoted JSON can override metadata.
-    const record = { v: 2, id: randomUUID(), origin: entry.origin, ts, role: entry.role, chatKey: entry.chatKey,
+    const record = { v: 2, id: randomUUID(), origin: entry.origin, ts, role: entry.role, chatKey: redactSecrets(entry.chatKey),
       ...(entry.threadId !== undefined ? { threadId: entry.threadId } : {}),
-      ...(entry.sessionId ? { sessionId: entry.sessionId } : {}), ...(entry.cwd ? { cwd: entry.cwd } : {}), kind: entry.kind, text,
+      ...(entry.sessionId ? { sessionId: redactSecrets(entry.sessionId) } : {}), ...(entry.cwd ? { cwd: redactSecrets(entry.cwd) } : {}), kind: entry.kind, text,
       ...(text !== redacted ? { truncated: true } : {}) };
     const data = Buffer.from(JSON.stringify(record) + "\n", "utf8");
     if (writeSync(fd, data, 0, data.length) !== data.length) fail();

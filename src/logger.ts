@@ -3,6 +3,7 @@ import { localizeRedactions, type Locale } from "./i18n.js";
 // Closed schema: never accept arbitrary error strings, RPC bodies or stderr.
 export type LogEvent = "unauthorized_blocked" | "outbound_file_blocked" | "topic_not_found" | "bot_instructions_skipped" | "memory_skipped" | "memory_truncated" | "history_write_failed" | "mcp_mount_conflict" | "mcp_mount_unavailable" | "skill_seed_failed" | "backend_reset" | "telegram_error" |
   "startup_failed" | "started" | "stopped" | "state_invalid" | "stall_detected" | "stall_recovery" |
+  "provider_switched" | "provider_fallback_key_missing" |
   "review_run_started" | "review_run_completed" | "review_run_failed" | "review_state_invalid" |
   "review_auto_started" | "review_auto_skipped_limit" | "review_auto_skipped_busy" |
   "skill_proposal_state_invalid" | "skill_ledger_state_invalid" | "skill_usage_state_invalid" |
@@ -23,8 +24,44 @@ export function log(event: LogEvent, fields: { pid?: number; count?: number; att
   else console.log(line);
 }
 
+// Exact matching also protects nonstandard keys. Longest first avoids leaking suffixes.
+const registeredSecrets = new Set<string>();
+export function registerSecret(secret?: string): void {
+  if (!secret) return;
+  registeredSecrets.add(secret);
+  registeredSecrets.add(JSON.stringify(secret).slice(1, -1));
+}
+function secretPattern(): RegExp {
+  const exact = [...registeredSecrets].sort((a, b) => b.length - a.length)
+    .map(secret => secret.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  // Match the credential itself, not its enclosing URL: normal links remain useful.
+  return new RegExp([...exact, String.raw`\bAIza[A-Za-z0-9_-]{20,}\b`].join("|"), "g");
+}
+/** Preserve ordinary URLs/content; suitable for history and handoff text. */
+export function redactSecrets(text: string): string {
+  return text.replace(secretPattern(), "[credential hidden]");
+}
+/** Withhold an ambiguous trailing prefix until the next chunk resolves it.
+ * Even a one-character prefix is hidden temporarily; completed ordinary text uses redactSecrets.
+ */
+export function redactStreamingSecrets(text: string): string {
+  let withheld = 0;
+  for (const secret of registeredSecrets) {
+    for (let length = Math.min(secret.length - 1, text.length); length > withheld; length--) {
+      if (text.endsWith(secret.slice(0, length))) { withheld = length; break; }
+    }
+  }
+  if (!withheld) return redactSecrets(text);
+  let start = text.length - withheld;
+  // Merge the withheld suffix with overlapping full matches. Otherwise periodic keys
+  // or a short key that prefixes a longer one could expose the unmatched half.
+  for (const match of text.matchAll(secretPattern()))
+    if (match.index < start && match.index + match[0].length > start) start = match.index;
+  return redactSecrets(text.slice(0, start)) + "[credential hidden]";
+}
+
 export function redact(text: string, locale: Locale = "en"): string {
-  return localizeRedactions(text
+  return localizeRedactions(redactSecrets(text)
     .replace(/https?:\/\/[^\s<>"']+/gi, "[URL hidden]")
     .replace(/\b(?:bearer\s+)[\w.\-]+/gi, "[credential hidden]")
     .replace(/["']?(?:[\w-]*(?:token|secret|password|api[_-]?key|authorization|credential)[\w-]*)["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/gi, "[sensitive field hidden]")

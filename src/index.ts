@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
-import { loadConfig } from "./config.js";
-import { log } from "./logger.js";
+import { loadConfig, sanitizeChildEnv } from "./config.js";
+import { log, registerSecret } from "./logger.js";
+import { createGeminiApiTransport } from "./acp/gemini-profile.js";
 import { seedSkillManager } from "./bridge/skills.js";
 import { StdioTransport } from "./acp/transport.js";
 import { RpcAcpClient } from "./acp/client.js";
@@ -24,7 +25,7 @@ export function parseSupportedVersion(output: string): string {
 export async function checkAgyVersion(binary: string, probe?: (binary: string) => Promise<string>): Promise<string> {
   try {
     if (probe) return parseSupportedVersion(await probe(binary));
-    const env = { ...process.env }; delete env.TELEGRAM_BOT_TOKEN; delete env.TELEGRAM_ALLOWED_USER_IDS;
+    const env = sanitizeChildEnv();
     const { stdout } = await promisify(execFile)(binary, ["--version"], { timeout: 10000, maxBuffer: 65536, env });
     return parseSupportedVersion(stdout);
   } catch { throw new Error("agy 版本检查失败，需要本机 agy >= 1.5.15"); }
@@ -32,6 +33,7 @@ export async function checkAgyVersion(binary: string, probe?: (binary: string) =
 export async function main(): Promise<void> {
   if (Number(process.versions.node.split(".")[0]) < 24) throw new Error("需要 Node.js >= 24");
   const config = loadConfig();
+  registerSecret(process.env.GEMINI_API_KEY);
   const version = await checkAgyVersion(config.agyBinary);
   seedSkillManager({ defaultCwd: config.defaultCwd, allowedRoots: config.allowedCwdRoots,
     stateFile: config.stateFile, autoSeedSkillManager: config.autoSeedSkillManager });
@@ -41,13 +43,15 @@ export async function main(): Promise<void> {
     args: ["acp", "--disable-telemetry", ...(config.processPerSession ? ["--process-per-session"] : [])],
     cwd: config.defaultCwd,
   }), config.startupTimeoutMs);
-  const manager = new SessionManager(client, store, config);
+  const manager = new SessionManager(client, store, config, config.geminiFallbackApiKey
+    ? () => new RpcAcpClient(() => createGeminiApiTransport(config), config.startupTimeoutMs) : undefined);
   const review = new ReviewService({
     ...manager.memoryOptions(),
     agyBinary: config.agyBinary,
     historyArchiveEnabled: config.historyArchiveEnabled,
   });
-  const telegram = createTelegramBot(config, manager, () => ({ version, pid: client.pid, connected: client.connected }), { review });
+  const telegram = createTelegramBot(config, manager, () => ({ version, pid: manager.client.pid,
+    connected: manager.client.connected ?? false }), { review });
   const scheduler = new CronScheduler(config, manager, telegram.deliverScheduledResult);
   telegram.setCronScheduler(scheduler);
   const reviewAuto = new ReviewAutoScheduler(

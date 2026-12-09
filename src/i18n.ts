@@ -7,6 +7,7 @@ export function resolveLocale(languageCode?: string, preference: LocalePreferenc
 }
 
 export enum UiErrorCode {
+  ProviderUnavailable = "providerUnavailable", ProviderSwitching = "providerSwitching", ProviderChanged = "providerChanged",
   CwdNotDirectory = "cwdNotDirectory", CwdNotAllowed = "cwdNotAllowed", CwdContainsState = "cwdContainsState",
   TaskRunning = "taskRunning", ResumeWhileRunning = "resumeWhileRunning", Canceling = "cancelingError",
   UnsupportedOption = "unsupportedOption", SessionsRequired = "sessionsRequired", SessionNotUnique = "sessionNotUnique",
@@ -23,6 +24,29 @@ export type CardStatus = { code: "reset" | "ended" | "cancelled" | "closed" | "s
 
 // Identical key sets are checked by TypeScript; placeholders are interpolated once, never recursively.
 const en = {
+  providerUnavailable: "Gemini API fallback is not configured. Set GEMINI_FALLBACK_API_KEY on the host; never send a key in chat.",
+  providerSwitching: "A provider switch is in progress. Please wait and try again.",
+  providerChanged: "The provider or conversation has changed. Reopen /provider or send a new message.",
+  providerSubscription: "Subscription",
+  providerApi: "Gemini API (paid / promotional credit)",
+  providerStatus: "Frontend provider: {provider}",
+  providerBackground: "Background tasks and memory reviews remain on subscription (no API credit used).",
+  providerOverview: "{status}\nModel: {model}\nThinking effort: {effort}\n{background}\nSwitching applies globally to all chats/topics. API mode consumes API credit; its process and tools hold the API key until you switch back.",
+  providerUsage: "Usage: /provider [api|sub]. API aliases: gemini, gemini_api; subscription aliases: subscription, default.",
+  providerSwitched: "Frontend provider switched to {provider}.",
+  providerSame: "Already using {provider}.",
+  providerApiButton: "Switch to Gemini API only",
+  providerRetryButton: "Switch to API and retry last input",
+  providerSubButton: "Switch to subscription",
+  providerKeepButton: "Keep subscription / dismiss",
+  providerKept: "Subscription retained.",
+  providerNoReplay: "This turn ran tools, or its retry input is unavailable. To avoid duplicate side effects, only switching is offered.",
+  providerExhausted: "Subscription Gemini weekly quota is exhausted (reset: {reset}). Switch frontend chats to Gemini API (default {model} / {effort})? API credit will be used. {background}",
+  providerUnknown: "Could not confirm the subscription weekly quota. If you need to continue, you can explicitly switch to Gemini API (default {model} / {effort}; API credit will be used). {background}",
+  providerAvailable: "Subscription Gemini weekly quota remaining: {remaining}. This may be a short-window or transient limit.{fiveHour}\nNo switch suggested. Use /provider api to switch manually.",
+  providerFiveHour: " 5h remaining: {remaining}; reset: {reset}.",
+  providerFiveHourDisabled: " 5h window disabled; reset: {reset}.",
+  providerUsageHint: "Frontend chats currently use Gemini API. If the subscription weekly quota above has recovered, use /provider sub to switch back.",
   reviewUsage: "Usage: /review (pending proposals), /review run (review new history), /review show <number or id> (view details). Tap the buttons on the detail card to approve or reject; manual review may call a paid model and never directly writes memory.",
   reviewTitle: "Pending memory proposals (up to 20):",
   reviewEmpty: "No pending proposals. Send /review run to review recent new history (never writes memory directly).", reviewStarted: "Manual review started. Other chats remain available; results will return here.",
@@ -302,6 +326,29 @@ const en = {
 } as const;
 export type MessageKey = keyof typeof en;
 const zh: Record<MessageKey, string> = {
+  providerUnavailable: "未配置 Gemini API 回退。请在宿主机设置 GEMINI_FALLBACK_API_KEY，切勿在聊天中发送密钥。",
+  providerSwitching: "正在切换前台模式，请稍候再试。",
+  providerChanged: "前台模式或会话状态已改变，请重新打开 /provider 或发送新消息。",
+  providerSubscription: "订阅模式（Subscription）",
+  providerApi: "Gemini API（按量/赠送额度）",
+  providerStatus: "前台模式：{provider}",
+  providerBackground: "后台任务与审阅仍绑定订阅模式（不消耗 API 额度）。",
+  providerOverview: "{status}\n模型：{model}\n思考档位：{effort}\n{background}\n切换对所有聊天与话题全局生效。API 模式消耗 API 额度，其进程及工具持有 API Key，切回订阅后回收。",
+  providerUsage: "用法：/provider [api|sub]。API 别名：gemini、gemini_api；订阅别名：subscription、default。",
+  providerSwitched: "前台已切换为{provider}。",
+  providerSame: "当前已处于{provider}。",
+  providerApiButton: "仅切到 Gemini API",
+  providerRetryButton: "切到 API 并重跑上一条",
+  providerSubButton: "切回订阅",
+  providerKeepButton: "保留订阅 / 关闭卡片",
+  providerKept: "已保留订阅模式。",
+  providerNoReplay: "本轮已执行过工具，或重跑输入已失效；为避免重复副作用，仅提供切换。",
+  providerExhausted: "检测到订阅 Gemini 周限额已用尽（预计重置：{reset}）。是否将前台对话切换为 Gemini API（默认 {model} / {effort}）？切换后会消耗 API 额度。{background}",
+  providerUnknown: "未能确认订阅周限额状态；如确需继续，可手动切换至 Gemini API（默认 {model} / {effort}，将消耗 API 额度）。{background}",
+  providerAvailable: "已检查订阅配额：Gemini 周限额剩余 {remaining}，可能是短期窗口或瞬时限流。{fiveHour}\n未弹出切换按钮，如需使用 API 可发送 /provider api。",
+  providerFiveHour: "5h 剩余 {remaining}，预计 {reset} 重置。",
+  providerFiveHourDisabled: "5h 窗口已禁用，预计 {reset} 重置。",
+  providerUsageHint: "当前前台正在使用 Gemini API；若上方周限额已恢复，可发送 /provider sub 切回订阅。",
   reviewUsage: "用法：/review（查看待审提案）、/review run（复盘新增对话）、/review show <序号或ID>（查看详情）。在详情卡片中直接点按钮即可批准或拒绝；人工复盘可能产生模型费用，但不会直接写入记忆。",
   reviewTitle: "待审记忆提案（最多 20 条）：",
   reviewEmpty: "暂无待审提案。发送 /review run 可复盘近期新增对话（不会直接改记忆）。", reviewStarted: "人工复盘已开始，其他聊天不受阻塞；结果将返回此处。",
@@ -572,6 +619,7 @@ export function formatCardStatus(status: CardStatus | undefined, kind: "approval
   return t(locale, status.code === "submitted" ? "answerSubmitted" : status.code === "textSubmitted" ? "textSubmitted" : "questionCancelled");
 }
 const commandDescriptions = {
+  provider: ["[api|sub] 查看或切换全局前台模式", "[api|sub] View or switch the global frontend provider"],
   review: ["[list/run/show/approve/reject] 人工复盘与待审提案", "[list/run/show/approve/reject] Manual memory review and proposals"],
   cron: ["[show/approve/on/off/run/cancel] [id] 定时任务管理（自动执行需确认）", "[show/approve/on/off/run/cancel] [id] Scheduled tasks (approval required)"],
   new: ["[force] [path] 开启新会话", "[force] [path] Start a new session"],

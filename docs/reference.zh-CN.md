@@ -6,6 +6,7 @@
 
 ## 目录
 
+- [Gemini API 前台回退](#gemini-api-前台回退)
 - [私聊话题（Threaded Mode）](#私聊话题threaded-mode)
 - [引用、转发与合批](#引用转发与合批)
 - [Agent 文件回传](#agent-文件回传)
@@ -16,6 +17,18 @@
 - [环境变量配置](#环境变量配置)
 - [后台常驻部署](#后台常驻部署)
 - [安全边界与已知限制](#安全边界与已知限制)
+
+## Gemini API 前台回退
+
+通过宿主机环境配置可选的 `GEMINI_FALLBACK_API_KEY` 后，Telegram 前台可以在订阅与 Gemini API 之间显式切换。未配置时不创建 API 进程或隔离目录，`/provider` 仅显示状态与配置提示；不要在 Telegram 中发送密钥。
+
+- `/provider` 显示当前模式、模型、思考档位与切换按钮；`/provider api`（别名 `gemini`、`gemini_api`）切入 API，`/provider sub`（别名 `subscription`、`default`）切回订阅。切换对所有聊天与话题全局生效，不是逐话题开关。
+- 任何前台回合正在运行时拒绝切换，请等待完成或在对应聊天发送 `/cancel`。切换取消旧审批／提问并清理旧会话、模型、档位及回退菜单；后端准备失败时保留原模式。API 模式使用独立认证目录，不修改默认订阅认证；其进程及工具持有 API Key，切回订阅后关闭 API 进程组。
+- 订阅与 API 的模型／思考档位偏好分槽保存。`GEMINI_FALLBACK_MODEL` 默认 `gemini-4-neon`、`GEMINI_FALLBACK_EFFORT` 默认 `medium`，仅无 API 偏好时生效。`/sessions`、`/resume` 仅操作当前模式的会话。切换后创建新会话，并在历史归档启用且有可用历史时带入最近几轮简短交接上下文；这不是完整上下文迁移。
+- `/status` 显示当前前台模式及对应客户端连接状态／PID。后台 `/cron` 和自动／手动 `/review` 始终使用订阅，不消耗回退 API 额度。`/usage` 始终查询主订阅配额；API 模式下会提示用 `/provider sub` 手动切回。不会自动切回订阅。
+- 订阅前台限流后，先立即显示中断，再异步查询 Gemini 周配额（并发合并、成功缓存 60 秒）。周限额耗尽时提供确认卡片；仍有余量时仅显示周配额／5h 摘要；查询失败或无法判断时提供注明“不确定”的兜底卡片。503 过载不触发此流程，任何分支都不自动切 API。
+- 只有失败回合未执行工具且原输入缓存仍有效时，才提供“切到 API 并重跑上一条”；否则仅允许切换，避免重复副作用。输入缓存和 `pv:` 一次性确认令牌仅在内存保留 15 分钟；令牌最多 64 条，绑定聊天／话题和消息，同一卡片所有选项在首次点击时原子消费。新输入、会话或模式变更后旧确认不能重跑；迟到的查询结果会丢弃。
+- 重启保留已选前台模式；移除 Key 后安全回到订阅。API 使用按量／赠送额度，余额请在 API 账户侧查看。`acp-proxy` 不读取这些配置，也不参与此切换。
 
 ## 私聊话题（Threaded Mode）
 
@@ -307,6 +320,9 @@ ACP_PROXY_SOURCE=paseo
 | `STATE_FILE` | `~/.wanda/state/state.json` | 桥接状态文件（会话 ID、偏好配置、语言记忆），与工作目录强制隔离 |
 | `AGY_BINARY` | `agy` | 官方 `agy` 可执行文件路径（在 `launchd` / `systemd` 下建议填绝对路径） |
 | `AGY_PROCESS_PER_SESSION` | `true` | 启动 `agy acp` 时附带 `--process-per-session` |
+| `GEMINI_FALLBACK_API_KEY` | 空（禁用） | 仅 Telegram 前台显式切换使用的 API Key，不传给订阅、usage 或审阅进程 |
+| `GEMINI_FALLBACK_MODEL` | `gemini-4-neon` | 无已保存 API 模型偏好时使用 |
+| `GEMINI_FALLBACK_EFFORT` | `medium` | 无已保存 API 思考档位偏好时使用 |
 | `CANCEL_TIMEOUT_MS` | `5000` | 发送 `/cancel` 后的兜底超时时间（毫秒），超时后强制重置后端进程 |
 | `STARTUP_TIMEOUT_MS` | `90000` | `initialize` 及控制类 RPC 超时时间（毫秒） |
 | `QUIET_NOTICE_MS` | `0` | 无前台工具或审批时的静默提醒阈值（毫秒）；`0` 关闭，触发时只提醒不中断任务 |

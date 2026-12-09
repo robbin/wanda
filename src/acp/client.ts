@@ -28,6 +28,8 @@ function errorKind(message: string, data: unknown): AcpErrorKind {
 export const MAX_LATE_HANDLERS = 256;
 export interface AcpCallOptions { signal?: AbortSignal; timeoutMs?: number; resetOnTimeout?: boolean; onLateResult?: (result: unknown) => void; onSent?: () => void }
 export interface AcpClient {
+  readonly pid?: number;
+  readonly connected?: boolean;
   ensureConnected(): Promise<void>;
   configureBrain?(options: BrainMcpOptions): void;
   newSession(cwd: string, options?: AcpCallOptions): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;

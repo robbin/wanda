@@ -1,4 +1,5 @@
 import { SKILL_NAME_PATTERN } from "./skills.js";
+import { redactSecrets, redactStreamingSecrets } from "../logger.js";
 import { UiError, UiErrorCode } from "../i18n.js";
 import { randomUUID } from "node:crypto";
 import type { RpcId, SessionUpdate } from "../acp/types.js";
@@ -27,7 +28,8 @@ export interface ActiveTurn {
 }
 export type TurnOutcome = "completed" | "cancelled" | "failed";
 export function turnText(turn: ActiveTurn): string {
-  return [...turn.completedSegments, turn.currentSegmentText].filter(s => s.trim().length > 0).join("\n\n") +
+  const text = [...turn.completedSegments, turn.currentSegmentText].filter(s => s.trim().length > 0).join("\n\n");
+  return (turn.textTruncated ? redactStreamingSecrets(text) : redactSecrets(text)) +
     (turn.textTruncated ? "\n\n[output truncated]" : "");
 }
 export class TurnTracker {

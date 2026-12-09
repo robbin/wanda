@@ -5,6 +5,7 @@ import { z } from "zod";
 import { isSensitivePath } from "./bridge/outbound-files.js";
 import { isProtectedStatePath, protectedStatePaths } from "./bridge/file-safety.js";
 import { UiError, UiErrorCode, type LocalePreference } from "./i18n.js";
+import { registerSecret } from "./logger.js";
 
 export function expandPath(path: string, home = homedir()): string {
   return resolve(path === "~" ? home : path.startsWith("~/") ? resolve(home, path.slice(2)) : path);
@@ -24,7 +25,10 @@ export function validateCwd(path: string, roots: string[], stateFile: string, ho
   const cwd = canonicalPath(expandPath(path, home));
   if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new UiError(UiErrorCode.CwdNotDirectory);
   if (!roots.some(root => within(cwd, canonicalPath(root)))) throw new UiError(UiErrorCode.CwdNotAllowed);
-  if (within(canonicalPath(stateFile), cwd)) throw new UiError(UiErrorCode.CwdContainsState);
+  const states = protectedStatePaths(stateFile);
+  if (states.some(state => within(state, cwd))) throw new UiError(UiErrorCode.CwdContainsState);
+  if (isProtectedStatePath(cwd, states) || isProtectedStatePath(expandPath(path, home), states))
+    throw new UiError(UiErrorCode.CwdNotAllowed);
   return cwd;
 }
 /** Validate without creating a user's knowledge directory, including lexical aliases. */
@@ -65,6 +69,9 @@ const envSchema = z.object({
   ALLOWED_CWD_ROOTS: z.string().default(""),
   AGY_BINARY: z.string().min(1).default("agy"),
   AGY_PROCESS_PER_SESSION: z.enum(["true", "false"]).default("true"),
+  GEMINI_FALLBACK_API_KEY: z.string().trim().default(""),
+  GEMINI_FALLBACK_MODEL: z.string().trim().min(1).default("gemini-4-neon"),
+  GEMINI_FALLBACK_EFFORT: z.string().trim().min(1).default("medium"),
   CANCEL_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
   STARTUP_TIMEOUT_MS: z.coerce.number().int().positive().default(90000),
   QUIET_NOTICE_MS: z.coerce.number().int().nonnegative().default(0),
@@ -108,10 +115,13 @@ export function sanitizeChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.P
   const clean = { ...env };
   delete clean.TELEGRAM_BOT_TOKEN;
   delete clean.TELEGRAM_ALLOWED_USER_IDS;
+  delete clean.GEMINI_FALLBACK_API_KEY;
+  delete clean.GEMINI_API_KEY;
   return clean;
 }
 
 export interface Config {
+  geminiFallbackApiKey?: string; geminiFallbackModel?: string; geminiFallbackEffort?: string;
   knowledgeRoot?: string;
   cronEnabled: boolean; cronMaxConcurrency: number;
   locale: LocalePreference;
@@ -128,6 +138,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
   const parsed = envSchema.safeParse(env);
   if (!parsed.success) throw new Error("环境配置无效，请检查必填项及数值（不输出配置值）");
   const e = parsed.data;
+  registerSecret(e.GEMINI_FALLBACK_API_KEY);
+  registerSecret(env.GEMINI_API_KEY);
   const ids = e.TELEGRAM_ALLOWED_USER_IDS.split(",").map(Number);
   if (!ids.every(Number.isSafeInteger)) throw new Error("白名单 ID 无效");
   const stateFile = expandPath(e.STATE_FILE, home);
@@ -143,6 +155,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
     defaultCwd: options.readOnly && !existsSync(defaultCwd)
       ? canonicalPath(defaultCwd) : validateCwd(defaultCwd, roots, stateFile, home), stateFile,
     allowedCwdRoots: roots, agyBinary: e.AGY_BINARY,
+    geminiFallbackApiKey: e.GEMINI_FALLBACK_API_KEY || undefined,
+    geminiFallbackModel: e.GEMINI_FALLBACK_MODEL, geminiFallbackEffort: e.GEMINI_FALLBACK_EFFORT,
     processPerSession: e.AGY_PROCESS_PER_SESSION === "true", cancelTimeoutMs: e.CANCEL_TIMEOUT_MS,
     startupTimeoutMs: e.STARTUP_TIMEOUT_MS, quietNoticeMs: e.QUIET_NOTICE_MS,
     stallRecoveryEnabled: e.STALL_RECOVERY_ENABLED === "true", stallTimeoutMs: e.STALL_TIMEOUT_SECONDS * 1000,

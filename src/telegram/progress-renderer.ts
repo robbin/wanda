@@ -1,5 +1,5 @@
 import { extractSkillProposalDirectives } from "../bridge/skill-proposals.js";
-import { log, redact } from "../logger.js";
+import { log, redact, redactSecrets, redactStreamingSecrets } from "../logger.js";
 import { extractOutboundFiles, type OutboundFileRequest } from "../bridge/outbound-files.js";
 import { turnText, type ActiveTurn, type TurnOutcome } from "../bridge/turn-tracker.js";
 import { abortable, sendFormatted, splitText, renderTables, telegramError, telegramRetry } from "./formatter.js";
@@ -30,6 +30,13 @@ function hidePartialSkillDirective(text: string): string {
       lines[i] = "";
   }
   return lines.join("\n");
+}
+// Redact the whole payload before extraction, trimming, table conversion or Telegram splitting.
+// Keep the truncation marker outside the scanner so it cannot conceal a cut-off key prefix.
+function safeTurnText(turn: ActiveTurn, streaming: boolean): string {
+  const text = turnText({ ...turn, textTruncated: false });
+  return (streaming || turn.textTruncated ? redactStreamingSecrets(text) : redactSecrets(text)) +
+    (turn.textTruncated ? "\n\n[output truncated]" : "");
 }
 export class ProgressRenderer {
   private abort = new AbortController();
@@ -101,7 +108,7 @@ export class ProgressRenderer {
       }
       const steer = turn.steerCount ? t(locale, "steerProgress", { count: turn.steerCount }) : "";
       // Partial Markdown is deliberately rendered as plain text.
-      await this.render(status + steer + "\n\n" + extractOutboundFiles(extractSkillProposalDirectives(hidePartialSkillDirective(turnText(turn))).text).text.slice(-3200), false);
+      await this.render(status + steer + "\n\n" + extractOutboundFiles(extractSkillProposalDirectives(hidePartialSkillDirective(safeTurnText(turn, true))).text).text.slice(-3200), false);
     }).catch(error => this.handleError(error)).finally(() => { this.flushing = false; });
   }
   private async render(text: string, formatted: boolean): Promise<void> {
@@ -131,7 +138,7 @@ export class ProgressRenderer {
     if (this.typingTimer) clearInterval(this.typingTimer);
     this.work = this.work.then(async () => {
       if (this.terminated) return;
-      const proposals = extractSkillProposalDirectives(turnText(turn));
+      const proposals = extractSkillProposalDirectives(safeTurnText(turn, outcome !== "completed"));
       const text = proposals.text;
       const outbound = outcome === "completed" ? extractOutboundFiles(text) : undefined;
       const locale = this.locale(), status = t(locale, outcome === "failed" && turn.failureKind === "overloaded" ? "failedOverloaded" :

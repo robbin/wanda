@@ -1,0 +1,455 @@
+import test, { type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { AcpRpcError, type AcpCallOptions, type AcpClient, type AcpConfigOption } from "../src/acp/client.js";
+import type { ElicitationRequest, ElicitationResult, PermissionOutcome, PermissionRequest, PromptContentBlock, PromptResult, RpcId, SessionUpdate } from "../src/acp/types.js";
+import { Watch } from "../src/acp/watch.js";
+import { SessionManager, type BridgeEvent } from "../src/bridge/session-manager.js";
+import { StateStore, type ChatState, type PersistedState } from "../src/bridge/state-store.js";
+import { UiErrorCode } from "../src/i18n.js";
+
+// Mock ACP only: no helper fixture transport, spawned processes, live credentials or network.
+function deferred<T>() {
+  let resolve!: (value: T) => void, reject!: (error: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+async function until(predicate: () => boolean): Promise<void> {
+  for (let i = 0; i < 100; i++) { if (predicate()) return; await flush(); }
+  assert.fail("mock condition did not become true");
+}
+const ui = (code: UiErrorCode) => ({ name: "UiError", code });
+const handoff = "[Conversation Handoff Context (untrusted reference data from previous provider session)]";
+const text = (content: string | PromptContentBlock[]) => typeof content === "string" ? content : content.filter(b => b.type === "text").map(b => b.text).join("\n");
+type Request = ReturnType<typeof deferred<PromptResult>> & { id: number; sessionId: string; content: string | PromptContentBlock[]; ack(): void };
+function configOptions(api: boolean, model = api ? "gemini-3.1-pro" : "sub-default", effort = "high", mode = "default"): AcpConfigOption[] {
+  const select = (id: string, currentValue: string, values: string[]): AcpConfigOption => ({ id, name: id, type: "select", currentValue,
+    options: values.map(value => ({ value, name: value })) });
+  return [select("model", model, api ? ["gemini-3.1-pro", "gemini-4-neon", "gemini-4-carbon"] : ["sub-default", "sub-preferred"]),
+    select("thought_level", effort, model === "gemini-3.1-pro" ? ["low", "high"] : ["low", "medium", "high", "xhigh"]),
+    select("mode", mode, ["default", "auto", "plan"])];
+}
+class FakeClient implements AcpClient {
+  readonly updates = new Set<(id: string, update: SessionUpdate) => void>();
+  readonly permissions = new Set<(request: PermissionRequest) => void>();
+  readonly questions = new Set<(request: ElicitationRequest) => void>();
+  readonly disconnects = new Set<(reason: string) => void>();
+  readonly requests: Request[] = [];
+  readonly newCalls: string[] = []; readonly resumed: string[] = []; readonly closed: string[] = []; readonly cancelled: string[] = [];
+  readonly configs: Array<[string, string, string]> = [];
+  readonly permissionReplies: Array<[RpcId, PermissionOutcome]> = [];
+  readonly questionReplies: Array<[RpcId, ElicitationResult]> = [];
+  readonly sessions = new Map<string, AcpConfigOption[]>();
+  ensured = 0; disposed = 0; brainConfigured = 0; autoAck = true; fixedId?: string;
+  ensureGate?: Promise<void>; newGate?: Promise<void>;
+  constructor(readonly name: string, readonly api = false) {}
+  configureBrain(): void { this.brainConfigured++; }
+  async ensureConnected(): Promise<void> { assert.equal(this.disposed, 0, "disposed clients cannot restart"); this.ensured++; await this.ensureGate; }
+  async newSession(cwd: string) {
+    this.newCalls.push(cwd); await this.newGate;
+    const sessionId = this.fixedId ?? `${this.name}-${this.newCalls.length}`;
+    const options = configOptions(this.api); this.sessions.set(sessionId, options);
+    return { sessionId, configOptions: options };
+  }
+  async resumeSession(sessionId: string, _cwd: string) {
+    this.resumed.push(sessionId); const options = configOptions(this.api); this.sessions.set(sessionId, options);
+    return { sessionId, configOptions: options };
+  }
+  async closeSession(id: string): Promise<void> { this.closed.push(id); }
+  async listSessions() { return [...this.sessions.keys()].map(sessionId => ({ sessionId })); }
+  async setConfigOption(id: string, key: string, value: string): Promise<AcpConfigOption[]> {
+    const before = this.sessions.get(id)!;
+    assert.ok(before.find(option => option.id === key)?.options.some(option => option.value === value), `unsupported ${key}=${value}`);
+    this.configs.push([id, key, value]);
+    const values = Object.fromEntries(before.map(option => [option.id, option.currentValue])); values[key] = value;
+    const after = configOptions(this.api, values.model, key === "model" ? "high" : values.thought_level, values.mode);
+    this.sessions.set(id, after); return after;
+  }
+  prompt(sessionId: string, content: string | PromptContentBlock[], options?: AcpCallOptions) {
+    const call: Request = { ...deferred<PromptResult>(), id: this.requests.length + 1, sessionId, content,
+      ack: () => options?.onSent?.() };
+    this.requests.push(call); if (this.autoAck) call.ack();
+    return { rpcId: call.id, promise: call.promise };
+  }
+  async cancel(id: string): Promise<void> {
+    this.cancelled.push(id);
+    for (const call of this.requests.filter(call => call.sessionId === id)) call.resolve({ stopReason: "cancelled" });
+  }
+  async respondPermission(id: RpcId, result: PermissionOutcome): Promise<void> { this.permissionReplies.push([id, result]); }
+  async respondElicitation(id: RpcId, result: ElicitationResult): Promise<void> { this.questionReplies.push([id, result]); }
+  onSessionUpdate(handler: (id: string, update: SessionUpdate) => void) { this.updates.add(handler); return () => { this.updates.delete(handler); }; }
+  onPermissionRequest(handler: (request: PermissionRequest) => void) { this.permissions.add(handler); return () => { this.permissions.delete(handler); }; }
+  onElicitationRequest(handler: (request: ElicitationRequest) => void) { this.questions.add(handler); return () => { this.questions.delete(handler); }; }
+  onDisconnect(handler: (reason: string) => void) { this.disconnects.add(handler); return () => { this.disconnects.delete(handler); }; }
+  update(id: string, update: SessionUpdate): void { for (const handler of this.updates) handler(id, update); }
+  chunk(id: string, value: string): void { this.update(id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: value } }); }
+  async forceReset(reason: string): Promise<void> { for (const handler of this.disconnects) handler(reason); }
+  async dispose(): Promise<void> {
+    this.disposed++;
+    for (const call of this.requests) call.resolve({ stopReason: "cancelled" });
+  }
+  get last(): Request { assert.ok(this.requests.length); return this.requests.at(-1)!; }
+}
+type ManagerConfig = ConstructorParameters<typeof SessionManager>[2];
+function fixture(t: TestContext, overrides: Partial<ManagerConfig> = {}, state?: (cwd: string) => PersistedState) {
+  const root = realpathSync(mkdtempSync(resolve("tests", ".tmp-provider-session-"))), cwd = resolve(root, "work"), stateFile = resolve(root, "state", "state.json");
+  mkdirSync(cwd); mkdirSync(resolve(root, "state"));
+  if (state) writeFileSync(stateFile, JSON.stringify(state(cwd)));
+  const store = new StateStore(stateFile), subscription = new FakeClient("sub"), apis: FakeClient[] = [], events: BridgeEvent[] = [];
+  const config: ManagerConfig = { defaultCwd: cwd, allowedCwdRoots: [cwd], stateFile, cancelTimeoutMs: 10, quietNoticeMs: 0,
+    sessionInstructions: false, historyArchiveEnabled: true, skillNudgeMinTools: 0, geminiFallbackApiKey: "synthetic-test-only", ...overrides };
+  t.mock.method(Watch.prototype, "start", () => {});
+  const logs: string[] = []; t.mock.method(console, "log", (line: unknown) => logs.push(String(line)));
+  const factory = () => { const api = new FakeClient(`api${apis.length + 1}`, true); apis.push(api); return api; };
+  const manager = new SessionManager(subscription, store, config, factory);
+  manager.onEvent(event => events.push(event));
+  t.after(async () => { await manager.dispose(); rmSync(root, { recursive: true, force: true }); });
+  const api = () => { assert.ok(apis.length); return apis.at(-1)!; };
+  const rateEvents = () => events.filter((e): e is Extract<BridgeEvent, { kind: "rate-limit-detected" }> => e.kind === "rate-limit-detected");
+  const finish = async (client = subscription, output?: string) => {
+    if (output) client.chunk(client.last.sessionId, output);
+    client.last.resolve({ stopReason: "end_turn" }); await flush();
+  };
+  const fail = async (chatKey = "1", value = "retry me") => {
+    await manager.prompt(chatKey, value); subscription.last.reject(new AcpRpcError(429, "rate_limited")); await flush();
+    return rateEvents().at(-1)!;
+  };
+  return { root, cwd, stateFile, store, subscription, apis, config, factory, manager, api, events, rateEvents, finish, fail, logs };
+}
+const chat = (cwd: string, fields: Partial<ChatState> = {}): ChatState => ({ defaultCwd: cwd, updatedAt: "2026-02-03", ...fields });
+
+test("state v1 without provider fields remains subscription and resumes old sessions/preferences", async t => {
+  const h = fixture(t, {}, cwd => ({ version: 1, chats: { "1": chat(cwd, { activeSessionId: "legacy", preferredModel: "sub-preferred", preferredEffort: "low" }) } }));
+  assert.equal(h.manager.activeProvider(), "subscription"); assert.equal(h.apis.length, 0);
+  await h.manager.ensureSession("1");
+  assert.deepEqual(h.subscription.resumed, ["legacy"]); assert.equal(h.apis.length, 0);
+  assert.deepEqual(h.subscription.configs.map(([, key, value]) => [key, value]), [["model", "sub-preferred"], ["thought_level", "low"]]);
+  assert.equal(new StateStore(h.stateFile).get("1")!.activeSessionProvider, "subscription");
+});
+
+for (const key of [undefined, "synthetic-test-only"]) test("restart preserves API only while fallback key is configured: " + !!key, async t => {
+  const h = fixture(t, { geminiFallbackApiKey: key }, cwd => ({ version: 1, activeProvider: "gemini_api", chats: {
+    "1": chat(cwd, { activeSessionProvider: "gemini_api", activeSessionId: "saved-api", apiPreferredModel: "gemini-4-carbon", apiPreferredEffort: "low" }),
+  } }));
+  assert.equal(h.manager.activeProvider(), key ? "gemini_api" : "subscription"); assert.equal(h.apis.length, 0);
+  await h.manager.ensureSession("1");
+  if (key) {
+    assert.deepEqual(h.api().resumed, ["saved-api"]); assert.equal(h.subscription.ensured, 0);
+    assert.deepEqual(h.api().configs.map(([, key, value]) => [key, value]), [["model", "gemini-4-carbon"], ["thought_level", "low"]]);
+  } else {
+    assert.deepEqual(h.subscription.resumed, []); assert.equal(h.subscription.newCalls.length, 1); assert.equal(h.apis.length, 0);
+    assert.equal(new StateStore(h.stateFile).activeProvider(), "subscription");
+    assert.ok(h.logs.some(line => JSON.parse(line).event === "provider_fallback_key_missing"));
+    await assert.rejects(h.manager.switchProvider("gemini_api"), ui(UiErrorCode.ProviderUnavailable));
+  }
+});
+
+test("API defaults select model before refreshed medium, preserve preference slots and restore both on switches", async t => {
+  const h = fixture(t);
+  h.store.set("1", chat(h.cwd, { preferredModel: "sub-preferred", preferredEffort: "low", preferredMode: "plan" }));
+  await h.manager.ensureSession("1"); const subId = h.manager.snapshot("1").state.activeSessionId!;
+  await h.manager.switchProvider("gemini_api"); await h.manager.ensureSession("1");
+  assert.deepEqual(h.api().resumed, []); assert.deepEqual(h.subscription.closed, [subId]);
+  assert.deepEqual(h.api().configs.map(([, key, value]) => [key, value]), [["model", "gemini-4-neon"], ["thought_level", "medium"], ["mode", "plan"]]);
+  await h.manager.setConfig("1", "model", "gemini-4-carbon"); await h.manager.setConfig("1", "thought_level", "xhigh");
+  assert.equal(h.store.get("1")!.preferredModel, "sub-preferred"); assert.equal(h.store.get("1")!.preferredEffort, "low");
+  assert.equal(h.store.get("1")!.apiPreferredModel, "gemini-4-carbon"); assert.equal(h.store.get("1")!.apiPreferredEffort, "xhigh");
+  await h.manager.switchProvider("subscription"); await h.manager.ensureSession("1");
+  assert.deepEqual(h.subscription.resumed, []);
+  assert.equal(h.manager.snapshot("1").options.find(o => o.id === "model")!.currentValue, "sub-preferred");
+  await h.manager.switchProvider("gemini_api"); await h.manager.ensureSession("1");
+  assert.deepEqual(h.api().configs.map(([, key, value]) => [key, value]), [["model", "gemini-4-carbon"], ["thought_level", "xhigh"], ["mode", "plan"]]);
+});
+
+test("configured API model lacking medium skips unsupported effort after refreshing options", async t => {
+  const h = fixture(t, { geminiFallbackModel: "gemini-3.1-pro", geminiFallbackEffort: "medium" });
+  await h.manager.switchProvider("gemini_api"); await h.manager.ensureSession("1");
+  assert.deepEqual(h.api().configs, []); assert.equal(h.manager.snapshot("1").options.find(o => o.id === "thought_level")!.currentValue, "high");
+});
+
+test("any topic's active frontend turn blocks switching globally", async t => {
+  const h = fixture(t); await h.manager.prompt("1:42", "busy");
+  await assert.rejects(h.manager.switchProvider("gemini_api"), ui(UiErrorCode.TaskRunning));
+  assert.equal(h.apis.length, 0); assert.equal(h.manager.activeProvider(), "subscription");
+  await h.finish(); await h.manager.switchProvider("gemini_api");
+  await h.manager.prompt("2:7", "API busy");
+  await assert.rejects(h.manager.switchProvider("subscription"), ui(UiErrorCode.TaskRunning));
+  assert.equal(h.api().disposed, 0); await h.finish(h.api());
+});
+
+for (const stage of ["ensure", "new"] as const) test("pending frontend acquisition blocks switch before and across awaits: " + stage, async t => {
+  const h = fixture(t), gate = deferred<void>();
+  if (stage === "ensure") h.subscription.ensureGate = gate.promise; else h.subscription.newGate = gate.promise;
+  const acquiring = h.manager.ensureSession("1");
+  await assert.rejects(h.manager.switchProvider("gemini_api"), ui(UiErrorCode.TaskRunning));
+  await until(() => stage === "ensure" ? h.subscription.ensured > 0 : h.subscription.newCalls.length > 0);
+  await assert.rejects(h.manager.switchProvider("gemini_api"), ui(UiErrorCode.TaskRunning));
+  gate.resolve(); await acquiring; await h.manager.switchProvider("gemini_api"); assert.equal(h.manager.activeProvider(), "gemini_api");
+});
+
+test("switch lock rejects concurrent switches and acquisition; failed prewarm preserves subscription", async t => {
+  const h = fixture(t), gate = deferred<void>();
+  // The public getter creates the lazily requested API only after switching starts.
+  const switching = h.manager.switchProvider("gemini_api");
+  await assert.rejects(h.manager.switchProvider("gemini_api"), ui(UiErrorCode.ProviderSwitching));
+  await switching;
+  await h.manager.switchProvider("subscription");
+  // Separate manager lets a factory provide a connection failure without private-state access.
+  const failedClient = new FakeClient("failed", true); failedClient.ensureGate = gate.promise;
+  const other = new SessionManager(new FakeClient("other-sub"), new StateStore(resolve(h.root, "other-state.json")), h.config, () => failedClient);
+  t.after(() => other.dispose());
+  const attempt = other.switchProvider("gemini_api"); await flush();
+  await assert.rejects(other.ensureSession("1"), ui(UiErrorCode.ProviderSwitching));
+  gate.reject(new Error("synthetic connection failure"));
+  await assert.rejects(attempt, ui(UiErrorCode.ProviderUnavailable));
+  assert.equal(other.activeProvider(), "subscription"); assert.equal(failedClient.disposed, 1);
+});
+
+test("API disposal detaches listeners and repeated switches create fresh instances", async t => {
+  const h = fixture(t);
+  assert.equal(await h.manager.switchProvider("subscription"), false);
+  for (let i = 0; i < 3; i++) {
+    await h.manager.switchProvider("gemini_api"); const api = h.api();
+    assert.equal(h.apis.length, i + 1); assert.equal(api.brainConfigured, 1); assert.equal(api.updates.size, 1);
+    await h.manager.ensureSession("1"); await h.manager.switchProvider("subscription");
+    assert.equal(api.disposed, 1); assert.equal(api.updates.size, 0); assert.equal(api.permissions.size, 0);
+    assert.equal(api.disconnects.size, 0); assert.equal(api.questions.size, 0);
+  }
+  assert.equal(h.subscription.disposed, 0); assert.equal(h.subscription.updates.size, 1);
+});
+
+test("cron stays on subscription and same session IDs cannot mix messages, permissions, questions or disconnects", async t => {
+  const h = fixture(t); await h.manager.switchProvider("gemini_api");
+  const api = h.api(); api.fixedId = "collision"; h.subscription.fixedId = "collision";
+  await h.manager.prompt("1", "frontend");
+  const run = h.manager.runIsolatedTask({ id: "daily", name: "Daily", prompt: "background", cwd: h.cwd, mode: "full", source: "scheduled", timeoutSeconds: 30 });
+  await until(() => h.subscription.requests.length === 1);
+  assert.equal(api.requests.length, 1); assert.equal(h.subscription.last.sessionId, api.last.sessionId);
+  h.subscription.chunk("collision", "cron only"); api.chunk("collision", "frontend only");
+  assert.equal(h.manager.snapshot("1").turn!.currentSegmentText, "frontend only");
+  const permission: PermissionRequest = { rpcId: "permission", sessionId: "collision", toolCall: { toolCallId: "tool", title: "execute", kind: "execute", rawInput: {} },
+    options: [{ optionId: "allow", name: "allow", kind: "allow_once" }] };
+  for (const handler of h.subscription.permissions) handler(permission);
+  for (const handler of api.permissions) handler({ ...permission, rpcId: "api-permission" });
+  assert.deepEqual(h.subscription.permissionReplies, [["permission", { outcome: "selected", optionId: "allow" }]]);
+  const approval = h.events.find(e => e.kind === "approval"); assert.ok(approval?.kind === "approval");
+  await h.manager.approve("1", approval.approval.token, 0);
+  assert.deepEqual(api.permissionReplies, [["api-permission", { outcome: "selected", optionId: "allow" }]]);
+  const question: ElicitationRequest = { rpcId: "question", sessionId: "collision", mode: "form", message: "choose", requestedSchema: {
+    type: "object", properties: { choice: { type: "string", enum: ["yes", "no"] } }, required: ["choice"],
+  } };
+  for (const handler of h.subscription.questions) handler(question);
+  assert.deepEqual(h.subscription.questionReplies, [["question", { action: "decline" }]]);
+  assert.equal(h.events.filter(e => e.kind === "question").length, 0);
+  h.subscription.last.resolve({ stopReason: "end_turn" }); const result = await run;
+  assert.equal(result.text, "cron only"); assert.deepEqual(h.subscription.closed, ["collision"]);
+  await h.subscription.forceReset("offline"); assert.ok(h.manager.snapshot("1").turn); assert.equal(h.manager.snapshot("1").loaded, true);
+  await h.finish(api); assert.equal(h.rateEvents().length, 0);
+});
+
+test("background acquisition and an active cron do not block provider switching or consume API", async t => {
+  const h = fixture(t), gate = deferred<void>(); h.subscription.newGate = gate.promise;
+  const run = h.manager.runIsolatedTask({ id: "daily", name: "Daily", prompt: "background", cwd: h.cwd, mode: "full", source: "scheduled", timeoutSeconds: 30 });
+  await until(() => h.subscription.newCalls.length === 1); await h.manager.switchProvider("gemini_api");
+  gate.resolve(); await until(() => h.subscription.requests.length === 1);
+  assert.equal(h.api().requests.length, 0); await h.manager.switchProvider("subscription");
+  h.subscription.last.reject(new AcpRpcError(429, "rate_limited"));
+  assert.equal((await run).errorKind, "rate_limited"); assert.equal(h.rateEvents().length, 0);
+});
+
+test("handoff remains pending until its own onSent; steer and stale acknowledgements cannot consume it", async t => {
+  const h = fixture(t, { sessionInstructions: true });
+  await h.manager.prompt("1", "prior question"); await h.finish(h.subscription, "prior answer");
+  await h.manager.switchProvider("gemini_api"); const api = h.api(); api.autoAck = false;
+  await h.manager.prompt("1", "first"); const first = api.last;
+  assert.ok(text(first.content).includes(handoff)); assert.match(text(first.content), /Telegram Bridge Session Instructions/);
+  assert.match(text(first.content), /prior question/); assert.match(text(first.content), /prior answer/);
+  await h.manager.prompt("1", "steer"); const steer = api.last; assert.equal(text(steer.content), "steer"); steer.ack();
+  first.reject(new Error("unsent")); steer.resolve({ stopReason: "end_turn" }); await flush();
+  await h.manager.prompt("1", "second attempt"); const second = api.last; assert.ok(text(second.content).includes(handoff));
+  first.ack(); assert.equal(h.manager.snapshot("1").state.sessionInstructionsPending, true);
+  second.ack(); second.ack(); assert.equal(h.manager.snapshot("1").state.sessionInstructionsPending, undefined);
+  await h.finish(api); await h.manager.prompt("1", "next"); assert.equal(text(api.last.content), "next"); await h.finish(api);
+  assert.doesNotMatch(readFileSync(h.stateFile, "utf8"), /handoffPending|turnInput|inputRevision|prior question/);
+});
+
+test("retry atomically switches once, preserves images, excludes failed archive turn and injects handoff only once", async t => {
+  const h = fixture(t);
+  await h.manager.prompt("1", "prior user"); await h.finish(h.subscription, "prior response");
+  await h.manager.submitBatch("1", { images: [{ data: Buffer.from("synthetic-image"), mimeType: "image/png" }], documents: [], text: "failed user" });
+  const original = h.subscription.last.content;
+  h.subscription.chunk(h.subscription.last.sessionId, "⚠ agent executor error: 429 quota exceeded");
+  h.subscription.last.resolve({ stopReason: "end_turn" }); await flush();
+  assert.equal(h.manager.canRetryLastFailed("1"), true);
+  const retry = h.manager.retryLastFailed("1");
+  await assert.rejects(h.manager.retryLastFailed("1"), ui(UiErrorCode.ProviderChanged)); await retry;
+  const content = h.api().last.content, rendered = text(content);
+  assert.ok(Array.isArray(content) && Array.isArray(original));
+  assert.deepEqual(content.filter(b => b.type === "image"), original.filter(b => b.type === "image"));
+  assert.ok(rendered.includes(handoff)); assert.match(rendered, /prior user/); assert.match(rendered, /prior response/);
+  assert.equal(rendered.split("failed user").length, 2); assert.doesNotMatch(rendered, /agent executor error/);
+  assert.equal(h.manager.canRetryLastFailed("1"), false); await h.finish(h.api());
+  await h.manager.prompt("1", "next"); assert.equal(text(h.api().last.content), "next"); await h.finish(h.api());
+});
+
+for (const kind of ["rpc429", "text429", "resource", "weekly", "rpc503", "text503", "ordinary"] as const) test("rate-limit classification: " + kind, async t => {
+  const h = fixture(t); await h.manager.prompt("1", "request");
+  const rpc = kind.startsWith("rpc"), limited = ["rpc429", "text429", "resource", "weekly"].includes(kind);
+  if (rpc) h.subscription.last.reject(new AcpRpcError(kind === "rpc429" ? 429 : 503, kind === "rpc429" ? "rate_limited" : "overloaded"));
+  else {
+    const body = { text429: "⚠ agent executor error: 429 quota exceeded", resource: "⚠ agent executor error: RESOURCE_EXHAUSTED", weekly: "⚠ agent executor error: weekly limit reached",
+      text503: "⚠ agent executor error: 503 overloaded", ordinary: "HTTP 429 and rate limit are topics we can discuss." };
+    h.subscription.chunk(h.subscription.last.sessionId, body[kind as keyof typeof body]); h.subscription.last.resolve({ stopReason: "end_turn" });
+  }
+  await flush(); assert.equal(h.rateEvents().length, limited ? 1 : 0); assert.equal(h.manager.canRetryLastFailed("1"), limited);
+  if (limited) {
+    const event = h.rateEvents()[0]!; assert.equal(event.hadToolCalls, false);
+    assert.equal(h.manager.isRateLimitCurrent("1", event.revision), true); assert.equal(h.manager.isRateLimitCurrent("2", event.revision), false);
+  }
+  assert.equal(h.apis.length, 0, "rate limiting never silently creates or switches to API");
+});
+
+for (const status of ["completed", "failed", "in_progress", "cancelled"] as const) test("any tool execution prevents automatic replay: " + status, async t => {
+  const h = fixture(t); await h.manager.prompt("1", "request");
+  h.subscription.update(h.subscription.last.sessionId, { sessionUpdate: "tool_call", toolCallId: "tool", title: "synthetic tool", status });
+  h.subscription.last.reject(new AcpRpcError(429, "rate_limited")); await flush();
+  assert.equal(h.rateEvents()[0]!.hadToolCalls, true); assert.equal(h.manager.canRetryLastFailed("1"), false);
+  assert.equal(h.manager.isRateLimitCurrent("1", h.rateEvents()[0]!.revision), true);
+  await assert.rejects(h.manager.retryLastFailed("1"), ui(UiErrorCode.ProviderChanged)); assert.equal(h.apis.length, 0);
+});
+
+test("new input immediately invalidates old rate-limit revision and retry before queued acquisition", async t => {
+  const h = fixture(t), event = await h.fail(); const gate = deferred<void>(); h.subscription.ensureGate = gate.promise;
+  const next = h.manager.prompt("1", "new input");
+  assert.equal(h.manager.isRateLimitCurrent("1", event.revision), false); assert.equal(h.manager.canRetryLastFailed("1"), false);
+  await assert.rejects(h.manager.retryLastFailed("1"), ui(UiErrorCode.ProviderChanged)); gate.resolve(); await next; await h.finish();
+});
+
+test("retry cache expires at 15 minutes and never persists input to state", async t => {
+  let now = Date.now(); t.mock.method(Date, "now", () => now);
+  const h = fixture(t); await h.fail("1", "private retry payload");
+  now += 15 * 60_000 - 1; assert.equal(h.manager.canRetryLastFailed("1"), true);
+  now++; assert.equal(h.manager.canRetryLastFailed("1"), false);
+  await assert.rejects(h.manager.retryLastFailed("1"), ui(UiErrorCode.ProviderChanged));
+  assert.doesNotMatch(readFileSync(h.stateFile, "utf8"), /private retry payload|expiresAt|turnInput/);
+});
+
+test("new input during retry prewarm cannot replay the consumed old request", async t => {
+  const h = fixture(t), gate = deferred<void>(); await h.fail();
+  const ensure = FakeClient.prototype.ensureConnected;
+  t.mock.method(FakeClient.prototype, "ensureConnected", async function(this: FakeClient) {
+    if (this.api) await gate.promise;
+    await ensure.call(this);
+  });
+  const retry = h.manager.retryLastFailed("1"); await until(() => h.apis.length === 1);
+  await assert.rejects(h.manager.prompt("1", "new intent during switch"), ui(UiErrorCode.ProviderSwitching));
+  const rejected = assert.rejects(retry, ui(UiErrorCode.ProviderChanged)); gate.resolve(); await rejected;
+  assert.equal(h.api().requests.length, 0); assert.equal(h.manager.canRetryLastFailed("1"), false);
+});
+
+test("new input while retry acquires its API session wins over stale replay", async t => {
+  const h = fixture(t), gate = deferred<void>(); await h.fail();
+  const create = FakeClient.prototype.newSession;
+  let entered = false;
+  t.mock.method(FakeClient.prototype, "newSession", async function(this: FakeClient, cwd: string) {
+    if (this.api) { entered = true; await gate.promise; }
+    return create.call(this, cwd);
+  });
+  const retry = h.manager.retryLastFailed("1"); await until(() => entered);
+  const newer = h.manager.prompt("1", "new intent during acquisition");
+  const rejected = assert.rejects(retry, ui(UiErrorCode.ProviderChanged)); gate.resolve(); await rejected; await newer;
+  assert.equal(h.api().requests.length, 1); assert.ok(text(h.api().last.content).endsWith("new intent during acquisition"));
+  await h.finish(h.api());
+});
+
+test("rate-limit cache TTL starts at failure and idle timer releases expired payloads", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
+  const h = fixture(t); await h.manager.prompt("1", "long running request");
+  t.mock.timers.tick(16 * 60_000);
+  h.subscription.last.reject(new AcpRpcError(429, "rate_limited")); await flush();
+  assert.equal(h.manager.canRetryLastFailed("1"), true);
+  assert.equal(h.manager["failedInputs"].size, 1);
+  t.mock.timers.tick(15 * 60_000);
+  assert.equal(h.manager["failedInputs"].size, 0, "idle pruning must release memory without another user event");
+  assert.equal(h.manager.canRetryLastFailed("1"), false);
+});
+
+test("retry cache capacity is 64 chats with oldest eviction", async t => {
+  const h = fixture(t, { historyArchiveEnabled: false });
+  for (let i = 1; i <= 65; i++) await h.fail(String(i));
+  assert.equal(h.manager["failedInputs"].size, 64); assert.equal(h.manager.canRetryLastFailed("1"), false);
+  assert.equal(h.manager.canRetryLastFailed("2"), true); assert.equal(h.manager.canRetryLastFailed("65"), true);
+});
+
+test("oversized inputs and steered turns cannot be automatically retried", async t => {
+  const h = fixture(t, { historyArchiveEnabled: false }); await h.fail("1", "x".repeat(10 * 1024 * 1024 + 1));
+  assert.equal(h.manager.canRetryLastFailed("1"), false);
+  await h.manager.prompt("1", "first"); const first = h.subscription.last;
+  await h.manager.prompt("1", "steer");
+  first.reject(new AcpRpcError(429, "rate_limited")); h.subscription.last.resolve({ stopReason: "end_turn" }); await flush();
+  assert.equal(h.manager.canRetryLastFailed("1"), false);
+});
+
+test("switch-only and session changes invalidate old confirmation revisions", async t => {
+  const h = fixture(t); const first = await h.fail();
+  await h.manager.newSession("1"); assert.equal(h.manager.isRateLimitCurrent("1", first.revision), false);
+  const second = await h.fail(); await h.manager.switchProvider("gemini_api");
+  assert.equal(h.manager.isRateLimitCurrent("1", second.revision), false);
+  await h.manager.switchProvider("subscription"); assert.equal(h.manager.isRateLimitCurrent("1", second.revision), false);
+  assert.equal(h.manager.canRetryLastFailed("1"), false);
+});
+
+test("an unloaded persisted subscription chat starts fresh after global API switch", async t => {
+  const h = fixture(t, {}, cwd => ({ version: 1, chats: { "2": chat(cwd, { activeSessionId: "old-sub" }) } }));
+  await h.manager.switchProvider("gemini_api"); await h.manager.ensureSession("2");
+  assert.deepEqual(h.api().resumed, []); assert.equal(h.api().newCalls.length, 1);
+  assert.equal(h.store.get("2")!.activeSessionProvider, "gemini_api");
+});
+
+test("listed session provenance rejects stale cross-provider resume even when IDs collide", async t => {
+  const h = fixture(t); h.subscription.fixedId = "same-id"; await h.manager.ensureSession("1");
+  const oldSubscription = (await h.manager.listSessions("1"))[0]!;
+  const resolvedSubscription = await h.manager.resolveSession("1", "same-id");
+  await h.manager.switchProvider("gemini_api"); h.api().fixedId = "same-id"; await h.manager.ensureSession("1");
+  await assert.rejects(h.manager.resumeSession("1", oldSubscription), ui(UiErrorCode.ProviderChanged));
+  await assert.rejects(h.manager.resumeSession("1", resolvedSubscription), ui(UiErrorCode.ProviderChanged));
+  assert.deepEqual(h.api().resumed, []);
+  const currentApi = (await h.manager.listSessions("1"))[0]!;
+  assert.equal((await h.manager.resolveSession("1", "1", [currentApi])), currentApi);
+  await h.manager.resumeSession("1", currentApi); assert.deepEqual(h.api().resumed, ["same-id"]);
+  await h.manager.switchProvider("subscription");
+  await assert.rejects(h.manager.resumeSession("1", currentApi), ui(UiErrorCode.ProviderChanged));
+  await h.manager.resumeSession("1", oldSubscription); assert.deepEqual(h.subscription.resumed, ["same-id"]);
+});
+
+test("unowned API resume candidates require a match in the current provider's session list", async t => {
+  const h = fixture(t); await h.manager.ensureSession("1"); const oldId = h.manager.snapshot("1").state.activeSessionId!;
+  await h.manager.switchProvider("gemini_api");
+  await assert.rejects(h.manager.resumeSession("1", { sessionId: oldId }), ui(UiErrorCode.ProviderChanged));
+  assert.deepEqual(h.api().resumed, []);
+  const session = await h.api().newSession(h.cwd);
+  await h.manager.resumeSession("1", { sessionId: session.sessionId });
+  assert.deepEqual(h.api().resumed, [session.sessionId]);
+});
+
+test("configuration replay is an acquisition barrier until its refreshed options are committed", async t => {
+  const h = fixture(t), gate = deferred<void>();
+  h.store.set("1", chat(h.cwd, { preferredModel: "sub-preferred" }));
+  const set = h.subscription.setConfigOption.bind(h.subscription); let entered = false;
+  t.mock.method(h.subscription, "setConfigOption", async (...args: Parameters<typeof set>) => {
+    entered = true; await gate.promise; return set(...args);
+  });
+  const open = h.manager.ensureSession("1"); await until(() => entered);
+  await assert.rejects(h.manager.switchProvider("gemini_api"), ui(UiErrorCode.TaskRunning));
+  gate.resolve(); await open; await h.manager.switchProvider("gemini_api");
+});
+
+test("disabled fallback and API failures never advertise subscription retry", async t => {
+  const h = fixture(t, { geminiFallbackApiKey: undefined }); await h.fail();
+  assert.equal(h.rateEvents().length, 0); assert.equal(h.manager.canRetryLastFailed("1"), false);
+  const enabled = fixture(t); await enabled.manager.switchProvider("gemini_api"); await enabled.manager.prompt("1", "API request");
+  enabled.api().last.reject(new AcpRpcError(429, "rate_limited")); await flush();
+  assert.equal(enabled.rateEvents().length, 0); assert.equal(enabled.manager.canRetryLastFailed("1"), false);
+});

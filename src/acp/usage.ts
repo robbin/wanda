@@ -2,6 +2,7 @@ import { spawn, type ChildProcessByStdio } from "node:child_process";
 import type { Readable } from "node:stream";
 import { z } from "zod";
 import { stopProcessGroup } from "./process-group.js";
+import { sanitizeChildEnv } from "../config.js";
 import { redact } from "../logger.js";
 import { t, type Locale, type MessageKey } from "../i18n.js";
 
@@ -26,8 +27,8 @@ const usageSchema = z.object({ status: z.literal("SUCCESS"), command: z.object({
   groups: z.array(z.object({ id: z.string().nullish(), name: z.string().nullish(), buckets: z.array(bucketSchema) })),
 }) }) });
 export type UsageResult =
-  | { kind: "success"; groups: Array<{ name?: string; buckets: Array<{
-    window: string; remaining?: number; reset?: string; disabled: boolean;
+  | { kind: "success"; groups: Array<{ id?: string; name?: string; buckets: Array<{
+    id?: string; window: string; remaining?: number; reset?: string; disabled: boolean;
   }> }> }
   | { kind: "error"; code: UsageFailureCode };
 export function parseUsage(output: string): UsageResult {
@@ -36,16 +37,63 @@ export function parseUsage(output: string): UsageResult {
   const parsed = usageSchema.safeParse(raw);
   if (!parsed.success) return { kind: "error", code: classify(output) };
   // Only validated, bounded display fields escape this parser, never raw output.
-  const clean = (value: string, max: number) => redact(value).replace(/[\r\n]/g, " ").slice(0, max);
+  const clean = (value: string, max: number) => redact(value).replace(/[\x00-\x1f\x7f-\x9f]/g, " ").slice(0, max);
   return { kind: "success", groups: parsed.data.command.data.groups.map(group => ({
+    id: group.id == null ? undefined : clean(group.id, 120),
     name: group.name == null && group.id == null ? undefined : clean(group.name ?? group.id!, 120),
     buckets: group.buckets.map(bucket => {
       const date = bucket.reset_time ? Date.parse(bucket.reset_time) : NaN;
-      return { window: clean(bucket.window, 40), remaining: bucket.remaining_fraction ?? undefined,
+      return { id: bucket.id == null ? undefined : clean(bucket.id, 120),
+        window: clean(bucket.window, 40), remaining: bucket.remaining_fraction ?? undefined,
         reset: Number.isFinite(date) && date > 0 ? new Date(date).toISOString() : undefined, disabled: bucket.disabled === true };
     }),
   })) };
 }
+export interface GeminiQuotaSummary { remaining?: number; reset?: string; disabled: boolean }
+export interface GeminiWeeklyQuotaInspection {
+  status: "exhausted" | "available" | "unknown";
+  remaining?: number; reset?: string; fiveHour?: GeminiQuotaSummary;
+}
+/** IDs take precedence; never confuse third-party or short-window quota with Gemini weekly. */
+export function inspectGeminiWeeklyQuota(result: UsageResult): GeminiWeeklyQuotaInspection {
+  if (result.kind !== "success") return { status: "unknown" };
+  const find = (id: string, window: string) => {
+    const exact = result.groups.flatMap(group => group.buckets.filter(bucket => bucket.id === id));
+    if (exact.length) return exact.length === 1 ? exact[0] : undefined;
+    const legacy = result.groups.filter(group => /gemini/i.test(group.name ?? group.id ?? ""))
+      .flatMap(group => group.buckets.filter(bucket => !bucket.id && bucket.window === window));
+    return legacy.length === 1 ? legacy[0] : undefined;
+  };
+  const weekly = find("gemini-weekly", "weekly"), fiveHour = find("gemini-5h", "5h");
+  const status = weekly?.disabled || (weekly?.remaining !== undefined && Number.isFinite(weekly.remaining) && weekly.remaining <= 0)
+    ? "exhausted" : weekly?.remaining !== undefined && Number.isFinite(weekly.remaining) && weekly.remaining > 0
+      ? "available" : "unknown";
+  return { status, ...(weekly ? { remaining: weekly.remaining, reset: weekly.reset } : {}),
+    ...(fiveHour ? { fiveHour: { remaining: fiveHour.remaining, reset: fiveHour.reset, disabled: fiveHour.disabled } } : {}) };
+}
+export const GEMINI_QUOTA_CACHE_MS = 60000;
+/** Share one instance across the bot. Failed probes coalesce but are not cached. */
+export class GeminiWeeklyQuotaProbe {
+  private inFlight?: Promise<GeminiWeeklyQuotaInspection>;
+  private cached?: { value: GeminiWeeklyQuotaInspection; until: number };
+  private readonly now: () => number;
+  private readonly ttlMs: number;
+  constructor(private readonly query: () => Promise<UsageResult>, options: { ttlMs?: number; now?: () => number } = {}) {
+    this.now = options.now ?? (() => performance.now());
+    this.ttlMs = options.ttlMs ?? GEMINI_QUOTA_CACHE_MS;
+  }
+  probe(): Promise<GeminiWeeklyQuotaInspection> {
+    if (this.inFlight) return this.inFlight;
+    if (this.cached && this.now() < this.cached.until) return Promise.resolve(this.cached.value);
+    this.inFlight = Promise.resolve().then(this.query).then(result => {
+      const value = inspectGeminiWeeklyQuota(result);
+      if (result.kind === "success") this.cached = { value, until: this.now() + this.ttlMs };
+      return value;
+    }, (): GeminiWeeklyQuotaInspection => ({ status: "unknown" })).finally(() => { this.inFlight = undefined; });
+    return this.inFlight;
+  }
+}
+
 export function formatUsageResult(result: UsageResult, locale: Locale = "en"): string {
   if (result.kind === "error") return t(locale, failureKeys[result.code] ?? "usageFailed");
   if (!result.groups.length) return t(locale, "usageEmpty");
@@ -73,7 +121,7 @@ export async function queryUsage(binary: string, dependencies: UsageDependencies
   let answer: UsageResult;
   try {
     if (dependencies.signal?.aborted) throw new UsageFailure("failed");
-    const env = { ...process.env }; delete env.TELEGRAM_BOT_TOKEN; delete env.TELEGRAM_ALLOWED_USER_IDS;
+    const env = sanitizeChildEnv();
     child = (dependencies.spawn ?? ((command, args, options) => spawn(command, args, options)))(
       binary, ["-p", "/usage", "--output-format", "json"], { detached: true, stdio: ["ignore", "pipe", "pipe"], env });
     const { stdout, stderr, code } = await new Promise<{ stdout: string; stderr: string; code: number | null }>((resolve, reject) => {

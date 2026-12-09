@@ -98,7 +98,7 @@ test("legacy non-threaded private chats retain key 1 and version 1 without threa
   await h.ui.dispose();
   const state = JSON.parse(readFileSync(h.stateFile, "utf8"));
   assert.equal(state.version, 1); assert.deepEqual(Object.keys(state.chats), ["1"]);
-  assert.ok(h.events.every(e => e.chatKey === "1"));
+  assert.ok(h.events.every(e => "chatKey" in e && e.chatKey === "1"));
   for (const call of h.calls.filter(c => "chat_id" in c.payload)) assertRoute(call);
   const legacy = new StateStore(h.stateFile);
   assert.deepEqual(legacy.get("1"), h.store.get("1"));
