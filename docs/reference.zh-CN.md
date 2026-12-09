@@ -38,14 +38,14 @@ Wanda 用 `-e` 追加极薄零依赖扩展（`src/backend/pi-extension.ts` → `
 
 已识别免审只读/编排工具包括原生 `read/grep/find/ls`、`codemode`/`tool_search`（QuickJS 沙箱／工具发现，无直接 FS/OS/网络权限，所有嵌套 `tools.<name>()` 仍会重新进入 `tool_call` 逐项校验）及 Pi MCP 精确全名 `mcp__wanda_brain__memory_read`、`mcp__wanda_brain__session_search`、`mcp__wanda_brain__knowledge_search`（Pi 将 `wanda-brain` 的 `-` 归一为 `_`，不按后缀宽松匹配）。`mcp__wanda_brain__memory_write` 与未知工具不属只读。
 
-| 交互模式 | 只读与 `codemode`/`tool_search` | 普通 `write`/`edit` | 普通 `bash` | 敏感写入 / 破坏性或敏感 `bash` / `memory_write` | 未知工具 |
-| --- | --- | --- | --- | --- | --- |
-| `default` | 放行 | 放行 | 放行 | 仅单次审批 | 审批 |
-| `accept-edits` | 放行 | 放行 | 审批 | 仅单次审批 | 审批 |
-| `auto` | 放行 | 放行 | 放行 | 放行 | 放行 |
-| `plan` | 放行（嵌套变更仍拒绝） | 拒绝 | 拒绝 | 拒绝 | 拒绝 |
+| 交互模式 | 只读与 `codemode`/`tool_search` | `wanda-brain` `memory_write` | 普通 `write`/`edit` | 普通 `bash` | 敏感写入（含直接改 `MEMORY.md`）/ 破坏性或敏感 `bash` | 未知工具 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `default` | 放行 | 放行 | 放行 | 放行 | 仅单次审批 | 审批 |
+| `accept-edits` | 放行 | 仅单次审批 | 放行 | 审批 | 仅单次审批 | 审批 |
+| `auto` | 放行 | 放行 | 放行 | 放行 | 放行 | 放行 |
+| `plan` | 放行（嵌套变更仍拒绝） | 拒绝 | 拒绝 | 拒绝 | 拒绝 | 拒绝 |
 
-审批卡片提供 `allow_once` 和 `deny`，适用工具另有 `allow_session`。会话授权按工具名覆盖后续不同参数，不只针对已审阅的单次调用，须审慎选择；`memory_write` 仅可单次批准。模式切换（含重选同一模式）及会话开始/关闭清除授权。扩展以 `'[WANDA_APPROVAL] ' + JSON.stringify({ toolName, summary })` 标识审批 select，summary 仅限 `command`、`path`、`file_path`、`cwd`、`url` 自有字符串字段，不调用 getter，不序列化对象或继承字段。卡片展示有界清洗脱敏摘要，不携带任意原始输入或文件正文；含糊/敏感字段可整段遮蔽，脱敏不保证识别任意密钥。
+审批卡片提供 `allow_once` 和 `deny`，适用工具另有 `allow_session`。会话授权按工具名覆盖后续不同参数，不只针对已审阅的单次调用，须审慎选择；`accept-edits` 下的 `memory_write` 与敏感写入/敏感命令仅可单次批准。模式切换（含重选同一模式）及会话开始/关闭清除授权。扩展以 `'[WANDA_APPROVAL] ' + JSON.stringify({ toolName, summary })` 标识审批 select，summary 仅限 `command`、`path`、`file_path`、`cwd`、`url` 自有字符串字段，不调用 getter，不序列化对象或继承字段。卡片展示有界清洗脱敏摘要，不携带任意原始输入或文件正文；含糊/敏感字段可整段遮蔽，脱敏不保证识别任意密钥。
 
 隔离 Pi 任务优先执行更严规则：`full` 映射 `auto`，最终为 `auto` 时放行工具，其余模式全部拒绝，包含 `read` 与只读 MCP。所有隔离模式拒绝交互提问。任务定义审批仍是独立门槛，preflight 仍独立授权执行本地代码，不因工具模式而变为沙箱。
 

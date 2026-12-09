@@ -77,7 +77,7 @@ for (const mode of APPROVAL_MODES) {
       const h = harness({ WANDA_PI_APPROVAL_MODE: mode });
       const implicit = mode === "auto" || readTools.includes(name)
         || ((mode === "default" || mode === "accept-edits") && writeTools.includes(name))
-        || (mode === "default" && shellTools.includes(name));
+        || (mode === "default" && (shellTools.includes(name) || name === "mcp__wanda_brain__memory_write"));
       assert.deepEqual(await h.call(name, { command: "ls", path: "src/app.ts" }, hasUI),
         implicit ? undefined : mode === "plan" ? planDenied : denied, `${name}, hasUI=${hasUI}`);
       assert.equal(h.prompts.length, !implicit && mode !== "plan" && hasUI ? 1 : 0, name);
@@ -101,11 +101,12 @@ test("default mode gates sensitive writes and destructive/sensitive commands wit
   assert.equal(await h.call("edit", { file_path: "/work/src/index.ts" }), undefined);
   assert.equal(await h.call("bash", { command: "ls -la /work && git status && pi --version" }), undefined);
   assert.equal(await h.call("bash", { command: "curl -s http://127.0.0.1:9222/json/version" }), undefined);
+  assert.equal(await h.call("mcp__wanda_brain__memory_write", { op: "add", text: "note" }), undefined);
   assert.equal(h.prompts.length, 0);
 
-  // Sensitive file writes prompt with once-only options (no allow_session).
+  // Sensitive file writes (including bypassing memory_write via write/edit on MEMORY.md) prompt with once-only options.
   for (const path of ["/work/.env", "/work/.env.local", "/Users/u/.ssh/config", "/Users/u/.pi/agent/auth.json",
-    "/Users/u/.wanda/state/state.json", "/work/schedules.json", "/etc/hosts", "/Users/u/.zshrc", "/work/tls.pem", undefined]) {
+    "/Users/u/.wanda/state/state.json", "/work/schedules.json", "/work/MEMORY.md", "MEMORY.md", "/etc/hosts", "/Users/u/.zshrc", "/work/tls.pem", undefined]) {
     const t = harness({ WANDA_PI_APPROVAL_MODE: "default" });
     t.choose("allow_session");
     assert.deepEqual(await t.call("write", path ? { path } : {}), denied, String(path));
@@ -169,8 +170,17 @@ test("hyphenated tool names are preserved in metadata and session grants", async
   assert.deepEqual(await h.call("mcp__other_server__custom_tool"), denied);
 });
 
-test("memory_write only offers once/deny and never accepts a forged session grant", async () => {
-  for (const mode of ["default", "accept-edits"]) for (const name of ["mcp__wanda_brain__memory_write", "memory_write"]) {
+test("memory_write passes in default, stays blocked in plan, and stays once/deny in accept-edits (or bare name)", async () => {
+  const def = harness({ WANDA_PI_APPROVAL_MODE: "default" });
+  assert.equal(await def.call("mcp__wanda_brain__memory_write"), undefined);
+  assert.equal(def.prompts.length, 0);
+  const plan = harness({ WANDA_PI_APPROVAL_MODE: "plan" });
+  assert.deepEqual(await plan.call("mcp__wanda_brain__memory_write"), planDenied);
+  for (const [mode, name] of [
+    ["default", "memory_write"],
+    ["accept-edits", "mcp__wanda_brain__memory_write"],
+    ["accept-edits", "memory_write"],
+  ] as const) {
     const h = harness({ WANDA_PI_APPROVAL_MODE: mode });
     h.choose("allow_session"); assert.deepEqual(await h.call(name), denied);
     h.choose("allow_once"); assert.equal(await h.call(name), undefined);

@@ -51,6 +51,7 @@ const SENSITIVE_PATH_PATTERN = new RegExp([
   String.raw`(?:^|/)(?:auth|mcp-auth|state|cron-state|cron-deliveries|cron-kv|restart-guard|review-state|review-proposals|skill-proposals|skill-ledger|skill-usage|schedules)\.json$`,
   String.raw`(?:^|/)\.wanda/(?:state|profiles/[^/]+/state)(?:/|$)`,
   String.raw`(?:^|/)pi-sessions(?:/|$)`,
+  String.raw`(?:^|/)MEMORY\.md$`,
   String.raw`(?:^|/)\.(?:zshrc|zprofile|zshenv|bashrc|bash_profile|profile|netrc|npmrc|pypirc)$`,
   String.raw`(?:^|/)(?:id_rsa|id_ed25519|id_ecdsa|credentials)(?:\.[^/]+)?$`,
   String.raw`\.(?:pem|key|p12|pfx)$`,
@@ -186,6 +187,7 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
     }
     if (mode === "auto" || READ_ONLY_TOOLS.has(event.toolName)) return;
     if (mode === "plan") return { block: true, reason: "Blocked in plan mode (read-only)." };
+    if (mode === "default" && event.toolName === MEMORY_WRITE) return;
     let onceOnly = event.toolName === MEMORY_WRITE || event.toolName === "memory_write";
     if (WRITE_TOOLS.has(event.toolName)) {
       const target = ownString(event.input, "path") ?? ownString(event.input, "file_path");

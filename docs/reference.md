@@ -38,14 +38,14 @@ Only non-ephemeral sessions explicitly load `<DEFAULT_CWD>/.agents/skills`, inde
 
 Recognized auto-allowed read/orchestration tools are native `read/grep/find/ls`, `codemode`/`tool_search` (QuickJS sandbox / discovery with zero direct OS/FS/network access; every nested `tools.<name>()` call still enters `tool_call` individually), and exact Pi MCP names `mcp__wanda_brain__memory_read`, `mcp__wanda_brain__session_search`, `mcp__wanda_brain__knowledge_search` (Pi normalizes `-` to `_` in `wanda-brain` → `wanda_brain`; no suffix matching). `mcp__wanda_brain__memory_write` and unknown tools are not read-only.
 
-| Interactive mode | Reads & `codemode`/`tool_search` | Ordinary `write`/`edit` | Ordinary `bash` | Sensitive writes / destructive or sensitive `bash` / `memory_write` | Unknown tools |
-| --- | --- | --- | --- | --- | --- |
-| `default` | Allow | Allow | Allow | Ask (once-only) | Ask |
-| `accept-edits` | Allow | Allow | Ask | Ask (once-only) | Ask |
-| `auto` | Allow | Allow | Allow | Allow | Allow |
-| `plan` | Allow (nested mutations denied) | Deny | Deny | Deny | Deny |
+| Interactive mode | Reads & `codemode`/`tool_search` | `wanda-brain` `memory_write` | Ordinary `write`/`edit` | Ordinary `bash` | Sensitive writes (incl. direct `MEMORY.md`) / destructive or sensitive `bash` | Unknown tools |
+| --- | --- | --- | --- | --- | --- | --- |
+| `default` | Allow | Allow | Allow | Allow | Ask (once-only) | Ask |
+| `accept-edits` | Allow | Ask (once-only) | Allow | Ask | Ask (once-only) | Ask |
+| `auto` | Allow | Allow | Allow | Allow | Allow | Allow |
+| `plan` | Allow (nested mutations denied) | Deny | Deny | Deny | Deny | Deny |
 
-Approval cards offer `allow_once` and `deny`, with `allow_session` for eligible tools. Session grants cover that tool name with future arguments, not just the reviewed invocation; use them carefully. `memory_write` remains once-only. Mode changes (including reselecting the same mode) and session start/shutdown clear grants. The extension marks approval selects with `'[WANDA_APPROVAL] ' + JSON.stringify({ toolName, summary })`; summary fields are limited to own string properties `command`, `path`, `file_path`, `cwd`, `url`, without invoking getters or serializing objects/inherited properties. Cards show bounded, sanitized summaries rather than arbitrary raw input or file contents. Ambiguous/sensitive fields may be fully masked; redaction is not a guarantee of detecting arbitrary secrets.
+Approval cards offer `allow_once` and `deny`, with `allow_session` for eligible tools. Session grants cover that tool name with future arguments, not just the reviewed invocation; use them carefully. `memory_write` in `accept-edits`, sensitive writes and sensitive commands remain once-only. Mode changes (including reselecting the same mode) and session start/shutdown clear grants. The extension marks approval selects with `'[WANDA_APPROVAL] ' + JSON.stringify({ toolName, summary })`; summary fields are limited to own string properties `command`, `path`, `file_path`, `cwd`, `url`, without invoking getters or serializing objects/inherited properties. Cards show bounded, sanitized summaries rather than arbitrary raw input or file contents. Ambiguous/sensitive fields may be fully masked; redaction is not a guarantee of detecting arbitrary secrets.
 
 Isolated Pi tasks apply a stricter rule first: `full` maps to `auto`; effective `auto` allows tools, while every non-auto mode denies all tools, including `read` and read-only MCP. All isolated modes reject interactive questions. Schedule-definition approval remains a separate requirement; preflight still authorizes local code execution independently of tool mode.
 

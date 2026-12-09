@@ -41,14 +41,14 @@ Step 2：极薄零依赖 Pi 扩展、Wanda MCP、审批/elicitation、只读 Rev
 
 交互会话的免审只读集合包括原生 `read/grep/find/ls`、QuickJS 沙箱/工具发现 `codemode/tool_search`（无直接 FS/OS/网络权限，所有嵌套 `tools.<name>()` 调用仍会重新进入 `tool_call` 逐项校验）及 Pi MCP 精确全名 `mcp__wanda_brain__memory_read`、`mcp__wanda_brain__session_search`、`mcp__wanda_brain__knowledge_search`（Pi 将 `wanda-brain` 的 `-` 归一为 `_`，不按后缀宽松匹配）。`mcp__wanda_brain__memory_write` 与未知工具不属只读。
 
-| 模式 | 只读与 `codemode`/`tool_search` | 普通 `write`/`edit` | 普通 `bash` | 敏感写入 / 破坏性或敏感 `bash` / `memory_write` | 未知工具 |
-| --- | --- | --- | --- | --- | --- |
-| `default` | 放行 | 放行 | 放行 | 仅单次审批 | 审批 |
-| `accept-edits` | 放行 | 放行 | 审批 | 仅单次审批 | 审批 |
-| `auto` | 放行 | 放行 | 放行 | 放行 | 放行 |
-| `plan` | 放行（嵌套变更仍拒绝） | 拒绝 | 拒绝 | 拒绝 | 拒绝 |
+| 模式 | 只读与 `codemode`/`tool_search` | `wanda-brain` `memory_write` | 普通 `write`/`edit` | 普通 `bash` | 敏感写入（含直接改 `MEMORY.md`）/ 破坏性或敏感 `bash` | 未知工具 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `default` | 放行 | 放行 | 放行 | 放行 | 仅单次审批 | 审批 |
+| `accept-edits` | 放行 | 仅单次审批 | 放行 | 审批 | 仅单次审批 | 审批 |
+| `auto` | 放行 | 放行 | 放行 | 放行 | 放行 | 放行 |
+| `plan` | 放行（嵌套变更仍拒绝） | 拒绝 | 拒绝 | 拒绝 | 拒绝 | 拒绝 |
 
-审批卡片提供 `allow_once`、`deny`，适用工具可另选 `allow_session`；会话授权按工具名放行，覆盖该工具后续不同参数，须审慎选择。`memory_write` 仅允许单次批准，不提供会话授权。模式切换（含重选同一模式）、会话开始/关闭清除临时授权，旧审批不能注入新授权。扩展以 `'[WANDA_APPROVAL] ' + JSON.stringify({ toolName, summary })` 作为 `select` 标题标识审批；`summary` 仅接受 `command`、`path`、`file_path`、`cwd`、`url` 白名单中的自有字符串字段，不调用 getter，不序列化对象或继承字段。卡片只显示有界清洗脱敏摘要，不携带文件正文或任意原始输入；敏感/含糊字段宁可整段遮蔽，脱敏仍不是任意密钥检测保证。
+审批卡片提供 `allow_once`、`deny`，适用工具可另选 `allow_session`；会话授权按工具名放行，覆盖该工具后续不同参数，须审慎选择。`accept-edits` 下的 `memory_write` 与敏感写入/敏感命令仅允许单次批准，不提供会话授权。模式切换（含重选同一模式）、会话开始/关闭清除临时授权，旧审批不能注入新授权。扩展以 `'[WANDA_APPROVAL] ' + JSON.stringify({ toolName, summary })` 作为 `select` 标题标识审批；`summary` 仅接受 `command`、`path`、`file_path`、`cwd`、`url` 白名单中的自有字符串字段，不调用 getter，不序列化对象或继承字段。卡片只显示有界清洗脱敏摘要，不携带文件正文或任意原始输入；敏感/含糊字段宁可整段遮蔽，脱敏仍不是任意密钥检测保证。
 
 隔离任务优先应用更严策略：`full` 映射 `auto`；最终模式为 `auto` 时放行工具，其余模式全部拒绝，包含 `read` 和上述只读 MCP，不能沿用交互只读豁免。所有隔离任务拒绝交互提问。任务定义审批仍独立存在，`preflight` 仍是显式授权的本地代码执行，不受工具模式伪装为沙箱。
 
