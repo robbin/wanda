@@ -9,6 +9,7 @@ import { canonicalPath, loadConfig, type Config } from "../config.js";
 import { checkBuiltinSkillManager, type BuiltinSkillManagerStatus } from "../bridge/skills.js";
 import { checkAgyVersion } from "../index.js";
 import { validateGeminiApiProfile } from "../acp/gemini-profile.js";
+import { guardProfileDirectory, readProfileEnv, requireProfile, type ProfileLayout } from "../profiles.js";
 
 const commands = ["doctor", "install", "uninstall", "start", "stop", "restart", "status", "logs"] as const;
 type Command = typeof commands[number];
@@ -64,6 +65,7 @@ export type Runner = (binary: string, args: string[], env: NodeJS.ProcessEnv) =>
 export interface Dependencies {
   platform: string; home: string; repoRoot: string; cwd: string; execPath: string; uid: number;
   env: NodeJS.ProcessEnv;
+  profile?: ProfileLayout;
   fs: Pick<typeof fs, "readdirSync" | "existsSync" | "readFileSync" | "statSync" | "realpathSync" | "mkdirSync" | "writeFileSync" | "chmodSync" | "rmSync" | "lstatSync" | "openSync" | "closeSync" | "fstatSync" | "fsyncSync" | "fchmodSync" | "renameSync" | "unlinkSync">;
   run: Runner;
   checkSkillManager?: (options: { defaultCwd: string; allowedRoots: string[]; stateFile: string }) => BuiltinSkillManagerStatus;
@@ -175,7 +177,7 @@ export function resolvePersistentNode(explicit: string | undefined, deps: Depend
 }
 export interface RenderOptions {
   label: string; nodePath: string; envFile: string; distEntry: string; repoRoot: string;
-  logFile: string; path: string[];
+  logFile: string; path: string[]; description?: string;
 }
 export function persistentPath(paths: string[]): string {
   return [...new Set(paths.filter(p => isAbsolute(p) && !isTransient(p)).map(clean))].join(":");
@@ -224,7 +226,7 @@ function systemdQuote(value: string, exec = false): string {
 export function renderSystemdUnit(o: RenderOptions): string {
   validateRender(o);
   return `[Unit]
-Description=Wanda
+Description=${clean(o.description ?? "Wanda").replace(/%/g, "%%")}
 After=network-online.target
 Wants=network-online.target
 
@@ -296,7 +298,8 @@ export async function runService(args: string[], deps = createDependencies()): P
     const o = parseArgs(args);
     if (!["darwin", "linux"].includes(deps.platform)) fail("Unsupported platform: only macOS (launchd) and Linux (systemd --user) are supported.");
     const mac = deps.platform === "darwin";
-    const label = validateLabel(o.label ?? (mac ? "com.wanda.service" : "wanda"));
+    if (deps.profile && (o.label || o.envFile)) fail("Profile routing cannot be combined with --label or --env-file.");
+    const label = validateLabel(deps.profile?.label ?? o.label ?? (mac ? "com.wanda.service" : "wanda"));
     const unit = label.endsWith(".service") ? label : label + ".service";
     const expand = (p: string) => resolve(deps.cwd, p === "~" ? deps.home : p.startsWith("~/") ? resolve(deps.home, p.slice(2)) : p);
     const wandaHome = deps.env.WANDA_HOME?.trim() ? expand(deps.env.WANDA_HOME.trim()) : resolve(deps.home, ".wanda");
@@ -304,13 +307,20 @@ export async function runService(args: string[], deps = createDependencies()): P
     const isFile = (path: string) => { try { return deps.fs.statSync(path).isFile(); } catch { return false; } };
     const defaultEnvFile = canonicalPath(deps.repoRoot) === canonicalPath(resolve(wandaHome, "app"))
       ? homeEnv : (isFile(repoEnv) ? repoEnv : isFile(homeEnv) ? homeEnv : repoEnv);
-    const envFile = expand(o.envFile ?? deps.env.WANDA_ENV_FILE?.trim() ?? defaultEnvFile);
-    const logFile = expand(o.logFile ?? resolve(deps.home, "Library/Logs", label + ".log"));
+    const envFile = expand(deps.profile?.envFile ?? o.envFile ?? deps.env.WANDA_ENV_FILE?.trim() ?? defaultEnvFile);
+    const logFile = expand(o.logFile ?? deps.profile?.logFile ?? resolve(deps.home, "Library/Logs", label + ".log"));
     const target = mac ? resolve(deps.home, "Library/LaunchAgents", label + ".plist")
       : resolve(deps.home, ".config/systemd/user", unit);
     const domain = `gui/${deps.uid}`, service = domain + "/" + label;
+    if (deps.profile && deps.profile.name !== "default") requireProfile(deps.profile, deps.fs);
     let parsed: NodeJS.ProcessEnv | undefined;
-    try { parsed = parseDotEnv(deps.fs.readFileSync(envFile, "utf8")); remember(parsed); } catch { /* Report below without raw errors. */ }
+    try {
+      parsed = deps.profile ? readProfileEnv(deps.profile, { fs: deps.fs }) : parseDotEnv(deps.fs.readFileSync(envFile, "utf8"));
+      remember(parsed);
+    } catch (error) {
+      if (deps.profile && (error as NodeJS.ErrnoException).code !== "ENOENT") fail("Unsafe or unreadable profile .env (details suppressed).");
+      // Missing config is reported by doctor/install; stopping/removing a service remains possible.
+    }
     const noSecrets = (values: string[]) => {
       if (values.some(value => [...secrets].some(secret => value.includes(secret)))) fail("A path or argument overlaps sensitive configuration; refusing to display or persist it.");
     };
@@ -412,7 +422,7 @@ export async function runService(args: string[], deps = createDependencies()): P
         ...(deps.env.PATH ?? "").split(":")].filter(p => isAbsolute(p) && !isTransient(p)).map(p => {
           try { return String(deps.fs.realpathSync(p)); } catch { return p; }
         });
-      const render = { label, nodePath: node.path, envFile, distEntry, repoRoot: deps.repoRoot, logFile, path: paths };
+      const render = { label, nodePath: node.path, envFile, distEntry, repoRoot: deps.repoRoot, logFile, path: paths, description: deps.profile?.description };
       noSecrets([node.path, distEntry, ...paths]);
       const content = mac ? renderLaunchdPlist(render) : renderSystemdUnit(render);
       if (o.dryRun) output.push(`Write (0644): ${target}\n${content}`);
@@ -433,6 +443,7 @@ export async function runService(args: string[], deps = createDependencies()): P
       }
       output.push("[OK] Install " + (o.dryRun ? "plan only" : "completed"));
     } else if (o.command === "uninstall") {
+      if (deps.profile && deps.fs.existsSync(target)) guardProfileDirectory(dirname(target), deps.fs);
       if (mac) plan("launchctl", ["bootout", service], true);
       else plan("systemctl", ["--user", "disable", "--now", unit]);
       if (o.dryRun) output.push(`Remove: ${target} (keep .env, state.json and logs)`);

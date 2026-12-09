@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import { attachBrainMcp, buildBrainMcp, type StdioMcpServer } from "./brain-mcp.js";
 import { readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
+import { dirname, resolve } from "node:path";
+import { readProfileEnv } from "../profiles.js";
 import { StringDecoder } from "node:string_decoder";
 import type { Readable, Writable } from "node:stream";
 import { loadBrainConfig, sanitizeChildEnv, type BrainConfig } from "../config.js";
@@ -220,6 +222,8 @@ export function parseProxyArgs(args: string[], env: NodeJS.ProcessEnv = process.
   let envFile = env.WANDA_ENV_FILE ?? env.AGY_BOT_ENV_FILE;
   const forwardArgs: string[] = [];
   for (let i = 0; i < args.length; i++) {
+    // End of Wanda options: preserve the delimiter and all following literal agy arguments.
+    if (args[i] === "--") { forwardArgs.push(...args.slice(i)); break; }
     if (args[i] !== "--env-file") { forwardArgs.push(args[i]!); continue; }
     const path = args[++i];
     if (!path || path.startsWith("--")) throw new Error("Missing --env-file path");
@@ -227,7 +231,9 @@ export function parseProxyArgs(args: string[], env: NodeJS.ProcessEnv = process.
   }
   const mergedEnv = { ...env };
   if (envFile) {
-    const fileEnv = parseEnv(readFileSync(envFile, "utf8"));
+    const fileEnv = env.WANDA_PROFILE
+      ? readProfileEnv({ profileDir: dirname(resolve(envFile)), envFile: resolve(envFile) })
+      : parseEnv(readFileSync(envFile, "utf8"));
     for (const [key, value] of Object.entries(fileEnv)) if (mergedEnv[key] === undefined) mergedEnv[key] = value;
   }
   return { forwardArgs, mergedEnv };

@@ -131,6 +131,13 @@ for (const platform of ["darwin", "linux"]) {
   });
 }
 
+test("systemd optional profile description preserves default, escapes specifiers and rejects directive injection", () => {
+  assert.match(renderSystemdUnit(renderOptions), /^Description=Wanda$/m);
+  assert.match(renderSystemdUnit({ ...renderOptions, description: "Wanda (writing)" }), /^Description=Wanda \(writing\)$/m);
+  assert.match(renderSystemdUnit({ ...renderOptions, description: "Wanda %h" }), /^Description=Wanda %%h$/m);
+  assert.throws(() => renderSystemdUnit({ ...renderOptions, description: "Wanda\nExecStart=unsafe" }), /control characters/);
+});
+
 test("systemd example is generic, complete, env-file only and contains no personal paths", () => {
   const unit = fs.readFileSync(resolve("scripts/wanda.service.example"), "utf8");
   for (const value of ["[Unit]", "Description=Wanda", "After=network-online.target", "Wants=network-online.target",

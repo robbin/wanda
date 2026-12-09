@@ -15,6 +15,7 @@ This document holds the full behavioral specifications, security boundaries, env
 - [Scheduled tasks and Heartbeat](#scheduled-tasks-and-heartbeat)
 - [Paseo / generic ACP shared-brain proxy](#paseo--generic-acp-shared-brain-proxy)
 - [Configuration](#configuration)
+- [Multi-profile Step 1](#multi-profile-step-1)
 - [Keep It Running](#keep-it-running)
 - [Security & Scope](#security--scope)
 
@@ -339,6 +340,51 @@ Guarded stall recovery is off by default: High / Extra High thinking can legitim
 
 This is a best-effort safety instruction, not an exactly-once execution guarantee: the bridge sees ACP activity, not the upstream SSE connection or external side effects. Review state before manually retrying.
 
+## Multi-profile Step 1
+
+One profile is one independent Node process, dotenv file, workspace, state directory (including Gemini API profile), user service and brain MCP configuration. All profiles share `<WANDA_HOME>/app`. This isolates runtime credentials, sessions, approvals and Cron, not OS filesystem access: processes still run as the same OS user.
+
+### Selection and layout
+
+- Global `-p <name>` / `--profile <name>` / `--profile=<name>` goes before the command and overrides `WANDA_PROFILE`. Empty or duplicate selectors are rejected.
+- Without either selector, legacy behavior is unchanged, including repository `.env` preference in source checkouts. Explicit `-p default` selects `<WANDA_HOME>/.env`.
+- Named profiles live at `<WANDA_HOME>/profiles/<name>/{.env,workspace/,state/}`. `WANDA_HOME` defaults to `~/.wanda`.
+- Names match `^[a-z0-9][a-z0-9_-]{0,31}$`. Reserved: `default`, `all`, `app`, `bin`, `state`, `workspace`, `profiles`, `shared`. These cannot be created or removed as named profiles.
+- Selecting a missing named profile fails with a `wanda profile create <name>` hint. Selection cannot be combined with explicit `--env-file` / `--env-file=` options before `--` (including in `acp-proxy`), service `--all` (including `gateway` / `service` aliases), or a service `--label` override. Brain subcommands retain their own `--all`: `wanda -p writing skills proposals --all` and `wanda -p writing review list --all` are valid. History terms after `--`, such as `wanda -p writing history search -- --env-file`, are literal; the proxy likewise preserves `--` and all following arguments for `agy` without treating them as Wanda options.
+- Routing covers services, `run`, `init`, `history`, `memory`, `review`, `skills`, and `acp-proxy`. `version` shows the selected profile and dotenv path. The proxy receives `WANDA_ENV_FILE`; global selectors never reach `agy`.
+- `wanda mcp` rejects explicit `-p`, ignores `WANDA_PROFILE`, and never loads dotenv: only explicit brain environment is accepted. Profile lifecycle commands manage the whole installation, independent of `WANDA_PROFILE`.
+
+| Profile | launchd label / log basename | systemd unit | Description |
+| --- | --- | --- | --- |
+| default | `com.wanda.service` / `com.wanda.service.log` | `wanda.service` | Wanda |
+| writing | `com.wanda.service.writing` / `com.wanda.service.writing.log` | `wanda-writing.service` | Wanda (writing) |
+
+macOS logs are under `~/Library/Logs/`; plist files under `~/Library/LaunchAgents/`. Linux units use `~/.config/systemd/user/` and the user journal. Service files contain only `node --env-file=<profileDir>/.env <appRoot>/dist/index.js`, never credential values.
+
+### Lifecycle
+
+```sh
+wanda profile create writing [--non-interactive|-y]
+wanda profile list [--json]
+wanda profile remove writing [--yes|-y] [--force]
+```
+
+Creation refuses existing targets and symlink ancestors; new directories are `0700`, dotenv is `0600`, written exclusively with `O_NOFOLLOW`. Interactive credential entry is hidden and may be left blank; non-interactive creation leaves credentials for manual editing. `DEFAULT_CWD` and `STATE_FILE` point to the new profile's workspace and state. Default-home templates use `~/.wanda/profiles/<name>/...`; custom homes use absolute paths. A custom home outside the OS home may also require an explicit `ALLOWED_CWD_ROOTS`.
+
+Discovery lists default first if its dotenv, workspace or default service configuration exists, then valid named directories alphabetically. Symlink, non-directory and invalid-name entries are ignored with warnings, never followed. Text and JSON include name, config path, dotenv status, installed flag and `running` / `stopped` / `not installed`. JSON is an object with `profiles` and `warnings` arrays; no credentials or allowed user IDs.
+
+Removal rejects default and symlink paths. Without `--yes` / `-y`, a TTY must confirm the exact name; non-interactive removal fails. Installed services block removal unless `--force` successfully uninstalls them first. Only the physical profile directory is removed; external `KNOWLEDGE_ROOT`, custom external state/workspaces and retained service logs are not deleted. Stop any manually launched foreground/proxy processes yourself before removal.
+
+### Batch checks and rolling updates
+
+`status|start|stop|restart|doctor --all` also works through `gateway` / `service` aliases. Profiles run sequentially with section headings and a summary. One failure does not stop later profiles; any failure returns 1. Start/stop/restart skip uninstalled profiles with `[SKIP] User service not installed`. An empty installation is a friendly no-op except doctor, which fails. Install/uninstall/logs reject `--all`; operate on each profile explicitly.
+
+`doctor --all` appends `=== cross-profile checks ===`: duplicate nonempty Bot Tokens (SHA-256 comparisons, names only in output), overlapping canonical state directories, overlapping default workspaces, and duplicate service labels fail. Sensitive configuration is collected for output redaction; token values, fragments and digests are not printed. Shared `KNOWLEDGE_ROOT` is explicitly legal.
+
+`wanda update` operates on the shared runtime and all previously running profiles: it rejects explicit `-p` / `--profile` (including `--profile=<name>`), while ignoring ambient `WANDA_PROFILE` without loading that profile's dotenv. It snapshots installed profiles whose status succeeds before invoking `install.sh --update`. The installer replaces only the shared runtime, preserving root dotenv/state/workspace and the entire profiles tree. Unless `--no-restart` is set, only those previously running profiles restart sequentially. Stopped/uninstalled profiles stay untouched; partial restart failures are reported after remaining profiles are attempted, with a nonzero exit code. Legacy custom service labels are not automatically discovered. Restart interrupts active tasks in that profile; this is not zero-downtime handover.
+
+Step 2 remains pending: `DOMAIN_PATHS`, `KNOWLEDGE_SKILLS`, doctor `--quiet-if-clean`, restart-loop circuit breaker and `(pid, start_time)` fingerprints. Cross-Bot communication and shared skill libraries are separate follow-ups. See the [design contract](./multi-profile-design.md).
+
 ## Keep It Running
 
 ### `wanda` operations CLI (no `pnpm` required)
@@ -359,11 +405,11 @@ wanda uninstall --dry-run
 wanda uninstall
 ```
 
-`install` writes and starts a user service (replacing/reloading the selected label on macOS); `start` and `stop` control an installed service; `update` refreshes `~/.wanda/app` in place while keeping `.env`, `state/`, and `workspace/` untouched (and restarts a running service automatically); `uninstall` stops/removes the service while preserving `.env`, state, workspace and logs. Restart interrupts active bot tasks. Do not run two services for the same bot token.
+`install` writes and starts a user service (replacing/reloading the selected label on macOS); `start` and `stop` control an installed service; `update` refreshes `~/.wanda/app` in place while keeping `.env`, `state/`, `workspace/`, and `profiles/` untouched (and rolls restarts across profiles running before the update unless `--no-restart` is set); `uninstall` stops/removes the service while preserving `.env`, state, workspace and logs. Restart interrupts active bot tasks. Do not run two services for the same bot token.
 
 - macOS defaults: label `com.wanda.service`, configuration `~/Library/LaunchAgents/<label>.plist`, logs `~/Library/Logs/<label>.log`. Run in the logged-in desktop user's GUI session.
 - Linux defaults: unit `wanda.service`, configuration `~/.config/systemd/user/<unit>`. Uses `systemctl --user` and `journalctl --user`, not system-wide services; a running user manager/session bus is required. Continued operation after logout may require an administrator to enable lingering for your user; the CLI does not change that policy.
-- `--label <name>` selects the service for every command (letters/digits first, then letters/digits/dots/underscores/hyphens, at most 128 characters). On Linux the `.service` suffix is optional. When adopting an existing manual or legacy `agy-telegram-bot` installation, use its exact label consistently or uninstall the old service first.
+- Without profile selection, `--label <name>` selects the service for every command (letters/digits first, then letters/digits/dots/underscores/hyphens, at most 128 characters). On Linux the `.service` suffix is optional. When adopting an existing manual or legacy `agy-telegram-bot` installation, use its exact label consistently or uninstall the old service first.
 - `--node /absolute/path/to/node` overrides the executable. Symlinks are resolved and known fnm default aliases are tried when necessary. Installation refuses Node < 24 or unresolved transient paths (`fnm_multishells`, `.cache`, `/tmp`, `/var/folders`). Inspect the dry-run after upgrading/removing a Node version, then reinstall to update the pinned path.
 - `--env-file <path>` defaults to `~/.wanda/.env` for standalone installs (or the repository `.env` inside a source checkout); `--log-file <path>` overrides the macOS log path (use it for both install and logs). File overrides support absolute paths, paths relative to your terminal directory, and `~/...`. `-n` / `--lines <n>` defaults to 50 and accepts 1–1000.
 - Every service command accepts `--dry-run`: no writes or service-manager/journal calls. Install still validates the build and configuration; doctor/install may execute the selected Node's read-only `--version` probe. Doctor dry-run skips the agy probe and defers the service query.

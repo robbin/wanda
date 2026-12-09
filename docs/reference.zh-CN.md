@@ -15,6 +15,7 @@
 - [定时任务与主动触达（Cron / Heartbeat）](#定时任务与主动触达cron--heartbeat)
 - [Paseo / 通用 ACP 共享大脑代理](#paseo--通用-acp-共享大脑代理)
 - [环境变量配置](#环境变量配置)
+- [Multi-profile Step 1](#multi-profile-step-1)
 - [后台常驻部署](#后台常驻部署)
 - [安全边界与已知限制](#安全边界与已知限制)
 
@@ -339,6 +340,51 @@ ACP_PROXY_SOURCE=paseo
 
 去重指令不能保证操作恰好执行一次：桥接器只能观测 ACP 活动，无法直接判断上游 SSE 连接或外部副作用。手动重试前也应核对当前状态。
 
+## Multi-profile Step 1
+
+每个 profile 对应独立 Node 进程、dotenv、工作区、状态目录（含 Gemini API profile）、用户服务与大脑 MCP 配置，共享 `<WANDA_HOME>/app`。隔离的是运行态凭据、会话、审批与 Cron，不是 OS 文件系统权限：所有进程仍以同一系统用户运行。
+
+### 选择与目录
+
+- 全局 `-p <name>` / `--profile <name>` / `--profile=<name>` 放在子命令前，优先于 `WANDA_PROFILE`；拒绝空值与重复选择。
+- 两者均未指定时保留单 Bot 行为，包括源码模式优先仓库 `.env`；显式 `-p default` 则指向 `<WANDA_HOME>/.env`。
+- 命名 profile 位于 `<WANDA_HOME>/profiles/<name>/{.env,workspace/,state/}`；`WANDA_HOME` 默认 `~/.wanda`。
+- 名称匹配 `^[a-z0-9][a-z0-9_-]{0,31}$`。保留名 `default`、`all`、`app`、`bin`、`state`、`workspace`、`profiles`、`shared` 不可作为命名 profile 创建或删除。
+- 选择不存在的命名 profile 会失败，并提示 `wanda profile create <name>`。选择 profile 与 `--` 前显式的 `--env-file` / `--env-file=` 选项（含 `acp-proxy`）、服务 `--all`（含 `gateway` / `service` 别名）及服务 `--label` 覆盖互斥。大脑子命令保留自身 `--all` 语义：`wanda -p writing skills proposals --all`、`wanda -p writing review list --all` 均合法。history 的 `--` 后为字面检索词，如 `wanda -p writing history search -- --env-file`；代理也将 `--` 及之后的参数原样交给 `agy`，不再作为 Wanda 选项解析。
+- 路由覆盖服务、`run`、`init`、`history`、`memory`、`review`、`skills`、`acp-proxy`；`version` 展示所选名称与 dotenv 路径。代理接收 `WANDA_ENV_FILE`，全局选择参数不透传给 `agy`。
+- `wanda mcp` 拒绝显式 `-p`、忽略 `WANDA_PROFILE`，绝不读取 dotenv，只接收显式大脑环境。Profile 生命周期命令管理整个安装，不受 `WANDA_PROFILE` 影响。
+
+| Profile | launchd label / 日志文件名 | systemd unit | Description |
+| --- | --- | --- | --- |
+| default | `com.wanda.service` / `com.wanda.service.log` | `wanda.service` | Wanda |
+| writing | `com.wanda.service.writing` / `com.wanda.service.writing.log` | `wanda-writing.service` | Wanda (writing) |
+
+macOS 日志在 `~/Library/Logs/`，plist 在 `~/Library/LaunchAgents/`；Linux unit 在 `~/.config/systemd/user/`，日志使用用户 journal。服务仅通过 `node --env-file=<profileDir>/.env <appRoot>/dist/index.js` 引用配置，不嵌入凭据明文。
+
+### 生命周期
+
+```sh
+wanda profile create writing [--non-interactive|-y]
+wanda profile list [--json]
+wanda profile remove writing [--yes|-y] [--force]
+```
+
+创建拒绝既有目标及符号链接祖先；新目录权限 `0700`，dotenv 权限 `0600`，通过 `O_NOFOLLOW` 独占写入。交互凭据输入不回显，可留空稍后编辑；非交互只生成待填写模板。`DEFAULT_CWD`、`STATE_FILE` 自动指向专属 workspace/state。默认安装根写 `~/.wanda/profiles/<name>/...`，自定义安装根写绝对路径。自定义根在 OS home 之外时，可能还需显式配置 `ALLOWED_CWD_ROOTS`。
+
+发现顺序为 default（存在根级 dotenv、workspace 或默认服务配置时）优先，其余合法命名目录按字母排序。符号链接、非目录及非法名称项告警忽略，不跟随读取。文本与 JSON 展示名称、配置路径、dotenv 状态、安装标记及 `running` / `stopped` / `not installed`。JSON 为含 `profiles`、`warnings` 数组的对象，不包含凭据或白名单用户 ID。
+
+删除拒绝 default 与符号链接路径。未传 `--yes` / `-y` 时，TTY 必须输入完整名称确认，非交互直接拒绝。已安装服务必须先卸载，或显式 `--force` 成功卸载后再删除。只物理删除该 profile 目录，不删除外部 `KNOWLEDGE_ROOT`、自定义外置状态／工作区及保留的服务日志；删除前需自行停止手动启动的前台／代理进程。
+
+### 批量检查与滚动更新
+
+`status|start|stop|restart|doctor --all` 同样支持 `gateway` / `service` 别名。顺序处理、分节输出并汇总，单点失败不阻断后续项，任一失败退出码为 1。start/stop/restart 对未安装服务输出 `[SKIP] User service not installed`。空安装友好提示，只有 doctor 返回失败。install/uninstall/logs 拒绝 `--all`，需逐个操作。
+
+`doctor --all` 追加 `=== cross-profile checks ===`：重复非空 Bot Token（SHA-256 比较，输出仅涉及 profile 名）、规范化后状态目录重叠、默认工作区重叠、服务 label 重复均失败。收集敏感配置统一脱敏，不输出 Token 原文、片段或摘要；共享 `KNOWLEDGE_ROOT` 合法放行。
+
+`wanda update` 作用于共享运行时及所有原运行中的 profile，拒绝显式 `-p` / `--profile`（含 `--profile=<name>`），但忽略环境中的 `WANDA_PROFILE`，也不因此加载该 profile 的 dotenv。它在调用 `install.sh --update` 前快照已安装且 status 成功的 profile。安装器只替换共享运行时，保留根级 dotenv/state/workspace 与整个 profiles 树。未传 `--no-restart` 时，仅按顺序重启原运行中的 profile；原停止或未安装者不动。部分重启失败仍处理余项，最终汇报失败名称并非零退出。旧自定义服务 label 不会自动发现。重启会中断该 profile 的在途任务，不是无停机交接。
+
+Step 2 保留待办：`DOMAIN_PATHS`、`KNOWLEDGE_SKILLS`、doctor `--quiet-if-clean`、重启循环熔断器与 `(pid, start_time)` 指纹。跨 Bot 通信和共享技能库为独立后续任务。详见[设计契约](./multi-profile-design.md)。
+
 ## 后台常驻部署
 
 ### `wanda` 运维 CLI（无需 `pnpm`）
@@ -359,11 +405,11 @@ wanda uninstall --dry-run
 wanda uninstall
 ```
 
-`install` 写入并启动用户服务（macOS 会替换并重新加载指定 label）；`start` / `stop` 启停已安装的服务；`update` 原地更新 `~/.wanda/app` 并自动保留 `.env`、`state/` 和 `workspace/`（服务正在运行时会自动重启）；`uninstall` 停止并移除服务，同样保留配置、状态、工作区和日志。重启会中断正在进行的任务。同一个 Bot Token 不应同时运行两个服务。
+`install` 写入并启动用户服务（macOS 会替换并重新加载指定 label）；`start` / `stop` 启停已安装的服务；`update` 原地更新 `~/.wanda/app` 并自动保留 `.env`、`state/`、`workspace/` 和 `profiles/`（未传 `--no-restart` 时，仅滚动重启更新前正在运行的 profile）；`uninstall` 停止并移除服务，同样保留配置、状态、工作区和日志。重启会中断正在进行的任务。同一个 Bot Token 不应同时运行两个服务。
 
 - macOS 默认 label 为 `com.wanda.service`，配置位于 `~/Library/LaunchAgents/<label>.plist`，日志位于 `~/Library/Logs/<label>.log`。请在已登录桌面用户的 GUI 会话中操作。
 - Linux 默认 unit 为 `wanda.service`，配置位于 `~/.config/systemd/user/<unit>`。使用 `systemctl --user` 和 `journalctl --user`，不操作系统级服务；需要运行中的用户管理器和会话总线。退出登录后继续运行可能需要管理员为该用户启用 lingering；CLI 不自动修改此策略。
-- `--label <name>` 为各命令指定服务名（首字符为字母或数字，其余限字母、数字、点、下划线、连字符，总长不超过 128）。Linux 可省略 `.service` 后缀。接管手工安装或旧版 `agy-telegram-bot` 服务时，请始终使用原 label，或先卸载旧服务再安装新服务。
+- 未选择 profile 时，`--label <name>` 为各命令指定服务名（首字符为字母或数字，其余限字母、数字、点、下划线、连字符，总长不超过 128）。Linux 可省略 `.service` 后缀。接管手工安装或旧版 `agy-telegram-bot` 服务时，请始终使用原 label，或先卸载旧服务再安装新服务。
 - `--node /absolute/path/to/node` 指定可执行文件。自动解析符号链接，必要时尝试已知 fnm default 别名。Node < 24 或仍处于瞬态目录（`fnm_multishells`、`.cache`、`/tmp`、`/var/folders`）时拒绝安装。升级或删除 Node 版本后，先检查干跑结果，再重新安装以更新固定路径。
 - `--env-file <path>` 在独立安装模式下默认为 `~/.wanda/.env`（源码目录运行时优先使用仓库内的 `.env`）；`--log-file <path>` 覆盖 macOS 日志路径（安装和读取日志时须保持一致）。文件路径支持绝对路径、相对终端当前目录的路径及 `~/...`。`-n` / `--lines <n>` 默认 50，允许 1–1000。
 - 所有服务管理命令均支持 `--dry-run`：不写磁盘，不调用服务管理器或 journal。安装干跑仍校验构建与配置；doctor/install 可能执行指定 Node 的只读 `--version` 探测。doctor 干跑跳过 agy 探测，仅展示待执行的服务查询。

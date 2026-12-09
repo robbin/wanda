@@ -6,8 +6,14 @@ import { dirname, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
+import { Writable } from "node:stream";
 import { canonicalPath, expandPath, loadBrainConfig } from "./config.js";
-import { runService, createDependencies } from "./ops/service.js";
+import { runService, createDependencies, parseArgs as parseServiceArgs, type Dependencies, type ServiceResult } from "./ops/service.js";
+import {
+  ProfileError, validateProfileName, resolveProfileLayout, discoverProfiles, checkCrossProfileConflicts,
+  guardProfileDirectory, requireProfile, readProfileEnv, profileServiceInstalled, rememberSensitive, redactProfileOutput,
+  type ProfileLayout,
+} from "./profiles.js";
 import { log, setLogStream } from "./logger.js";
 
 const SERVICE_COMMANDS = new Set(["doctor", "install", "uninstall", "start", "stop", "restart", "status", "logs"]);
@@ -28,6 +34,14 @@ export interface CliContext {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
   prompt?: (question: string) => Promise<string>;
+  profile?: ProfileLayout;
+  secrets?: Set<string>;
+  jsonOutput?: (text: string) => void;
+  serviceDependencies?: Partial<Dependencies>;
+  executeInstaller?: (installer: string, args: string[], env: NodeJS.ProcessEnv) => number;
+  runForeground?: (env: NodeJS.ProcessEnv) => Promise<void>;
+  runProxy?: (args: string[], env: NodeJS.ProcessEnv) => Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+  startMcp?: (env: NodeJS.ProcessEnv) => Promise<unknown>;
 }
 
 export function resolveWandaHome(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
@@ -59,7 +73,17 @@ function helpText(version: string): string {
   return `Wanda ${version} — local shared-brain Telegram bridge and ACP proxy for agy
 
 Usage:
-  wanda <command> [options]
+  wanda [-p|--profile <name>] <command> [options]
+  --profile=<name> is also supported.
+  WANDA_PROFILE selects a profile unless overridden by -p (default: legacy single Bot).
+
+Profiles:
+  profile create <name> [-y]   Create isolated config, workspace and state
+  profile list [--json]        List profiles and service status (no credentials)
+  profile remove <name> [-y] [--force]
+                               Delete profile only; --force uninstalls its service first
+  status|start|stop|restart|doctor --all
+                               Process all profiles sequentially (also gateway/service aliases)
 
 Setup & Runtime:
   init [--env-file <path>] [--force] [--non-interactive]
@@ -75,7 +99,7 @@ Setup & Runtime:
                                Skill proposals, approval, history, rollback and read-only audit (--stdin, --all, --limit, --json, --env-file)
   mcp                          Brain stdio MCP; explicit brain environment only (no .env)
   update [--version <tag>] [--from-source] [--local <dir>] [--no-restart]
-                               Update ~/.wanda/app in place (keeps .env, state, workspace)
+                               Update shared app; restart previously running profiles (rejects -p/--profile)
 
 Service Management (also available as: wanda gateway <cmd> / wanda service <cmd>):
   doctor                       Check Node >= 24, .env, isolation, agy and service status
@@ -100,9 +124,9 @@ function normalizeLogFlags(args: string[]): string[] {
   return out;
 }
 
-function loadEnvIntoProcess(envFile: string, target: NodeJS.ProcessEnv): void {
-  if (!fs.existsSync(envFile)) return;
-  const parsed = parseEnv(fs.readFileSync(envFile, "utf8"));
+function loadEnvIntoProcess(envFile: string, target: NodeJS.ProcessEnv, profile?: ProfileLayout): void {
+  if (!profile && !fs.existsSync(envFile)) return;
+  const parsed = profile ? readProfileEnv(profile) : parseEnv(fs.readFileSync(envFile, "utf8"));
   for (const [key, value] of Object.entries(parsed)) {
     if (target[key] === undefined) target[key] = value;
   }
@@ -111,18 +135,29 @@ function loadEnvIntoProcess(envFile: string, target: NodeJS.ProcessEnv): void {
 function setEnvValue(template: string, key: string, value: string): string {
   const line = `${key}=${value}`;
   const pattern = new RegExp(`^${key}=.*$`, "m");
-  return pattern.test(template) ? template.replace(pattern, line) : template.trimEnd() + "\n" + line + "\n";
+  return pattern.test(template) ? template.replace(pattern, () => line) : template.trimEnd() + "\n" + line + "\n";
+}
+
+// Shared by profile creation and init; preserve spaces/# and refuse dotenv injection.
+function quoteEnvPath(value: string): string {
+  if (/[\r\n\x00'"]/u.test(value)) throw new ProfileError("Unsupported characters in profile path.");
+  return /[\s#]/u.test(value) ? `'${value}'` : value;
 }
 
 function writeSecretEnvFile(target: string, content: string, force: boolean): void {
-  fs.mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+  const verify = guardProfileDirectory(dirname(target), fs, true);
   if (fs.existsSync(target)) {
     const stat = fs.lstatSync(target);
-    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Refusing to write to a symlink or non-file .env path.");
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) throw new ProfileError("Refusing to write to a symlink, hardlink or non-file .env path.");
     if (!force) throw new Error(`.env already exists at ${target} (use --force to overwrite).`);
   }
-  const fd = fs.openSync(target, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW, 0o600);
+  verify();
+  const fd = fs.openSync(target, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW | (force ? 0 : fs.constants.O_EXCL), 0o600);
   try {
+    verify();
+    const opened = fs.fstatSync(fd);
+    if (!opened.isFile() || opened.nlink !== 1) throw new ProfileError("Unsafe .env file.");
+    fs.ftruncateSync(fd, 0);
     fs.fchmodSync(fd, 0o600);
     fs.writeFileSync(fd, content, "utf8");
   } finally {
@@ -147,10 +182,16 @@ async function runInit(args: string[], ctx: CliContext): Promise<number> {
     ctx.stderr(`[FAIL] Unknown option for init: ${arg}`);
     return 1;
   }
+  const nextCommand = ctx.profile && ctx.profile.name !== "default" ? `wanda -p ${ctx.profile.name}` : "wanda";
   const wandaHome = resolveWandaHome(ctx.env, ctx.home);
-  const workspace = resolve(wandaHome, "workspace");
-  const stateDir = resolve(wandaHome, "state");
-  const envFile = explicitEnv ? resolve(ctx.cwd, expandPath(explicitEnv, ctx.home)) : resolve(wandaHome, ".env");
+  const workspace = ctx.profile?.workspace ?? resolve(wandaHome, "workspace");
+  const stateDir = ctx.profile ? dirname(ctx.profile.stateFile) : resolve(wandaHome, "state");
+  const envFile = ctx.profile?.envFile ?? (explicitEnv ? resolve(ctx.cwd, expandPath(explicitEnv, ctx.home)) : resolve(wandaHome, ".env"));
+  if (ctx.profile) {
+    guardProfileDirectory(ctx.profile.profileDir, fs, true);
+    guardProfileDirectory(workspace, fs, true);
+    guardProfileDirectory(stateDir, fs, true);
+  }
 
   fs.mkdirSync(wandaHome, { recursive: true, mode: 0o700 });
   fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
@@ -158,6 +199,7 @@ async function runInit(args: string[], ctx: CliContext): Promise<number> {
 
   const exists = fs.existsSync(envFile);
   if (exists && !force) {
+    if (ctx.profile) readProfileEnv(ctx.profile, { secrets: ctx.secrets });
     const existing = fs.readFileSync(envFile, "utf8");
     const parsed = parseEnv(existing);
     const missingToken = !parsed.TELEGRAM_BOT_TOKEN?.trim();
@@ -168,10 +210,7 @@ async function runInit(args: string[], ctx: CliContext): Promise<number> {
       ctx.stdout(`[OK] Existing .env kept: ${envFile} (pass --force to recreate)`);
       return 0;
     }
-    const ask = ctx.prompt ?? (async (question: string) => {
-      const rl = createInterface({ input: process.stdin, output: process.stdout });
-      try { return await rl.question(question); } finally { rl.close(); }
-    });
+    const ask = (question: string) => askProfile(ctx, question, true);
     let updated = existing;
     if (missingToken) {
       const token = (await ask("Telegram Bot Token (from @BotFather, leave blank to fill later): ")).trim();
@@ -188,23 +227,20 @@ async function runInit(args: string[], ctx: CliContext): Promise<number> {
       ctx.stdout(`[OK] Existing .env kept: ${envFile}`);
     }
     ctx.stdout("Next steps:");
-    ctx.stdout("  1. Run: wanda doctor");
-    ctx.stdout("  2. Run: wanda install");
+    ctx.stdout(`  1. Run: ${nextCommand} doctor`);
+    ctx.stdout(`  2. Run: ${nextCommand} install`);
     return 0;
   }
 
   const examplePath = resolve(ctx.appRoot, ".env.example");
   let content = fs.existsSync(examplePath) ? fs.readFileSync(examplePath, "utf8") : DEFAULT_ENV_TEMPLATE;
-  if (wandaHome !== resolve(ctx.home, ".wanda")) {
-    content = setEnvValue(content, "DEFAULT_CWD", workspace);
-    content = setEnvValue(content, "STATE_FILE", resolve(stateDir, "state.json"));
+  if (ctx.profile || wandaHome !== resolve(ctx.home, ".wanda")) {
+    content = setEnvValue(content, "DEFAULT_CWD", quoteEnvPath(workspace));
+    content = setEnvValue(content, "STATE_FILE", quoteEnvPath(resolve(stateDir, "state.json")));
   }
 
   if (!nonInteractive) {
-    const ask = ctx.prompt ?? (async (question: string) => {
-      const rl = createInterface({ input: process.stdin, output: process.stdout });
-      try { return await rl.question(question); } finally { rl.close(); }
-    });
+    const ask = (question: string) => askProfile(ctx, question, true);
     const token = (await ask("Telegram Bot Token (from @BotFather, leave blank to fill later): ")).trim();
     const userIds = (await ask("Allowed Telegram User ID(s), comma-separated (leave blank to fill later): ")).trim();
     if (token) content = setEnvValue(content, "TELEGRAM_BOT_TOKEN", token);
@@ -216,9 +252,183 @@ async function runInit(args: string[], ctx: CliContext): Promise<number> {
   ctx.stdout(`[OK] Created .env (0600): ${envFile}`);
   ctx.stdout("Next steps:");
   ctx.stdout(`  1. Edit ${envFile} to set TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_USER_IDS (if not already set)`);
-  ctx.stdout("  2. Run: wanda doctor");
-  ctx.stdout("  3. Run: wanda install");
+  ctx.stdout(`  2. Run: ${nextCommand} doctor`);
+  ctx.stdout(`  3. Run: ${nextCommand} install`);
   return 0;
+}
+
+function serviceDeps(ctx: CliContext, profile = ctx.profile): Dependencies {
+  return createDependencies({ ...ctx.serviceDependencies, repoRoot: ctx.appRoot, home: ctx.home, cwd: ctx.cwd, env: ctx.env, profile });
+}
+function profileDeps(ctx: CliContext) {
+  return { home: ctx.home, platform: ctx.serviceDependencies?.platform ?? process.platform, repoRoot: ctx.appRoot, secrets: ctx.secrets };
+}
+function profilesFor(ctx: CliContext) {
+  const found = discoverProfiles(resolveWandaHome(ctx.env, ctx.home), profileDeps(ctx));
+  // Read every safe .env before emitting any profile names/paths or per-service output.
+  for (const profile of found.profiles) {
+    try { readProfileEnv(profile, { secrets: ctx.secrets }); } catch { /* Doctor/list report unreadable configuration. */ }
+  }
+  return found;
+}
+async function profileService(command: string, args: string[], ctx: CliContext, profile: ProfileLayout): Promise<ServiceResult> {
+  try { return await runService([command, ...args], serviceDeps(ctx, profile)); }
+  catch { return { exitCode: 1, output: "[FAIL] Profile service operation failed (details suppressed)." }; }
+}
+async function askProfile(ctx: CliContext, question: string, secret = false): Promise<string> {
+  if (ctx.prompt) return ctx.prompt(question);
+  if (!secret) {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try { return await rl.question(question); } finally { rl.close(); }
+  }
+  // readline's terminal mode owns raw input; its echo output goes only to a sink.
+  ctx.stderr(question);
+  const sink = new Writable({ write(_chunk, _encoding, done) { done(); } });
+  const rl = createInterface({ input: process.stdin, output: sink, terminal: true });
+  try { return await rl.question(""); } finally { rl.close(); sink.end(); ctx.stderr(""); }
+}
+function profileTemplate(ctx: CliContext, profile: ProfileLayout): string {
+  const example = resolve(ctx.appRoot, ".env.example");
+  let text = fs.existsSync(example) ? fs.readFileSync(example, "utf8") : DEFAULT_ENV_TEMPLATE;
+  const home = resolveWandaHome(ctx.env, ctx.home);
+  const short = (path: string) => home === resolve(ctx.home, ".wanda") ? "~/.wanda/" + path.slice(home.length + 1) : path;
+  text = setEnvValue(text, "DEFAULT_CWD", quoteEnvPath(short(profile.workspace)));
+  text = setEnvValue(text, "STATE_FILE", quoteEnvPath(short(profile.stateFile)));
+  text = setEnvValue(text, "TELEGRAM_BOT_TOKEN", "");
+  return setEnvValue(text, "TELEGRAM_ALLOWED_USER_IDS", "");
+}
+async function runProfiles(args: string[], ctx: CliContext): Promise<number> {
+  const [action, ...rest] = args;
+  const wandaHome = resolveWandaHome(ctx.env, ctx.home), deps = profileDeps(ctx);
+  if (action === "list") {
+    if (rest.length && !(rest.length === 1 && rest[0] === "--json")) throw new ProfileError("Usage: wanda profile list [--json]");
+    const found = profilesFor(ctx), rows = [];
+    for (const profile of found.profiles) {
+      let envStatus = "readable";
+      try { readProfileEnv(profile); } catch {
+        envStatus = "unreadable";
+        try { fs.lstatSync(profile.envFile); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") envStatus = "missing"; }
+      }
+      const installed = profileServiceInstalled(profile);
+      const status = installed ? await profileService("status", [], ctx, profile) : undefined;
+      rows.push({ name: profile.name, envFile: profile.envFile, envStatus, installed,
+        status: !installed ? "not installed" : status?.exitCode === 0 ? "running" : "stopped" });
+    }
+    if (rest[0] === "--json") {
+      // Redact string values before serialization; never corrupt JSON booleans or escapes.
+      const safe = JSON.stringify({ profiles: rows, warnings: found.warnings }, (_key, value: unknown) =>
+        typeof value === "string" ? redactProfileOutput(value, ctx.secrets!) : value);
+      // The outer text sink is intentionally bypassed for this already-sanitized JSON.
+      ctx.jsonOutput!(safe);
+    }
+    else {
+      for (const warning of found.warnings) ctx.stdout(warning);
+      for (const row of rows) ctx.stdout(`${row.name}\t${row.envFile}\t.env: ${row.envStatus}\t${row.status}`);
+      if (!rows.length) ctx.stdout("No profiles initialized. Run wanda init or wanda profile create <name>.");
+    }
+    return 0;
+  }
+  if (action !== "create" && action !== "remove") throw new ProfileError("Usage: wanda profile create|list|remove");
+  const [name, ...flags] = rest;
+  if (!name) throw new ProfileError("Missing profile name.");
+  validateProfileName(name);
+  const allowed = action === "create" ? ["--non-interactive", "-y"] : ["--yes", "-y", "--force"];
+  if (flags.some(flag => !allowed.includes(flag)) || new Set(flags).size !== flags.length) throw new ProfileError("Unknown or duplicate profile option.");
+  const profile = resolveProfileLayout(wandaHome, name, deps.platform, ctx.home);
+  if (action === "create") {
+    // Fail before prompts or writes if any existing ancestor/leaf is unsafe or occupied.
+    guardProfileDirectory(wandaHome, fs, true);
+    const parent = resolve(wandaHome, "profiles");
+    const verifyParent = guardProfileDirectory(parent, fs, true);
+    try { fs.lstatSync(profile.profileDir); throw new ProfileError("Profile already exists; refusing to overwrite."); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    let content = profileTemplate(ctx, profile);
+    if (ctx.isTTY && !flags.includes("--non-interactive") && !flags.includes("-y")) {
+      for (const [key, question] of [["TELEGRAM_BOT_TOKEN", "Telegram Bot Token (hidden; leave blank to fill later): "],
+        ["TELEGRAM_ALLOWED_USER_IDS", "Allowed Telegram User IDs (hidden; leave blank to fill later): "]] as const) {
+        const value = (await askProfile(ctx, question, true)).trim();
+        rememberSensitive({ [key]: value }, ctx.secrets!);
+        if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(value) || value && (key === "TELEGRAM_ALLOWED_USER_IDS" ? !/^[1-9]\d*(\s*,\s*[1-9]\d*)*$/.test(value) : /[\s'"#]/u.test(value)))
+          throw new ProfileError("Invalid credential format (value omitted).");
+        content = setEnvValue(content, key, value);
+      }
+    }
+    verifyParent();
+    fs.mkdirSync(profile.profileDir, { mode: 0o700 }); // exclusive: never reuse an existing leaf
+    const verify = guardProfileDirectory(profile.profileDir);
+    for (const directory of [profile.workspace, dirname(profile.stateFile)]) { verify(); fs.mkdirSync(directory, { mode: 0o700 }); }
+    verify();
+    const fd = fs.openSync(profile.envFile, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+    try {
+      const verifyFile = () => {
+        verify();
+        const a = fs.fstatSync(fd), b = fs.lstatSync(profile.envFile);
+        if (!a.isFile() || !b.isFile() || b.isSymbolicLink() || a.nlink !== 1 || b.nlink !== 1 || a.ino !== b.ino || a.dev !== b.dev)
+          throw new ProfileError("Profile .env changed while creating.");
+      };
+      verifyFile(); fs.fchmodSync(fd, 0o600); fs.writeFileSync(fd, content); fs.fsyncSync(fd); verifyFile();
+    } finally { fs.closeSync(fd); }
+    ctx.stdout(`[OK] Created profile: ${name}\n  wanda -p ${name} doctor\n  wanda -p ${name} install`);
+    return 0;
+  }
+  const verify = requireProfile(profile);
+  // realpath equality + ancestor lstat ensure deletion cannot escape the physical profiles root.
+  if (fs.realpathSync(profile.profileDir) !== resolve(fs.realpathSync(resolve(wandaHome, "profiles")), name))
+    throw new ProfileError("Unsafe profile removal path.");
+  try { readProfileEnv(profile, { secrets: ctx.secrets }); } catch { /* Removal does not need readable credentials. */ }
+  const installed = profileServiceInstalled(profile);
+  if (installed && !flags.includes("--force")) throw new ProfileError(`User service installed; run wanda -p ${name} uninstall first or use --force.`);
+  if (!flags.includes("--yes") && !flags.includes("-y")) {
+    if (!ctx.isTTY) throw new ProfileError("Non-interactive profile removal requires --yes or -y.");
+    if (await askProfile(ctx, `Type ${name} to confirm removal: `) !== name) throw new ProfileError("Profile removal cancelled.");
+  }
+  verify();
+  if (profileServiceInstalled(profile)) {
+    if (!flags.includes("--force")) throw new ProfileError("Service installation changed; uninstall first or use --force.");
+    const result = await profileService("uninstall", [], ctx, profile);
+    ctx.stdout(result.output);
+    if (result.exitCode) return result.exitCode;
+  }
+  verify();
+  fs.rmSync(profile.profileDir, { recursive: true }); // Node removes child symlink entries, never their referents.
+  ctx.stdout(`[OK] Removed profile: ${name} (external directories retained)`);
+  return 0;
+}
+async function runAll(command: string, args: string[], ctx: CliContext): Promise<number> {
+  if (!["status", "start", "stop", "restart", "doctor"].includes(command)) throw new ProfileError("--all is not supported for this command; operate on each profile individually.");
+  if (args.filter(arg => arg === "--all").length !== 1 || args.some(arg => ["--env-file", "--label", "--log-file"].includes(arg)))
+    throw new ProfileError("--all cannot be combined with target overrides or duplicate --all.");
+  const flags = args.filter(arg => arg !== "--all");
+  parseServiceArgs([command, ...flags]);
+  const found = profilesFor(ctx);
+  for (const warning of found.warnings) ctx.stdout(warning);
+  if (!found.profiles.length) {
+    ctx.stdout("No profiles initialized. Run wanda init or wanda profile create <name>.");
+    return command === "doctor" ? 1 : 0;
+  }
+  let failed = 0, skipped = 0;
+  for (const profile of found.profiles) {
+    ctx.stdout(`=== profile: ${profile.name} ===`);
+    try {
+      if (["start", "stop", "restart"].includes(command) && !profileServiceInstalled(profile)) {
+        ctx.stdout("[SKIP] User service not installed"); skipped++; continue;
+      }
+      const result = await profileService(command, flags, ctx, profile);
+      ctx.stdout(result.output);
+      if (result.exitCode) failed++;
+    } catch {
+      ctx.stdout("[FAIL] Cannot inspect profile service (details suppressed)."); failed++;
+    }
+  }
+  let conflicts = 0;
+  if (command === "doctor") {
+    ctx.stdout("=== cross-profile checks ===");
+    const result = checkCrossProfileConflicts(found.profiles, profileDeps(ctx));
+    ctx.stdout(result.output); conflicts = result.exitCode;
+  }
+  ctx.stdout(`Summary: ${found.profiles.length} profiles, ${failed} failed, ${skipped} skipped; cross-profile failures: ${conflicts}`);
+  return failed || conflicts ? 1 : 0;
 }
 
 async function runUpdate(args: string[], ctx: CliContext): Promise<number> {
@@ -242,25 +452,36 @@ async function runUpdate(args: string[], ctx: CliContext): Promise<number> {
     ctx.stderr("[FAIL] install.sh not found in app directory. Re-run the remote installer instead.");
     return 1;
   }
-  const result = spawnSync("bash", [installer, "--update", ...passThrough], {
-    stdio: "inherit",
-    env: { ...ctx.env, WANDA_HOME: resolveWandaHome(ctx.env, ctx.home) },
-  });
-  if (result.status !== 0) return result.status ?? 1;
-
-  if (!noRestart) {
-    const status = await runService(["status"], createDependencies({ repoRoot: ctx.appRoot, home: ctx.home, cwd: ctx.cwd, env: ctx.env }));
-    if (status.exitCode === 0) {
-      const restarted = await runService(["restart"], createDependencies({ repoRoot: ctx.appRoot, home: ctx.home, cwd: ctx.cwd, env: ctx.env }));
-      ctx.stdout(restarted.output);
-      return restarted.exitCode;
-    }
+  try { guardProfileDirectory(resolveWandaHome(ctx.env, ctx.home)); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  const found = profilesFor(ctx), running: ProfileLayout[] = [];
+  for (const warning of found.warnings) ctx.stdout(warning);
+  for (const profile of found.profiles) {
+    if (profileServiceInstalled(profile) && (await profileService("status", [], ctx, profile)).exitCode === 0) running.push(profile);
   }
-  return 0;
+  const env = { ...ctx.env, WANDA_HOME: resolveWandaHome(ctx.env, ctx.home) };
+  let status: number;
+  if (ctx.executeInstaller) status = ctx.executeInstaller(installer, ["--update", ...passThrough], env);
+  else {
+    ctx.stdout("Updating shared runtime (profiles and user data are preserved)...");
+    const result = spawnSync("bash", [installer, "--update", ...passThrough], { stdio: ["inherit", "pipe", "pipe"], encoding: "utf8", env, maxBuffer: 16 * 1024 * 1024 });
+    if (result.stdout) ctx.stdout(result.stdout.trimEnd());
+    if (result.stderr) ctx.stderr(result.stderr.trimEnd());
+    status = result.status ?? 1;
+  }
+  if (status !== 0) return status;
+  const failed: string[] = [];
+  if (!noRestart) for (const profile of running) {
+    ctx.stdout(`=== profile: ${profile.name} ===`);
+    const result = await profileService("restart", [], ctx, profile);
+    ctx.stdout(result.output);
+    if (result.exitCode) failed.push(profile.name);
+  }
+  if (failed.length) ctx.stderr(`[FAIL] Rolling restart failed: ${failed.join(", ")}`);
+  return failed.length ? 1 : 0;
 }
 
 export async function runCli(argv: string[], overrides: Partial<CliContext> = {}): Promise<number> {
-  if (argv[0] === "mcp" || argv[0] === "acp-proxy") setLogStream("stderr");
   const appRoot = overrides.appRoot ?? fileURLToPath(new URL("..", import.meta.url));
   const ctx: CliContext = {
     appRoot,
@@ -272,6 +493,60 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
     stderr: text => console.error(text),
     ...overrides,
   };
+  ctx.env = { ...ctx.env };
+  ctx.secrets = new Set<string>();
+  rememberSensitive(ctx.env, ctx.secrets);
+  const stdout = ctx.stdout, stderr = ctx.stderr;
+  ctx.jsonOutput = stdout;
+  ctx.stdout = text => stdout(redactProfileOutput(text, ctx.secrets!));
+  ctx.stderr = text => stderr(redactProfileOutput(text, ctx.secrets!));
+  try {
+    let explicit: string | undefined;
+    argv = [...argv];
+    while (argv[0] === "-p" || argv[0] === "--profile" || argv[0]?.startsWith("--profile=")) {
+      const flag = argv.shift()!;
+      if (explicit !== undefined) throw new ProfileError("Duplicate profile selector.");
+      explicit = flag.startsWith("--profile=") ? flag.slice("--profile=".length) : argv.shift();
+      if (!explicit || explicit.startsWith("-")) throw new ProfileError("Missing profile name.");
+    }
+    if (argv[0] === "mcp" || argv[0] === "acp-proxy") setLogStream("stderr");
+    if (argv[0] === "mcp") {
+      if (explicit !== undefined) throw new ProfileError("wanda mcp rejects -p/--profile; configure brain environment explicitly (no .env).");
+      // WANDA_PROFILE must never cause MCP to discover profiles or load a dotenv file.
+      delete ctx.env.WANDA_PROFILE;
+    } else if (argv[0] === "profile") {
+      if (explicit !== undefined) throw new ProfileError("Profile lifecycle commands do not accept -p/--profile.");
+    } else if (argv[0] === "update") {
+      if (explicit !== undefined) throw new ProfileError("update operates on the shared runtime and all previously running profiles; it cannot accept -p/--profile.");
+      // An ambient selector must neither scope the update nor load that profile's dotenv.
+      delete ctx.env.WANDA_PROFILE;
+    } else {
+      const selected = explicit ?? ctx.env.WANDA_PROFILE?.trim();
+      if (selected) {
+        const endOfOptions = argv.indexOf("--");
+        const options = endOfOptions < 0 ? argv : argv.slice(0, endOfOptions);
+        const command = argv[0] === "gateway" || argv[0] === "service" ? argv[1] : argv[0];
+        if (options.some(arg => arg === "--env-file" || arg.startsWith("--env-file=")))
+          throw new ProfileError("Profile selection cannot be combined with --env-file.");
+        if (SERVICE_COMMANDS.has(command ?? "") && argv.includes("--all"))
+          throw new ProfileError("Profile selection cannot be combined with service --all.");
+        ctx.profile = resolveProfileLayout(resolveWandaHome(ctx.env, ctx.home), selected, profileDeps(ctx).platform, ctx.home);
+        if (selected !== "default") requireProfile(ctx.profile);
+        else if (fs.existsSync(ctx.profile.profileDir)) guardProfileDirectory(ctx.profile.profileDir);
+        try { readProfileEnv(ctx.profile, { secrets: ctx.secrets }); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+        ctx.env.WANDA_ENV_FILE = ctx.profile.envFile;
+        ctx.env.WANDA_PROFILE = selected;
+      }
+    }
+    return await executeCli(argv, ctx);
+  } catch (error) {
+    ctx.stderr("[FAIL] " + (error instanceof ProfileError ? error.message : "Profile operation failed (details suppressed to protect credentials)."));
+    return 1;
+  }
+}
+
+async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
   const version = readPackageVersion(ctx.appRoot);
   const [rawCommand, ...rest] = argv;
   if (!rawCommand || rawCommand === "help" || rawCommand === "-h" || rawCommand === "--help") {
@@ -283,6 +558,7 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
     ctx.stdout(`wanda ${version}`);
     ctx.stdout(`app: ${resolve(ctx.appRoot)}`);
     ctx.stdout(`home: ${wandaHome}`);
+    if (ctx.profile) ctx.stdout(`profile: ${ctx.profile.name}`);
     ctx.stdout(`env: ${resolveEnvFile(undefined, ctx.appRoot, ctx.env, ctx.home, ctx.cwd)}`);
     return 0;
   }
@@ -297,18 +573,19 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
     [command, ...args] = args as [string, ...string[]];
   }
 
+  if (command === "profile") return runProfiles(args, ctx);
+
   if (SERVICE_COMMANDS.has(command)) {
+    if (args.includes("--all")) return runAll(command, args, ctx);
     const normalized = command === "logs" ? normalizeLogFlags(args) : args;
-    const result = await runService([command, ...normalized], createDependencies({
-      repoRoot: ctx.appRoot, home: ctx.home, cwd: ctx.cwd, env: ctx.env,
-    }));
+    const result = await runService([command, ...normalized], serviceDeps(ctx));
     ctx.stdout(result.output);
     return result.exitCode;
   }
 
   if (command === "init") {
     try { return await runInit(args, ctx); }
-    catch (error) { ctx.stderr(`[FAIL] ${(error as Error).message}`); return 1; }
+    catch (error) { ctx.stderr(`[FAIL] ${error instanceof ProfileError ? error.message : "Initialization failed (details suppressed)."}`); return 1; }
   }
 
   if (command === "update") {
@@ -325,7 +602,7 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
       const env = { ...ctx.env };
       const file = resolveEnvFile(parsed.envFile, ctx.appRoot, env, ctx.home, ctx.cwd);
       if (parsed.envFile && !fs.existsSync(file)) throw new Error();
-      loadEnvIntoProcess(file, env); // CLI only; never mutate the caller environment.
+      loadEnvIntoProcess(file, env, ctx.profile); // CLI only; never mutate the caller environment.
       const config = loadBrainConfig(env, ctx.home, { readOnly: true });
       const { queryHistory } = await import("./bridge/history-query.js");
       const result = queryHistory({ ...config, allowedRoots: config.allowedCwdRoots }, parsed.input);
@@ -344,7 +621,7 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
       const env = { ...ctx.env };
       const file = resolveEnvFile(parsed.envFile, ctx.appRoot, env, ctx.home, ctx.cwd);
       if (parsed.envFile && !fs.existsSync(file)) throw new Error();
-      loadEnvIntoProcess(file, env);
+      loadEnvIntoProcess(file, env, ctx.profile);
       const config = loadBrainConfig(env, ctx.home, { readOnly: true });
       const { memoryRead, memoryWrite } = await import("./bridge/memory-store.js");
       const options = { ...config, allowedRoots: config.allowedCwdRoots };
@@ -363,7 +640,7 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
       const env = { ...ctx.env };
       const file = resolveEnvFile(parsed.envFile, ctx.appRoot, env, ctx.home, ctx.cwd);
       if (parsed.envFile && !fs.existsSync(file)) throw new Error();
-      loadEnvIntoProcess(file, env);
+      loadEnvIntoProcess(file, env, ctx.profile);
       const config = loadBrainConfig(env, ctx.home, { readOnly: true });
       const { ReviewService } = await import("./bridge/review.js");
       const { runReviewModel } = await import("./bridge/review-runner.js");
@@ -385,7 +662,7 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
       const env = { ...ctx.env };
       const file = resolveEnvFile(parsed.envFile, ctx.appRoot, env, ctx.home, ctx.cwd);
       if (parsed.envFile && !fs.existsSync(file)) throw new Error();
-      loadEnvIntoProcess(file, env);
+      loadEnvIntoProcess(file, env, ctx.profile);
       const config = loadBrainConfig(env, ctx.home, { readOnly: true });
       if (parsed.action === "audit") {
         const { auditBotSkills, formatSkillAuditReport } = await import("./bridge/skill-audit.js");
@@ -404,7 +681,7 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
   if (command === "mcp") {
     setLogStream("stderr");
     if (args.length) { ctx.stderr("wanda mcp accepts no arguments; configure brain environment explicitly."); return 1; }
-    const { startMcp } = await import("./mcp/entry.js");
+    const startMcp = ctx.startMcp ?? (await import("./mcp/entry.js")).startMcp;
     try { await startMcp(ctx.env); return 0; }
     catch { ctx.stderr("wanda_mcp_failed"); return 1; }
   }
@@ -423,21 +700,28 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
     }
     const envFile = resolveEnvFile(explicitEnv, ctx.appRoot, ctx.env, ctx.home, ctx.cwd);
     if (explicitEnv && !fs.existsSync(envFile)) { ctx.stderr(`[FAIL] .env not found: ${envFile}`); return 1; }
-    loadEnvIntoProcess(envFile, process.env);
-    const { main } = await import("./index.js");
-    await main();
+    if (ctx.runForeground) {
+      const env = { ...ctx.env };
+      loadEnvIntoProcess(envFile, env, ctx.profile);
+      await ctx.runForeground(env);
+    } else {
+      loadEnvIntoProcess(envFile, process.env, ctx.profile);
+      const { main } = await import("./index.js");
+      await main();
+    }
     return 0;
   }
 
   if (command === "acp-proxy") {
     setLogStream("stderr");
-    const hasEnvArg = args.includes("--env-file");
+    const endOfOptions = args.indexOf("--");
+    const hasEnvArg = (endOfOptions < 0 ? args : args.slice(0, endOfOptions)).includes("--env-file");
     const proxyEnv: NodeJS.ProcessEnv = { ...ctx.env };
     if (!hasEnvArg && !proxyEnv.WANDA_ENV_FILE && !proxyEnv.AGY_BOT_ENV_FILE) {
       const candidate = resolveEnvFile(undefined, ctx.appRoot, ctx.env, ctx.home, ctx.cwd);
       if (fs.existsSync(candidate)) proxyEnv.WANDA_ENV_FILE = candidate;
     }
-    const { runProxy } = await import("./acp/proxy.js");
+    const runProxy = ctx.runProxy ?? (await import("./acp/proxy.js")).runProxy;
     try {
       const result = await runProxy(args, proxyEnv);
       if (result.signal) { process.kill(process.pid, result.signal); return 1; }

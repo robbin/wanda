@@ -1,0 +1,461 @@
+import test, { type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import { dirname, resolve } from "node:path";
+import { parseEnv } from "node:util";
+import { runCli, type CliContext } from "../src/cli.js";
+import { parseProxyArgs } from "../src/acp/proxy.js";
+import { resolveProfileLayout } from "../src/profiles.js";
+import { temp } from "./helpers.js";
+import { log, setLogStream } from "../src/logger.js";
+
+const token = "123456:PROFILE_TEST_SECRET", ids = "876543219,765432198", apiKey = "PROFILE_TEST_OTHER_API_KEY";
+function fixture(t: TestContext, platform = "linux") {
+  const root = temp(t), home = resolve(root, "home"), wandaHome = resolve(home, ".wanda"), app = resolve(wandaHome, "app");
+  fs.mkdirSync(resolve(app, "dist"), { recursive: true });
+  fs.writeFileSync(resolve(app, "dist/index.js"), "//fixture");
+  fs.writeFileSync(resolve(app, "package.json"), '{"version":"0.5.0"}');
+  fs.writeFileSync(resolve(app, "install.sh"), "# never executed by these tests");
+  const node = resolve(home, "persistent/node"); fs.mkdirSync(dirname(node)); fs.writeFileSync(node, "fixture");
+  const output: string[] = [], calls: string[][] = [], timeline: string[] = [];
+  const running = new Set<string>(), failRestart = new Set<string>();
+  const ctx: CliContext = {
+    appRoot: app, home, cwd: root, env: {}, isTTY: false,
+    stdout: text => output.push(text), stderr: text => output.push(text),
+    serviceDependencies: { platform, execPath: node, uid: 501, run: (binary, args, env) => {
+      calls.push([binary, ...args]);
+      for (const key of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_IDS", "OTHER_API_KEY"]) assert.equal(env[key], undefined);
+      if (binary === node) return { code: 0, stdout: "v24.18.0" };
+      if (binary === "agy") return { code: 0, stdout: "agy 1.5.15" };
+      if (!["systemctl", "launchctl", "journalctl"].includes(binary)) assert.fail("Unexpected executable; no real subprocesses allowed");
+      const status = args.includes("status") || args[0] === "list";
+      const id = platform === "darwin" ? args.at(-1)! : args.find(arg => arg.endsWith(".service")) ?? "";
+      const restart = args.includes("restart") || args[0] === "kickstart" && args.includes("-k");
+      timeline.push(`${status ? "status" : restart ? "restart" : "service"}:${id}`);
+      if (status) return { code: running.has(id) ? 0 : 3, stdout: `Active: active (running)\n"PID" = 123;\n${token} ${ids} ${apiKey}` };
+      if (restart && failRestart.has(id)) return { code: 1, stdout: `${token} ${apiKey}` };
+      return { code: 0, stdout: token };
+    } },
+  };
+  const layout = (name: string) => resolveProfileLayout(wandaHome, name, platform, home);
+  const install = (name: string, active = false) => {
+    const p = layout(name); fs.mkdirSync(dirname(p.serviceFile), { recursive: true }); fs.writeFileSync(p.serviceFile, "fixture");
+    if (active) running.add(platform === "darwin" ? p.label : p.unit);
+  };
+  const configure = (name: string, extra = "") => {
+    const p = layout(name);
+    fs.mkdirSync(p.workspace, { recursive: true }); fs.mkdirSync(dirname(p.stateFile), { recursive: true });
+    fs.writeFileSync(p.envFile, `TELEGRAM_BOT_TOKEN=${name}-${token}\nTELEGRAM_ALLOWED_USER_IDS=${ids}\nOTHER_API_KEY=${apiKey}\nDEFAULT_CWD=${p.workspace}\nSTATE_FILE=${p.stateFile}\nAUTO_SEED_SKILL_MANAGER=false\n${extra}`, { mode: 0o600 });
+    return p;
+  };
+  const cli = async (args: string[], override: Partial<CliContext> = {}) => {
+    output.length = 0;
+    const code = await runCli(args, { ...ctx, ...override });
+    const text = output.join("\n");
+    for (const value of [token, ids, ...ids.split(","), apiKey]) assert.ok(!text.includes(value), "CLI leaked a fixture credential");
+    return { code, text };
+  };
+  return { root, home, wandaHome, app, node, ctx, calls, timeline, running, failRestart, layout, configure, install, cli };
+}
+
+test("create: private permissions, default-home paths, no secret echo and no overwrite", async t => {
+  const h = fixture(t), answers = [token, ids];
+  let result = await h.cli(["profile", "create", "writing"], { isTTY: true, prompt: async () => answers.shift()! });
+  assert.equal(result.code, 0, result.text); assert.match(result.text, /wanda -p writing doctor/); assert.match(result.text, /wanda -p writing install/);
+  const p = h.layout("writing");
+  for (const directory of [resolve(h.wandaHome, "profiles"), p.profileDir, p.workspace, dirname(p.stateFile)]) assert.equal(fs.statSync(directory).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(p.envFile).mode & 0o777, 0o600);
+  const content = fs.readFileSync(p.envFile, "utf8"), env = parseEnv(content);
+  assert.equal(env.TELEGRAM_BOT_TOKEN, token); assert.equal(env.TELEGRAM_ALLOWED_USER_IDS, ids);
+  assert.equal(env.DEFAULT_CWD, "~/.wanda/profiles/writing/workspace"); assert.equal(env.STATE_FILE, "~/.wanda/profiles/writing/state/state.json");
+  result = await h.cli(["profile", "create", "writing", "-y"]); assert.equal(result.code, 1); assert.match(result.text, /already exists/);
+  assert.equal(fs.readFileSync(p.envFile, "utf8"), content);
+});
+test("create custom WANDA_HOME uses absolute safely quoted paths and -y/--non-interactive skip prompts", async t => {
+  const h = fixture(t), custom = resolve(h.home, "custom # home $&");
+  for (const [name, flag] of [["alpha", "-y"], ["beta", "--non-interactive"]]) {
+    const result = await h.cli(["profile", "create", name!, flag!], { env: { WANDA_HOME: custom }, isTTY: true, prompt: async () => assert.fail("must not prompt") });
+    assert.equal(result.code, 0, result.text);
+    const p = resolveProfileLayout(custom, name!, "linux", h.home), env = parseEnv(fs.readFileSync(p.envFile, "utf8"));
+    assert.equal(env.DEFAULT_CWD, p.workspace); assert.equal(env.STATE_FILE, p.stateFile); assert.equal(env.TELEGRAM_BOT_TOKEN, "");
+  }
+});
+test("create rejects reserved/invalid names and all symlink ancestors or occupied leaves", async t => {
+  const h = fixture(t);
+  for (const name of ["default", "all", "app", "bin", "state", "workspace", "profiles", "shared", "A", "../outside", "a/b", "", "a".repeat(33)]) {
+    assert.equal((await h.cli(["profile", "create", name, "-y"])).code, 1);
+  }
+  const outside = resolve(h.home, "outside"); fs.mkdirSync(outside);
+  fs.symlinkSync(outside, resolve(h.wandaHome, "profiles"));
+  assert.equal((await h.cli(["profile", "create", "writing", "-y"])).code, 1); assert.deepEqual(fs.readdirSync(outside), []);
+  fs.unlinkSync(resolve(h.wandaHome, "profiles")); fs.mkdirSync(resolve(h.wandaHome, "profiles"));
+  fs.symlinkSync(outside, h.layout("writing").profileDir);
+  assert.equal((await h.cli(["profile", "create", "writing", "-y"])).code, 1);
+  assert.equal((await h.cli(["-p", "writing", "version"])).code, 1);
+  assert.equal((await h.cli(["profile", "remove", "writing", "-y", "--force"])).code, 1);
+  assert.deepEqual(fs.readdirSync(outside), []);
+});
+test("create detects profiles parent replaced during interactive prompt", async t => {
+  const h = fixture(t), outside = resolve(h.home, "outside"); fs.mkdirSync(outside);
+  let swapped = false;
+  const result = await h.cli(["profile", "create", "writing"], { isTTY: true, prompt: async () => {
+    if (!swapped) {
+      swapped = true; fs.renameSync(resolve(h.wandaHome, "profiles"), resolve(h.wandaHome, "old-profiles"));
+      fs.symlinkSync(outside, resolve(h.wandaHome, "profiles"));
+    }
+    return "";
+  } });
+  assert.equal(result.code, 1); assert.deepEqual(fs.readdirSync(outside), []);
+});
+for (const platform of ["darwin", "linux"]) test(platform + ": list text/json has sorted profiles, env/service states, warnings and no credentials", async t => {
+  const h = fixture(t, platform);
+  h.configure("writing"); h.configure("default"); const missing = h.configure("wealth"); fs.unlinkSync(missing.envFile);
+  h.install("default", true); h.install("writing");
+  fs.symlinkSync(h.layout("writing").profileDir, resolve(h.wandaHome, "profiles/alias"));
+  let result = await h.cli(["profile", "list", "--json"]);
+  assert.equal(result.code, 0); const data = JSON.parse(result.text);
+  assert.deepEqual(data.profiles.map((p: { name: string }) => p.name), ["default", "wealth", "writing"]);
+  assert.deepEqual(data.profiles.map((p: { status: string }) => p.status), ["running", "not installed", "stopped"]);
+  assert.equal(data.profiles[1].envStatus, "missing"); assert.equal(data.warnings.length, 1);
+  result = await h.cli(["profile", "list"]); assert.equal(result.code, 0); assert.match(result.text, /\[WARN\].*symlink/);
+  assert.match(result.text, /writing\t.*\.env.*stopped/);
+});
+test("list redacts profile names/paths matching a credential while retaining valid JSON", async t => {
+  const h = fixture(t); h.configure("writing", "EXTRA_API_KEY=writing\n");
+  const result = await h.cli(["profile", "list", "--json"]);
+  assert.equal(result.code, 0); assert.ok(!result.text.includes("writing")); assert.equal(JSON.parse(result.text).profiles[0].name, "[redacted]");
+});
+for (const platform of ["darwin", "linux"]) test(platform + ": remove confirms, gates installed service, force uninstalls and never deletes external knowledge/symlink targets", async t => {
+  const h = fixture(t, platform), knowledge = resolve(h.home, "knowledge"); fs.mkdirSync(knowledge); fs.writeFileSync(resolve(knowledge, "keep"), "safe");
+  const p = h.configure("writing", `KNOWLEDGE_ROOT=${knowledge}\n`); fs.symlinkSync(knowledge, resolve(p.workspace, "knowledge"));
+  assert.equal((await h.cli(["profile", "remove", "default", "-y", "--force"])).code, 1);
+  assert.equal((await h.cli(["profile", "remove", "writing"])).code, 1); assert.ok(fs.existsSync(p.profileDir));
+  assert.equal((await h.cli(["profile", "remove", "writing"], { isTTY: true, prompt: async () => "no" })).code, 1);
+  h.install("writing", true);
+  let result = await h.cli(["profile", "remove", "writing", "--yes"]);
+  assert.equal(result.code, 1); assert.match(result.text, /uninstall.*--force/);
+  assert.equal((await h.cli(["profile", "remove", "writing", "--force"])).code, 1); assert.equal(h.calls.length, 0);
+  result = await h.cli(["profile", "remove", "writing", "--force", "--yes"]);
+  assert.equal(result.code, 0, result.text); assert.ok(!fs.existsSync(p.profileDir)); assert.ok(!fs.existsSync(p.serviceFile));
+  assert.equal(fs.readFileSync(resolve(knowledge, "keep"), "utf8"), "safe");
+  assert.ok(h.calls.some(call => call.includes(platform === "darwin" ? "bootout" : "disable")));
+});
+test("remove detects directory swap during confirmation and aborts on uninstall failure", async t => {
+  const h = fixture(t), p = h.configure("writing"), outside = resolve(h.home, "outside"); fs.mkdirSync(outside);
+  let result = await h.cli(["profile", "remove", "writing"], { isTTY: true, prompt: async () => {
+    fs.renameSync(p.profileDir, p.profileDir + ".old"); fs.symlinkSync(outside, p.profileDir); return "writing";
+  } });
+  assert.equal(result.code, 1); assert.ok(fs.existsSync(outside));
+  fs.unlinkSync(p.profileDir); fs.renameSync(p.profileDir + ".old", p.profileDir); h.install("writing");
+  result = await h.cli(["profile", "remove", "writing", "--force", "-y"], {
+    serviceDependencies: { ...h.ctx.serviceDependencies, run: () => ({ code: 1, stdout: token }) },
+  });
+  assert.equal(result.code, 1); assert.ok(fs.existsSync(p.profileDir));
+  // Non-installed interactive removal succeeds only with the exact name.
+  fs.unlinkSync(p.serviceFile);
+  assert.equal((await h.cli(["profile", "remove", "writing"], { isTTY: true, prompt: async () => "writing" })).code, 0);
+});
+for (const platform of ["darwin", "linux"]) test(platform + ": -p routes service install/status/logs and named descriptions without changing default", async t => {
+  const h = fixture(t, platform), p = h.configure("writing"); h.configure("default");
+  let result = await h.cli(["-p", "writing", "install", "--dry-run"]);
+  assert.equal(result.code, 0, result.text); assert.ok(result.text.includes(p.envFile)); assert.ok(result.text.includes(p.serviceFile));
+  assert.ok(result.text.includes(platform === "darwin" ? p.label : "Description=Wanda (writing)"));
+  result = await h.cli(["-p", "default", "install", "--dry-run"]);
+  assert.equal(result.code, 0, result.text); assert.ok(result.text.includes(h.layout("default").serviceFile));
+  assert.ok(!result.text.includes("Wanda (default)"));
+  for (const alias of [[], ["gateway"], ["service"]]) {
+    result = await h.cli(["--profile", "writing", ...alias, "status", "--dry-run"]);
+    assert.equal(result.code, 0, result.text); assert.ok(result.text.includes(platform === "darwin" ? p.label : p.unit));
+  }
+  result = await h.cli(["-p", "writing", "logs", "-n", "100", "--dry-run"]);
+  assert.equal(result.code, 0); assert.ok(result.text.includes(platform === "darwin" ? p.logFile : p.unit)); assert.match(result.text, /100/);
+});
+test("global selector priority, version, missing profile guidance and fail-closed conflicts", async t => {
+  const h = fixture(t); h.configure("writing"); h.configure("wealth");
+  const env = { WANDA_PROFILE: "wealth", WANDA_ENV_FILE: resolve(h.home, "wrong.env") };
+  let result = await h.cli(["-p", "writing", "version"], { env });
+  assert.equal(result.code, 0); assert.match(result.text, /profile: writing/); assert.ok(result.text.includes(h.layout("writing").envFile));
+  result = await h.cli(["version"], { env }); assert.equal(result.code, 0); assert.match(result.text, /profile: wealth/);
+  assert.equal(env.WANDA_ENV_FILE, resolve(h.home, "wrong.env"));
+  result = await h.cli(["-p", "missing", "status"]); assert.equal(result.code, 1); assert.match(result.text, /wanda profile create missing/);
+  for (const args of [["-p"], ["-p", "../escape", "status"], ["-p", "writing", "--profile", "wealth", "status"],
+    ["-p", "writing", "status", "--all"], ["-p", "writing", "run", "--env-file", "other"],
+    ["-p", "writing", "acp-proxy", "--env-file=other"], ["-p", "writing", "mcp"]]) assert.equal((await h.cli(args)).code, 1);
+  for (const args of [["status", "--all"], ["run", "--env-file", "other"]]) assert.equal((await h.cli(args, { env })).code, 1);
+  assert.equal(h.calls.length, 0);
+});
+test("mcp ignores even invalid WANDA_PROFILE and never loads .env or discovers profiles", async t => {
+  const h = fixture(t); h.configure("default");
+  const result = await h.cli(["mcp"], { env: { WANDA_PROFILE: "../invalid", DEFAULT_CWD: "/explicit/brain" }, startMcp: async env => {
+    assert.equal(env.DEFAULT_CWD, "/explicit/brain"); assert.equal(env.TELEGRAM_BOT_TOKEN, undefined); assert.equal(env.WANDA_ENV_FILE, undefined);
+  } });
+  assert.equal(result.code, 0, result.text); assert.equal(result.text, "");
+});
+test("run/acp-proxy route selected dotenv and never forward global -p to agy", async t => {
+  const h = fixture(t), p = h.configure("writing");
+  let foreground = false, proxy = false;
+  let result = await h.cli(["-p", "writing", "run"], { runForeground: async env => {
+    foreground = true; assert.equal(env.DEFAULT_CWD, p.workspace); assert.equal(env.STATE_FILE, p.stateFile); assert.equal(env.TELEGRAM_BOT_TOKEN, `writing-${token}`);
+  } });
+  assert.equal(result.code, 0, result.text); assert.ok(foreground);
+  result = await h.cli(["-p", "writing", "acp-proxy", "acp", "--model", "test"], { runProxy: async (args, env) => {
+    proxy = true; assert.equal(env.WANDA_ENV_FILE, p.envFile); assert.deepEqual(args, ["acp", "--model", "test"]);
+    const parsed = parseProxyArgs(args, env); assert.equal(parsed.mergedEnv.DEFAULT_CWD, p.workspace); assert.deepEqual(parsed.forwardArgs, args);
+    return { code: 0, signal: null };
+  } });
+  assert.equal(result.code, 0); assert.ok(proxy);
+  fs.unlinkSync(p.envFile);
+  assert.equal((await h.cli(["-p", "writing", "run"], { runForeground: async () => assert.fail("missing profile config must not start default bot") })).code, 1);
+});
+test("profile init and brain CLI commands use selected workspace/state, not the repository dotenv", async t => {
+  const h = fixture(t), p = h.configure("writing");
+  fs.writeFileSync(resolve(h.app, ".env"), "DEFAULT_CWD=/wrong\nSTATE_FILE=/wrong/state.json\n");
+  fs.writeFileSync(resolve(p.workspace, "MEMORY.md"), "profile-specific memory\n");
+  let result = await h.cli(["-p", "writing", "memory", "read", "--json"]);
+  assert.equal(result.code, 0, result.text); assert.match(result.text, /profile-specific memory/);
+  for (const args of [["history", "sessions", "--json"], ["review", "list", "--json"], ["skills", "audit", "--json"]]) {
+    result = await h.cli(["-p", "writing", ...args]); assert.equal(result.code, 0, result.text); assert.doesNotMatch(result.text, /wrong/);
+  }
+  result = await h.cli(["-p", "writing", "init", "--force", "-y"]); assert.equal(result.code, 0, result.text);
+  const env = parseEnv(fs.readFileSync(p.envFile, "utf8")); assert.equal(env.DEFAULT_CWD, p.workspace); assert.equal(env.STATE_FILE, p.stateFile);
+  assert.ok(!fs.existsSync(h.layout("default").envFile));
+});
+for (const alias of [[], ["gateway"], ["service"]]) test(`--all ${alias.join()}: ordered execution, skip uninstalled and continue after failure`, async t => {
+  const h = fixture(t); h.configure("writing"); h.configure("default"); h.configure("wealth");
+  h.install("default", true); h.install("writing", true); h.failRestart.add("wanda.service");
+  const result = await h.cli([...alias, "restart", "--all"]);
+  assert.equal(result.code, 1); assert.match(result.text, /\[SKIP\] User service not installed/);
+  assert.ok(result.text.indexOf("profile: default") < result.text.indexOf("profile: wealth"));
+  assert.ok(result.text.indexOf("profile: wealth") < result.text.indexOf("profile: writing"));
+  assert.deepEqual(h.timeline, ["restart:wanda.service", "restart:wanda-writing.service"]);
+  assert.match(result.text, /3 profiles, 1 failed, 1 skipped/);
+});
+test("--all start/stop skip missing services; status failure does not abort; unsupported commands and override ambiguity reject", async t => {
+  const h = fixture(t); h.configure("alpha"); h.configure("beta"); h.install("beta", true);
+  for (const command of ["start", "stop"]) {
+    const result = await h.cli([command, "--all"]); assert.equal(result.code, 0); assert.match(result.text, /1 skipped/);
+  }
+  const status = await h.cli(["status", "--all"]); assert.equal(status.code, 1); assert.match(status.text, /profile: beta/);
+  for (const args of [["install", "--all"], ["uninstall", "--all"], ["logs", "--all"], ["doctor", "--all", "--env-file", "x"],
+    ["restart", "--all", "--label", "x"], ["restart", "--all", "--all"], ["start", "--all", "--typo"]]) assert.equal((await h.cli(args)).code, 1);
+});
+test("empty --all friendly output; doctor fails; cross-profile checks include conflicts and anomalous entry warnings", async t => {
+  const h = fixture(t);
+  assert.equal((await h.cli(["doctor", "--all"])).code, 1);
+  for (const command of ["status", "start", "stop", "restart"]) assert.equal((await h.cli([command, "--all"])).code, 0);
+  const a = h.configure("alpha", `TELEGRAM_BOT_TOKEN=${token}\nKNOWLEDGE_ROOT=\n`);
+  h.configure("beta", `TELEGRAM_BOT_TOKEN=${token}\nDEFAULT_CWD=${a.workspace}\nSTATE_FILE=${a.stateFile}\n`);
+  fs.symlinkSync(a.profileDir, resolve(h.wandaHome, "profiles/link"));
+  const result = await h.cli(["doctor", "--all", "--dry-run"]);
+  assert.equal(result.code, 1); assert.match(result.text, /=== cross-profile checks ===/);
+  for (const text of ["Duplicate TELEGRAM_BOT_TOKEN", "Overlapping STATE_FILE", "Overlapping DEFAULT_CWD", "symlink"]) assert.ok(result.text.includes(text));
+});
+test("doctor --all allows shared knowledge root and redacts secrets belonging to later profiles from earlier output", async t => {
+  const h = fixture(t), knowledge = resolve(h.home, "knowledge"); fs.mkdirSync(knowledge);
+  h.configure("alpha", `KNOWLEDGE_ROOT=${knowledge}\n`); h.configure("beta", `KNOWLEDGE_ROOT=${knowledge}\nEXTRA_API_KEY=alpha\n`);
+  const result = await h.cli(["doctor", "--all", "--dry-run"]);
+  assert.equal(result.code, 0, result.text); assert.match(result.text, /No cross-profile conflicts/); assert.ok(!result.text.includes("alpha"));
+});
+for (const noRestart of [false, true]) test("update snapshots running profiles before installer; preserves stopped/uninstalled: noRestart=" + noRestart, async t => {
+  const h = fixture(t);
+  for (const name of ["default", "alpha", "beta", "gamma", "zeta"]) h.configure(name);
+  h.install("default", true); h.install("alpha"); h.install("beta", true); h.install("zeta", true);
+  h.failRestart.add("wanda.service");
+  const result = await h.cli(["update", "--version", "v-test", ...(noRestart ? ["--no-restart"] : [])], { executeInstaller: (installer, args, env) => {
+    assert.equal(installer, resolve(h.app, "install.sh")); assert.deepEqual(args, ["--update", "--version", "v-test"]); assert.equal(env.WANDA_HOME, h.wandaHome);
+    h.timeline.push("installer"); h.running.clear(); h.running.add("wanda-alpha.service"); return 0;
+  } });
+  assert.equal(result.code, noRestart ? 0 : 1, result.text);
+  assert.deepEqual(h.timeline, ["status:wanda.service", "status:wanda-alpha.service", "status:wanda-beta.service", "status:wanda-zeta.service", "installer",
+    ...(noRestart ? [] : ["restart:wanda.service", "restart:wanda-beta.service", "restart:wanda-zeta.service"])]);
+  if (!noRestart) assert.match(result.text, /Rolling restart failed: default/);
+});
+test("-p default init initializes a previously absent custom home", async t => {
+  const h = fixture(t), wandaHome = resolve(h.home, "new-wanda-home");
+  const result = await h.cli(["-p", "default", "init", "-y"], { env: { WANDA_HOME: wandaHome } });
+  assert.equal(result.code, 0, result.text);
+  const envFile = resolve(wandaHome, ".env"), env = parseEnv(fs.readFileSync(envFile, "utf8"));
+  assert.equal(env.DEFAULT_CWD, resolve(wandaHome, "workspace")); assert.equal(env.STATE_FILE, resolve(wandaHome, "state/state.json"));
+  assert.equal(fs.statSync(envFile).mode & 0o777, 0o600);
+});
+test("unselected source checkout keeps repository dotenv priority even when named profiles exist", async t => {
+  const h = fixture(t); h.configure("writing"); h.configure("default");
+  const appRoot = resolve(h.root, "checkout"); fs.mkdirSync(appRoot); fs.writeFileSync(resolve(appRoot, ".env"), "SOURCE_CHECKOUT=yes\n");
+  let result = await h.cli(["version"], { appRoot });
+  assert.equal(result.code, 0); assert.ok(result.text.includes(resolve(appRoot, ".env"))); assert.doesNotMatch(result.text, /profile:/);
+  result = await h.cli(["-p", "default", "version"], { appRoot });
+  assert.equal(result.code, 0); assert.ok(result.text.includes(h.layout("default").envFile)); assert.match(result.text, /profile: default/);
+});
+test("selected proxy rechecks dotenv at read time and refuses a raced symlink", async t => {
+  const h = fixture(t), p = h.configure("writing"), other = h.configure("other");
+  const result = await h.cli(["-p", "writing", "acp-proxy", "acp"], { runProxy: async (args, env) => {
+    fs.unlinkSync(p.envFile); fs.symlinkSync(other.envFile, p.envFile);
+    assert.throws(() => parseProxyArgs(args, env), /Unsafe/);
+    return { code: 1, signal: null };
+  } });
+  assert.equal(result.code, 1);
+});
+test("all orchestration reports an unsafe dotenv without reading its referent or aborting later profiles", async t => {
+  const h = fixture(t), a = h.configure("alpha"), b = h.configure("beta"); h.install("alpha"); h.install("beta", true);
+  fs.unlinkSync(a.envFile); fs.symlinkSync(b.envFile, a.envFile);
+  const result = await h.cli(["status", "--all"]);
+  assert.equal(result.code, 1); assert.match(result.text, /Unsafe or unreadable profile/); assert.match(result.text, /profile: beta/);
+  assert.deepEqual(h.timeline, ["status:wanda-beta.service"]);
+});
+test("macOS update probes before installer and only kickstarts previously running labels", async t => {
+  const h = fixture(t, "darwin");
+  for (const name of ["default", "alpha", "beta"]) h.configure(name);
+  h.install("default", true); h.install("alpha"); h.install("beta", true);
+  const result = await h.cli(["update"], { executeInstaller: () => { h.timeline.push("installer"); return 0; } });
+  assert.equal(result.code, 0, result.text);
+  assert.deepEqual(h.timeline, ["status:com.wanda.service", "status:com.wanda.service.alpha", "status:com.wanda.service.beta", "installer",
+    "restart:gui/501/com.wanda.service", "restart:gui/501/com.wanda.service.beta"]);
+});
+
+test("update rejects symlinked installation roots before invoking installer", async t => {
+  const h = fixture(t), alias = resolve(h.home, "alias"); fs.symlinkSync(h.wandaHome, alias);
+  const result = await h.cli(["update"], { env: { WANDA_HOME: alias }, executeInstaller: () => assert.fail("unsafe root must never reach installer") });
+  assert.equal(result.code, 1); assert.match(result.text, /symlink/); assert.deepEqual(h.calls, []);
+});
+test("create permits whitespace-separated allowed IDs but rejects dotenv/control injection without echo", async t => {
+  const h = fixture(t), answers = [token, "876543219, 765432198"];
+  let result = await h.cli(["profile", "create", "writing"], { isTTY: true, prompt: async () => answers.shift()! });
+  assert.equal(result.code, 0, result.text);
+  assert.equal(parseEnv(fs.readFileSync(h.layout("writing").envFile, "utf8")).TELEGRAM_ALLOWED_USER_IDS, "876543219, 765432198");
+  result = await h.cli(["profile", "create", "unsafe"], { isTTY: true, prompt: async () => token + "\nOTHER_API_KEY=injected" });
+  assert.equal(result.code, 1); assert.ok(!result.text.includes("injected")); assert.ok(!fs.existsSync(h.layout("unsafe").profileDir));
+});
+
+for (const selector of ["short", "equals", "environment"]) test(`profile option boundaries preserve brain CLI and proxy arguments: ${selector}`, async t => {
+  const h = fixture(t), p = h.configure("writing");
+  const prefix = selector === "short" ? ["-p", "writing"] : selector === "equals" ? ["--profile=writing"] : [];
+  const env = selector === "environment" ? { WANDA_PROFILE: "writing" } : {};
+  for (const args of [["skills", "proposals", "--all", "--json"], ["review", "list", "--all", "--json"],
+    ...["--all", "--env-file", "--env-file=literal"].map(term => ["history", "search", "--json", "--", term])]) {
+    const result = await h.cli([...prefix, ...args], { env });
+    assert.equal(result.code, 0, result.text); assert.doesNotThrow(() => JSON.parse(result.text));
+  }
+  for (const args of [["acp", "--all", "--model", "offline"], ["acp", "--", "--all", "--env-file", "/must-not-read", "--env-file=literal"]]) {
+    let forwarded: ReturnType<typeof parseProxyArgs> | undefined;
+    const result = await h.cli([...prefix, "acp-proxy", ...args], { env, runProxy: async (actual, proxyEnv) => {
+      forwarded = parseProxyArgs(actual, proxyEnv);
+      return { code: 0, signal: null };
+    } });
+    assert.equal(result.code, 0, result.text);
+    assert.deepEqual(forwarded?.forwardArgs, args);
+    assert.equal(forwarded?.mergedEnv.WANDA_ENV_FILE, p.envFile);
+    assert.equal(forwarded?.mergedEnv.DEFAULT_CWD, p.workspace);
+  }
+  // Service --all still conflicts, including both aliases; real env-file options still fail closed.
+  for (const alias of [[], ["gateway"], ["service"]]) for (const command of ["doctor", "status", "start", "stop", "restart", "install", "uninstall", "logs"]) {
+    const result = await h.cli([...prefix, ...alias, command, "--all"], { env });
+    assert.equal(result.code, 1); assert.match(result.text, /Profile selection.*service --all/);
+  }
+  let proxyCalled = false;
+  for (const command of [["skills", "proposals"], ["review", "list"], ["history", "search"], ["acp-proxy", "acp"], ["gateway", "status"]]) {
+    for (const flag of [["--env-file", "/must-not-read"], ["--env-file=/must-not-read"]]) {
+      const result = await h.cli([...prefix, ...command, ...flag], { env, runProxy: async () => { proxyCalled = true; return { code: 0, signal: null }; } });
+      assert.equal(result.code, 1); assert.match(result.text, /Profile selection.*--env-file/);
+    }
+  }
+  assert.equal(proxyCalled, false); assert.deepEqual(h.calls, []);
+});
+
+test("update rejects every explicit profile selector before discovery or installation", async t => {
+  const h = fixture(t); h.configure("writing"); h.install("writing", true);
+  let installerCalled = false;
+  for (const name of ["writing", "default", "missing"]) for (const prefix of [["-p", name], ["--profile", name], [`--profile=${name}`]]) {
+    const result = await h.cli([...prefix, "update"], { executeInstaller: () => { installerCalled = true; return 0; } });
+    assert.equal(result.code, 1); assert.match(result.text, /shared runtime.*all previously running profiles.*cannot accept -p\/--profile/);
+  }
+  assert.equal(installerCalled, false); assert.deepEqual(h.calls, []);
+});
+for (const selected of ["writing", "missing", "../invalid"]) test(`ambient WANDA_PROFILE does not scope or block shared update: ${selected}`, async t => {
+  const h = fixture(t); h.configure("default"); h.configure("writing"); h.install("default", true); h.install("writing", true);
+  let installerEnv: NodeJS.ProcessEnv | undefined;
+  const env = { WANDA_PROFILE: selected };
+  const result = await h.cli(["update"], { env, executeInstaller: (_installer, _args, actual) => {
+    installerEnv = actual; h.timeline.push("installer"); return 0;
+  } });
+  assert.equal(result.code, 0, result.text);
+  assert.ok(installerEnv); assert.equal(installerEnv.WANDA_PROFILE, undefined); assert.equal(installerEnv.WANDA_ENV_FILE, undefined);
+  assert.equal(installerEnv.TELEGRAM_BOT_TOKEN, undefined); assert.equal(env.WANDA_PROFILE, selected);
+  assert.deepEqual(h.timeline, ["status:wanda.service", "status:wanda-writing.service", "installer", "restart:wanda.service", "restart:wanda-writing.service"]);
+});
+
+for (const prefix of [["-p", "missing"], ["--profile", "missing"], ["--profile=missing"]]) for (const command of ["mcp", "acp-proxy"]) {
+  test(`protocol logging switches to stderr before selection errors: ${prefix.join(" ")} ${command}`, async t => {
+    const h = fixture(t), out: string[] = [], err: string[] = [];
+    setLogStream("stdout"); t.after(() => setLogStream("stdout"));
+    t.mock.method(console, "log", (...args: unknown[]) => { out.push(args.join(" ")); });
+    t.mock.method(process.stderr, "write", (chunk: unknown) => { err.push(String(chunk)); return true; });
+    // Emit a logger event in the early error sink, before executeCli can set the protocol stream again.
+    const code = await runCli([...prefix, command], { ...h.ctx, stderr: () => log("startup_failed") });
+    assert.equal(code, 1); assert.deepEqual(out, []); assert.equal(err.length, 1);
+    assert.equal(JSON.parse(err[0]!).event, "startup_failed"); assert.deepEqual(h.calls, []);
+  });
+}
+
+test("profile list distinguishes dangling dotenv symlinks from missing entries in text and JSON", async t => {
+  const h = fixture(t), dangling = h.configure("dangling"), missing = h.configure("missing"); h.configure("readable");
+  const referent = resolve(h.home, "absent-secret.env");
+  fs.unlinkSync(dangling.envFile); fs.symlinkSync(referent, dangling.envFile); fs.unlinkSync(missing.envFile);
+  const json = await h.cli(["profile", "list", "--json"]);
+  assert.equal(json.code, 0);
+  assert.deepEqual(JSON.parse(json.text).profiles.map((p: { name: string; envStatus: string }) => [p.name, p.envStatus]),
+    [["dangling", "unreadable"], ["missing", "missing"], ["readable", "readable"]]);
+  const text = await h.cli(["profile", "list"]);
+  assert.equal(text.code, 0); assert.match(text.text, /dangling\t.*\.env: unreadable/); assert.match(text.text, /missing\t.*\.env: missing/);
+  assert.ok(fs.lstatSync(dangling.envFile).isSymbolicLink()); assert.equal(fs.existsSync(referent), false); assert.deepEqual(h.calls, []);
+});
+
+for (const force of [false, true]) test(`profile init quotes custom-home paths and gives scoped next steps: force=${force}`, async t => {
+  const h = fixture(t), env = { WANDA_HOME: resolve(h.home, "custom # home $&") };
+  const p = resolveProfileLayout(env.WANDA_HOME, "writing", "linux", h.home);
+  assert.equal((await h.cli(["profile", "create", "writing", "-y"], { env })).code, 0);
+  if (!force) fs.unlinkSync(p.envFile);
+  const result = await h.cli(["--profile=writing", "init", "-y", ...(force ? ["--force"] : [])], { env });
+  assert.equal(result.code, 0, result.text);
+  const parsed = parseEnv(fs.readFileSync(p.envFile, "utf8"));
+  assert.equal(parsed.DEFAULT_CWD, p.workspace); assert.equal(parsed.STATE_FILE, p.stateFile);
+  assert.equal(fs.statSync(p.envFile).mode & 0o777, 0o600);
+  assert.match(result.text, /wanda -p writing doctor/); assert.match(result.text, /wanda -p writing install/);
+  assert.doesNotMatch(result.text, /Run: wanda (doctor|install)/);
+  // Updating missing credentials must preserve those paths and the scoped guidance too.
+  const answers = [token, ids];
+  const updated = await h.cli(["-p", "writing", "init"], { env, isTTY: true, prompt: async () => answers.shift()! });
+  assert.equal(updated.code, 0, updated.text);
+  assert.match(updated.text, /wanda -p writing doctor/); assert.match(updated.text, /wanda -p writing install/);
+  const saved = parseEnv(fs.readFileSync(p.envFile, "utf8"));
+  assert.equal(saved.DEFAULT_CWD, p.workspace); assert.equal(saved.STATE_FILE, p.stateFile);
+  assert.equal(saved.TELEGRAM_BOT_TOKEN, token); assert.equal(saved.TELEGRAM_ALLOWED_USER_IDS, ids);
+});
+for (const prefix of [[], ["-p", "default"]]) test(`default init keeps unscoped next steps: ${prefix.join(" ") || "implicit"}`, async t => {
+  const h = fixture(t), env = { WANDA_HOME: resolve(h.home, "default # home") };
+  const result = await h.cli([...prefix, "init", "-y"], { env });
+  assert.equal(result.code, 0, result.text); assert.match(result.text, /Run: wanda doctor/); assert.match(result.text, /Run: wanda install/);
+  assert.doesNotMatch(result.text, /wanda -p/);
+  const parsed = parseEnv(fs.readFileSync(resolve(env.WANDA_HOME, ".env"), "utf8"));
+  assert.equal(parsed.DEFAULT_CWD, resolve(env.WANDA_HOME, "workspace")); assert.equal(parsed.STATE_FILE, resolve(env.WANDA_HOME, "state/state.json"));
+});
+
+test("--profile=name overrides the environment and rejects empty or duplicate mixed selectors", async t => {
+  const h = fixture(t); h.configure("writing"); h.configure("wealth");
+  const env = { WANDA_PROFILE: "wealth" };
+  const result = await h.cli(["--profile=writing", "version"], { env });
+  assert.equal(result.code, 0); assert.match(result.text, /profile: writing/); assert.ok(result.text.includes(h.layout("writing").envFile));
+  assert.equal(env.WANDA_PROFILE, "wealth");
+  for (const flags of [["--profile="], ["--profile=writing", "--profile=wealth"], ["-p", "writing", "--profile=wealth"],
+    ["--profile=writing", "-p", "wealth"], ["--profile", "writing", "--profile=wealth"], ["--profile=writing", "--profile", "wealth"]]) {
+    const rejected = await h.cli([...flags, "version"], { env });
+    assert.equal(rejected.code, 1); assert.match(rejected.text, flags.length === 1 ? /Missing profile name/ : /Duplicate profile selector/);
+  }
+  const invalid = await h.cli(["--profile=../invalid", "version"], { env });
+  assert.equal(invalid.code, 1); assert.match(invalid.text, /Invalid or reserved profile name/); assert.deepEqual(h.calls, []);
+});
+
+test("failed update never restarts any profile", async t => {
+  const h = fixture(t); h.configure("writing"); h.install("writing", true);
+  const result = await h.cli(["update"], { executeInstaller: () => 23 });
+  assert.equal(result.code, 23); assert.deepEqual(h.timeline, ["status:wanda-writing.service"]);
+});

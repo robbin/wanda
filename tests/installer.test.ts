@@ -2,7 +2,7 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, lstatSync, readdirSync, readlinkSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { temp } from "./helpers.js";
 
@@ -123,6 +123,32 @@ for (const step of ["install", "build", "stage"]) test("local install preserves 
   if (step !== "stage") assert.doesNotMatch(h.logs(), /^stage$/m);
   if (step === "install") assert.doesNotMatch(h.logs(), /^pnpm build$/m);
 });
+for (const source of [false, true]) test("update preserves entire profiles tree byte-for-byte, permissions and symlinks: source=" + source, t => {
+  const h = fixture(t), profiles = resolve(dirname(h.app), "profiles");
+  for (const name of ["writing", "wealth"]) {
+    for (const path of ["workspace/.agents/skills/custom", "state/gemini-api-profile", "auxiliary"])
+      mkdirSync(resolve(profiles, name, path), { recursive: true, mode: 0o700 });
+    for (const path of [".env", "workspace/BOT.md", "workspace/MEMORY.md", "workspace/.agents/skills/custom/SKILL.md", "state/state.json", "state/gemini-api-profile/preferences.json", "auxiliary/unknown.dat"])
+      writeFileSync(resolve(profiles, name, path), name + ":" + path, { mode: 0o600 });
+  }
+  symlinkSync("../wealth/workspace", resolve(profiles, "writing/link"));
+  const snapshot = () => {
+    const result: unknown[] = [];
+    const visit = (path: string) => {
+      const stat = lstatSync(path);
+      result.push([path, stat.mode, stat.ino, stat.isSymbolicLink() ? readlinkSync(path) : stat.isFile() ? readFileSync(path).toString("hex") : null]);
+      if (stat.isDirectory()) for (const child of readdirSync(path).sort()) visit(resolve(path, child));
+    };
+    visit(profiles); return result;
+  };
+  const before = snapshot();
+  if (!source) h.pack();
+  const result = h.run(["--update", ...(source ? ["--local", h.checkout] : ["--version", "v-test"])]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(snapshot(), before);
+  assert.doesNotMatch(h.logs(), /^init /m);
+});
+
 test("pnpm-locked source refuses an unlocked npm fallback", t => {
   const h = fixture(t, "npm"), result = h.run(["--update", "--local", h.checkout]);
   assert.notEqual(result.status, 0, result.stdout + result.stderr); h.intact();

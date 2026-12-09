@@ -25,7 +25,8 @@ Paseo / other ACP hosts     <-- stdio        -->  wanda acp-proxy   <-- stdio AC
 ├── bin/wanda       # CLI launcher (symlinked into ~/.local/bin/wanda)
 ├── .env            # Credentials and config (0600, isolated from workspace)
 ├── state/          # Protected bridge state (state.json, cron-*, skill-*, 0700)
-└── workspace/      # Personal brain (BOT.md, MEMORY.md, history/, schedules.json, .agents/skills/)
+├── workspace/      # Default brain (BOT.md, MEMORY.md, history/, schedules.json, .agents/skills/)
+└── profiles/       # Optional named profiles: <name>/.env, state/, workspace/
 ```
 
 Read [PHILOSOPHY.md](./PHILOSOPHY.md) for the full design philosophy, compounding-asset rationale, and strict scope boundaries.
@@ -102,6 +103,24 @@ wanda status
 
 Open your bot in Telegram private chat and send `/help` or `/status` to verify the connection.
 
+### Multiple Bots (Multi-profile Step 1)
+
+Each profile runs an independent Node process with its own credentials, brain, state and user service; all share the installed runtime.
+
+```sh
+wanda profile create writing        # Hidden credential prompts; -y creates an empty template
+wanda -p writing doctor
+wanda -p writing install
+wanda profile list --json
+wanda status --all
+wanda doctor --all                  # Also checks conflicts across profiles
+wanda -p writing acp-proxy acp      # Desktop sessions share this profile's brain
+```
+
+`-p <name>` / `--profile <name>` / `--profile=<name>` overrides `WANDA_PROFILE`; no selector preserves legacy single-Bot behavior, while `-p default` explicitly selects `~/.wanda/.env`. Named profiles live in `~/.wanda/profiles/<name>/`. `wanda update` preserves this entire tree and rolls restarts only across profiles running before the update (`--no-restart` skips restarts). Shared updates reject explicit `-p` / `--profile` and ignore ambient `WANDA_PROFILE`. Removal requires confirmation: `wanda profile remove writing --yes`; installed services must first be uninstalled or explicitly removed with `--force`.
+
+Processes under the same OS user are not filesystem sandboxes. Shared `KNOWLEDGE_ROOT` is allowed; domain/skill subset filtering and operational resilience extensions remain Step 2. See [multi-profile reference](./docs/reference.md#multi-profile-step-1).
+
 ### Development from Source
 
 ```sh
@@ -160,6 +179,7 @@ Full environment variables, service options, and migration steps from `agy-teleg
 | [docs/usage-guide.md](./docs/usage-guide.md) | When to use raw agent CLIs vs. Wanda, plus daily asset-compounding habits |
 | [docs/reference.md](./docs/reference.md) | Complete feature specs, environment variables, ACP proxy, and service ops |
 | [TODO.md](./TODO.md) | Delivered milestones and prioritized Tier 1 / Tier 2 roadmap |
+| [docs/multi-profile-design.md](./docs/multi-profile-design.md) | Multi-profile Step 1 layout, CLI, service isolation and acceptance contract |
 | [docs/memory-design.md](./docs/memory-design.md) | Detailed design for memory governance, history schema v2, and review flow |
 | [docs/knowledge-workspace-design.md](./docs/knowledge-workspace-design.md) | Optional knowledge workspace binding (`KNOWLEDGE_ROOT`), asset boundaries, and multi-profile domain mounting |
 

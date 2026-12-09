@@ -25,7 +25,8 @@ Paseo / 其他 ACP 宿主     <-- stdio  --> wanda acp-proxy   <-- stdio ACP -->
 ├── bin/wanda       # CLI 入口（同时软链到 ~/.local/bin/wanda）
 ├── .env            # 凭据与配置（0600，与工作区严格隔离）
 ├── state/          # 受保护桥接状态（state.json、cron-*、skill-*，0700）
-└── workspace/      # 个人大脑资产（BOT.md、MEMORY.md、history/、schedules.json、.agents/skills/）
+├── workspace/      # 默认大脑资产（BOT.md、MEMORY.md、history/、schedules.json、.agents/skills/）
+└── profiles/       # 可选命名 profile：<name>/.env、state/、workspace/
 ```
 
 完整的设计理念、复利个人资产视角与边界定义见 [PHILOSOPHY.zh-CN.md](./PHILOSOPHY.zh-CN.md)。
@@ -102,6 +103,24 @@ wanda status
 
 启动后在 Telegram 私聊中找到你的 Bot，发送 `/help` 或 `/status` 即可确认联通。
 
+### 多 Bot（Multi-profile Step 1）
+
+每个 profile 使用独立 Node 进程、凭据、大脑、状态与用户服务，共享同一份已安装运行时。
+
+```sh
+wanda profile create writing        # 隐藏凭据输入；-y 只创建待填写模板
+wanda -p writing doctor
+wanda -p writing install
+wanda profile list --json
+wanda status --all
+wanda doctor --all                  # 追加跨 profile 冲突检查
+wanda -p writing acp-proxy acp      # 桌面会话共享该 profile 的大脑
+```
+
+`-p <name>` / `--profile <name>` / `--profile=<name>` 优先于 `WANDA_PROFILE`；不选择 profile 时保留原单 Bot 行为，`-p default` 则明确读取 `~/.wanda/.env`。命名 profile 位于 `~/.wanda/profiles/<name>/`。`wanda update` 完整保留该目录，仅对更新前运行中的 profile 依次滚动重启（`--no-restart` 跳过重启）。共享更新拒绝显式 `-p` / `--profile`，忽略环境中的 `WANDA_PROFILE`。删除须确认：`wanda profile remove writing --yes`；已安装服务须先卸载，或显式加 `--force` 先卸载再删除。
+
+同一 OS 用户下的进程不是文件系统沙箱。允许共享 `KNOWLEDGE_ROOT`；子域／技能子集过滤及运维韧性扩展保留为 Step 2。详见[多 profile 参考](./docs/reference.zh-CN.md#multi-profile-step-1)。
+
 ### 从源码开发运行
 
 ```sh
@@ -160,6 +179,7 @@ wanda mcp
 | [docs/usage-guide.zh-CN.md](./docs/usage-guide.zh-CN.md) | 裸用 Agent CLI 与 Wanda 的使用边界及日常资产沉淀节奏 |
 | [docs/reference.zh-CN.md](./docs/reference.zh-CN.md) | 全部功能规格、环境变量表、ACP 代理与后台运维细则 |
 | [TODO.md](./TODO.md) | 已完成里程碑与第一、第二梯队演进清单 |
+| [docs/multi-profile-design.md](./docs/multi-profile-design.md) | Multi-profile Step 1 目录、CLI、服务隔离与验收契约 |
 | [docs/memory-design.md](./docs/memory-design.md) | 记忆治理、历史 schema v2 与增量复盘详细设计 |
 | [docs/knowledge-workspace-design.md](./docs/knowledge-workspace-design.md) | 可选个人知识库绑定（`KNOWLEDGE_ROOT`）、资产分工与多角色子域挂载设计 |
 

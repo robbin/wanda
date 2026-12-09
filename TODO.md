@@ -123,12 +123,15 @@
 
 先立“一 profile 一进程 + 可插拔本地 Agent 后端”的通用底座，再在此之上补齐单人高频交互体验与记忆/技能资产进阶，避免后续返工。本阶段各 profile 之间保持彻底隔离，跨 Bot 通信留到第二梯队实现。
 
-- [ ] Multi-profile 基础架构（一 profile 一独立 Node 进程）
-  - 建立清晰的 profile 目录约定（共享 `~/.wanda/app` 运行时，每个 profile 独立隔离 `.env`、`BOT.md`、`MEMORY.md`、`state/`、`workspace/` 与默认工作目录），单 Bot 默认目录 `~/.wanda` 保持 100% 向下兼容，不使用多角色时零心智负担。
-  - 承接 [docs/knowledge-workspace-design.md](docs/knowledge-workspace-design.md) 第二阶段：允许多个 profile 各自隔离私有大脑的同时共同绑定同一个可选个人知识库（`KNOWLEDGE_ROOT`），并按角色声明关注子域（`DOMAIN_PATHS`）与挂载的知识库技能子集，避免无关技能分散注意力。
-  - 每个 profile 对应一个独立 Node 进程与独立用户服务单元（`launchd` / `systemd`），利用操作系统进程边界天然隔离 Token、记忆、会话、审批与 Cron 状态，避免单进程多租户串台风险；单 profile 重启不影响其他 Bot 正在运行的任务（同时诚实界定：同 OS 用户下不构成 OS 级文件系统沙箱）。
-  - 提供统一的 CLI 编排能力（`wanda profile create/list/remove`、`wanda -p <name> <cmd>`、`wanda status|start|stop|restart|doctor --all`、`wanda update` 自动滚动重启已运行 profile），并在 `doctor --all` 中检测重复 Bot Token 或状态路径冲突。
-  - 运维韧性补齐：`wanda doctor` 支持 `--quiet-if-clean`（无异常输出 `[[NO_NOTIFY]]`，便于复用现有 Cron 作为巡检 preflight）；后台常驻服务加入重启循环熔断器（5 分钟内连续 3 次异常重启暂停自动恢复）与 `(pid, start_time)` 进程指纹校验，避免 PID 复用误杀。
+- [x] Multi-profile Step 1 基础架构（一 profile 一独立 Node 进程；[设计与验收契约](docs/multi-profile-design.md)）
+  - [x] 共享 `~/.wanda/app`，默认 profile 保持根级 `.env`、`state/`、`workspace/`；命名 profile 位于 `profiles/<name>/`，新目录 `0700`、`.env` `0600`，名称与保留名校验、符号链接拒绝和 `O_NOFOLLOW` 写入，不覆盖既有 profile。
+  - [x] 独立 `launchd` / `systemd --user` 服务与日志、独立凭据／记忆／会话／审批／Cron／Gemini API profile，保留原单 Bot 服务名与源码 `.env` 优先级；同 OS 用户下不构成文件系统沙箱。
+  - [x] `wanda profile create/list/remove`、全局 `-p` / `--profile` / `WANDA_PROFILE`，服务／前台／大脑 CLI／ACP 代理路由；MCP 不读 dotenv。删除确认与已安装服务门控，`--force` 先卸载，只删 profile 物理目录，不碰外部知识库。
+  - [x] `status|start|stop|restart|doctor --all` 顺序编排、未安装服务跳过、失败继续与汇总；doctor 检测 Token 摘要重复、状态／工作区重叠、label 重复及异常目录项，共享 `KNOWLEDGE_ROOT` 合法放行；输出统一脱敏。
+  - [x] `wanda update` 在更新前探测运行中 profile，更新后仅滚动重启这些 profile，支持 `--no-restart`；安装器完整保留 `profiles/`，补齐离线回归与双语文档。
+- [ ] Multi-profile Step 2：知识库子域／技能子集与运维韧性
+  - [ ] 承接 [docs/knowledge-workspace-design.md](docs/knowledge-workspace-design.md) 第二阶段，在已支持共享 `KNOWLEDGE_ROOT` 的基础上按角色声明 `DOMAIN_PATHS` 与 `KNOWLEDGE_SKILLS`，避免无关技能分散注意力。
+  - [ ] `wanda doctor --quiet-if-clean`（无异常输出 `[[NO_NOTIFY]]`，复用现有 Cron preflight）、重启循环熔断器（5 分钟内连续 3 次异常重启暂停自动恢复）与 `(pid, start_time)` 进程指纹校验，避免 PID 复用误杀。
 - [ ] 可插拔本地 Agent 后端抽象与 Pi Agent 适配
   - 将现有 `AcpClient` 抽离为通用的本地 `AgentBackend` 接口，`agy` 保持默认实现与 100% 向后兼容，支持 per-profile 通过 `AGENT_BACKEND=agy|pi` 独立选择底层 Agent 与默认模型／思考档位（零 LLM SDK 依赖）。
   - 显式声明后端能力矩阵（是否支持 `steer`、交互审批透传、`compact`、图片输入、原生会话恢复），原生 session ID 绑定后端不跨引擎混用；恢复失败明确提示，绝不静默降级为空白新会话；`steer` 区分三态（已送达／确认未送达可排队／可能已送达禁止重复排队），跳过未启动串行工具调用时补齐配对合成结果以维持上下文结构合法。
