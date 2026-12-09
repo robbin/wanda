@@ -14,7 +14,7 @@ function fixture(t: TestContext, manager: "pnpm" | "corepack" | "npm" = "pnpm") 
   mkdirSync(bin); mkdirSync(app, { recursive: true }); writeFileSync(resolve(app, "old-runtime"), "preserve me");
   writeFileSync(trace, "");
   // An explicit PATH prevents tests from invoking the real curl/git/package managers.
-  for (const name of ["bash", "uname", "mktemp", "rm", "mkdir", "chmod", "mv", "ln", "basename", "awk", "cat", "cp", "tar", "shasum"])
+  for (const name of ["bash", "uname", "mktemp", "rm", "mkdir", "chmod", "mv", "ln", "basename", "awk", "cat", "cp", "tar", "gzip", "shasum"])
     symlinkSync(execFileSync("which", [name], { encoding: "utf8" }).trim(), resolve(bin, name));
   const script = (name: string, body: string) => writeFileSync(resolve(bin, name), "#!/bin/sh\nset -eu\n" + body + "\n", { mode: 0o755 });
   const realTar = execFileSync("which", ["tar"], { encoding: "utf8" }).trim();
