@@ -19,7 +19,7 @@ export type KnowledgeSearchResult = { kind: "error"; error: string; message: str
   truncated: boolean; budgetReached: boolean; results: KnowledgeSearchHit[];
 };
 export const KNOWLEDGE_SEARCH_LIMITS = { fileBytes: 512 * 1024, files: 2000, entries: 6000, depth: 12,
-  readBytes: 8 * 1024 * 1024, milliseconds: 4000, rgBytes: 2 * 1024 * 1024, responseBytes: 32 * 1024 } as const;
+  readBytes: 8 * 1024 * 1024, milliseconds: 4000, rgBytes: 2 * 1024 * 1024, responseBytes: 7 * 1024, maxMatches: 2, snippetChars: 140 } as const;
 export const KNOWLEDGE_RG_PATHS = ["/opt/homebrew/bin/rg", "/usr/local/bin/rg", "/usr/bin/rg"] as const;
 const excluded = [".git", ".obsidian", ".trash", ".stversions", "node_modules"];
 const failure = (error: string, message: string): KnowledgeSearchResult => ({ kind: "error", error, message });
@@ -46,7 +46,15 @@ function textCleaner(root: string): (text: string, limit: number) => string {
   return (text, limit) => Array.from(redactHistory(text).replace(/[\p{Cc}\p{Cf}]/gu, "")
     .replace(paths, "$1[path hidden]")).slice(0, limit).join("");
 }
-function metadata(text: string, redacted: string, clean: ReturnType<typeof textCleaner>): { title?: string; tags?: string[] } {
+function dateKeyFrom(text: string): number {
+  let latest = 0;
+  for (const m of text.matchAll(/(?:^|[^\d])((?:19|20)\d{2})-(0[1-9]|1[0-2])(?:-(0[1-9]|[12]\d|3[01]))?(?=$|[^\d])/g)) {
+    const value = Number(m[1]) * 10000 + Number(m[2]) * 100 + (m[3] ? Number(m[3]) : 0);
+    if (value > latest) latest = value;
+  }
+  return latest;
+}
+function metadata(text: string, redacted: string, clean: ReturnType<typeof textCleaner>, relPath: string): { title?: string; tags?: string[]; dateKey: number } {
   const front = /^---\r?\n([\s\S]{0,16384}?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1];
   const scalar = (s: string) => s.trim().replace(/^(["'])([\s\S]*)\1$/, "$2");
   const rawTitle = front?.match(/^title:[ \t]*(.+)$/m)?.[1] ?? text.match(/^# +(.+?)\s*#*$/m)?.[1];
@@ -62,7 +70,9 @@ function metadata(text: string, redacted: string, clean: ReturnType<typeof textC
     if (block) tags = block.split(/\r?\n/).filter(Boolean).map(s => scalar(s.replace(/^[ \t]*- /, "")));
   }
   tags = tags.filter(s => s && surviving(s)).slice(0, 8).map(s => clean(s, 64));
-  return { ...(title ? { title } : {}), ...(tags.length ? { tags } : {}) };
+  const frontDates = front ? [...front.matchAll(/^(?:date|updated|created|published)[a-z_-]*:[ \t]*(.+)$/gim)].map(m => m[1]!).join(" ") : "";
+  const dateKey = Math.max(dateKeyFrom(relPath), dateKeyFrom(frontDates));
+  return { ...(title ? { title } : {}), ...(tags.length ? { tags } : {}), dateKey };
 }
 function rgExecutable(injected: string | null | undefined): string | undefined {
   if (injected === null) return;
@@ -193,7 +203,7 @@ export function knowledgeSearch(options: KnowledgeSearchOptions, input: unknown)
       };
       walk(scope, 0);
     }
-    const hits: Array<{ hit: KnowledgeSearchHit; priority: number; score: number; mtimeSec: number }> = [];
+    const hits: Array<{ hit: KnowledgeSearchHit; priority: number; score: number; mtimeSec: number; dateKey: number }> = [];
     for (const candidate of candidates.sort()) {
       if (expired() || visited >= limits.files || readBytes >= limits.readBytes) { budgetReached = true; break; }
       visited++;
@@ -230,7 +240,7 @@ export function knowledgeSearch(options: KnowledgeSearchOptions, input: unknown)
         if (data.includes(0) || stat.size !== data.length || stat.size !== after.size || stat.mtimeMs !== after.mtimeMs || stat.ctimeMs !== after.ctimeMs) continue;
         const raw = new TextDecoder("utf-8", { fatal: true }).decode(data), lower = raw.toLowerCase(), lowerPath = rel.toLowerCase();
         if (!terms.every(term => lowerPath.includes(term) || lower.includes(term))) continue;
-        const safe = redactHistory(raw), meta = metadata(raw, safe, clean), pathTerms = terms.filter(term => lowerPath.includes(term)).length;
+        const safe = redactHistory(raw), { dateKey, ...meta } = metadata(raw, safe, clean, rel), pathTerms = terms.filter(term => lowerPath.includes(term)).length;
         const titleTerms = terms.filter(term => meta.title?.toLowerCase().includes(term)).length;
         const matches: KnowledgeSearchHit["matches"] = [];
         let score = 0;
@@ -245,22 +255,22 @@ export function knowledgeSearch(options: KnowledgeSearchOptions, input: unknown)
           const positions = terms.map(term => sanitized.toLowerCase().indexOf(term)).filter(n => n >= 0);
           if (!positions.length) continue;
           score += positions.length;
-          if (matches.length < 3) {
-            const at = Math.max(0, Math.min(...positions) - 60);
-            matches.push({ line: index + 1, snippet: sanitized.slice(at, at + 220) });
+          if (matches.length < limits.maxMatches) {
+            const at = Math.max(0, Math.min(...positions) - 40);
+            matches.push({ line: index + 1, snippet: sanitized.slice(at, at + limits.snippetChars) });
           }
         }
         const mtimeSec = Math.floor(stat.mtimeMs / 1000);
         const updatedAt = new Date(mtimeSec * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
-        hits.push({ hit: { path: rel, updatedAt, ...meta, pathMatched: pathTerms > 0, matches }, priority: pathTerms + titleTerms, score, mtimeSec });
+        hits.push({ hit: { path: rel, updatedAt, ...meta, pathMatched: pathTerms > 0, matches }, priority: pathTerms + titleTerms, score, mtimeSec, dateKey });
       } catch { /* Skip unsafe/unreadable/binary files without exposing native error paths. */ }
       finally { if (fd !== undefined) closeSync(fd); }
     }
     verifyScope();
     const byPath = (a: { hit: KnowledgeSearchHit }, b: { hit: KnowledgeSearchHit }) => a.hit.path < b.hit.path ? -1 : a.hit.path > b.hit.path ? 1 : 0;
     hits.sort(args.sort === "recent"
-      ? (a, b) => b.mtimeSec - a.mtimeSec || b.priority - a.priority || b.score - a.score || byPath(a, b)
-      : (a, b) => b.priority - a.priority || b.score - a.score || b.mtimeSec - a.mtimeSec || byPath(a, b));
+      ? (a, b) => b.mtimeSec - a.mtimeSec || b.dateKey - a.dateKey || b.priority - a.priority || b.score - a.score || byPath(a, b)
+      : (a, b) => b.priority - a.priority || b.score - a.score || b.mtimeSec - a.mtimeSec || b.dateKey - a.dateKey || byPath(a, b));
     const results = hits.slice(0, args.limit ?? 8).map(h => h.hit);
     const response: KnowledgeSearchResult = { kind: "ok", engine, scope: clean(relative(root, scope).split(sep).join("/") || ".", 256),
       query: clean(args.query, 256), totalMatched: hits.length, truncated: hits.length > results.length,

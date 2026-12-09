@@ -107,7 +107,7 @@ test("multiword AND covers paths and content; path/title rank first with stable 
   const result = ok(h.search({ query: " ALPHA\tBeTa " }));
   assert.deepEqual(result.results.map(r => r.path), ["Alpha/beta-empty.md", "Alpha/project.md", "title.md", "a.md", "body.md", "z.md"]);
   assert.deepEqual(result.results[0]!.matches, []); assert.equal(result.results[0]!.pathMatched, true);
-  assert.equal(result.results[1]!.title, "Research"); assert.deepEqual(result.results[1]!.matches.map(m => m.line), [2, 3, 4]);
+  assert.equal(result.results[1]!.title, "Research"); assert.deepEqual(result.results[1]!.matches.map(m => m.line), [2, 3]);
   assert.equal(result.results[2]!.pathMatched, false);
   assert.deepEqual(paths(h.search({ query: "alpha absent" })), []);
   assert.deepEqual(paths(h.search({ query: "[regex]*" })), []);
@@ -128,7 +128,7 @@ test("frontmatter title/tags, heading fallback, credentials, reused values and a
   const long = h.put("long.md", `---\ntitle: needle ${"长".repeat(200)}\ntags: [${Array.from({ length: 12 }, () => "标".repeat(100)).join(",")} ]\n---\nneedle ${"文".repeat(500)}`);
   assert.ok(long); const hit = ok(h.search({ query: "long" })).results[0]!;
   assert.equal(hit.title!.length, 120); assert.equal(hit.tags!.length, 8); assert.ok(hit.tags!.every(s => s.length <= 64));
-  assert.ok(ok(h.search({ query: "needle" })).results.every(r => r.matches.every(m => m.snippet.length <= 220)));
+  assert.ok(ok(h.search({ query: "needle" })).results.every(r => r.matches.every(m => m.snippet.length <= KNOWLEDGE_SEARCH_LIMITS.snippetChars)));
 });
 
 test("binary, invalid UTF-8, oversized and unreadable files are skipped; missing rg falls back safely", t => {
@@ -142,13 +142,13 @@ test("binary, invalid UTF-8, oversized and unreadable files are skipped; missing
   }
 });
 
-test("limit and 32 KiB JSON budget truncate without changing totalMatched", t => {
+test("limit and compact JSON budget truncate without changing totalMatched", t => {
   const h = fixture(t);
   for (let i = 0; i < 22; i++) h.put(`note-${String(i).padStart(2, "0")}.md`, `---\ntitle: needle ${"题".repeat(110)}\ntags: [${Array.from({ length: 8 }, () => "标".repeat(64)).join(",")} ]\n---\n${(`needle ${"文".repeat(220)}\n`).repeat(3)}`);
   const limited = ok(h.search({ query: "needle", limit: 1 })); assert.equal(limited.totalMatched, 22); assert.equal(limited.results.length, 1); assert.equal(limited.truncated, true);
   const result = ok(h.search({ query: "needle", limit: 20 }));
   assert.equal(result.totalMatched, 22); assert.equal(result.truncated, true); assert.equal(result.budgetReached, false);
-  assert.ok(result.results.length < 20); assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 32 * 1024);
+  assert.ok(result.results.length < 20); assert.ok(Buffer.byteLength(JSON.stringify(result)) <= KNOWLEDGE_SEARCH_LIMITS.responseBytes);
 });
 
 test("Node file-count, directory-depth and byte budgets stop with budgetReached", t => {
@@ -292,4 +292,23 @@ test("updatedAt is returned and sort=recent/relevance tie-breaking work identica
     const recent = ok(knowledgeSearch({ ...h.options, rgBinary }, { query: "substack", sort: "recent" }));
     assert.deepEqual(recent.results.map(r => r.path), ["2026-12/latest.md", "2026-11/note-a.md", "2026-11/note-b.md", "2026-03/substack-title.md"]);
   }
+});
+
+test("equal mtime falls back to path/frontmatter date descending without overriding newer mtime", t => {
+  const h = fixture(t);
+  const synced = Date.UTC(2026, 11, 3, 12, 32, 15) / 1000;
+  const editedToday = Date.UTC(2026, 11, 9, 8, 0, 0) / 1000;
+  h.put("2026-09-old.md", "substack", synced);
+  h.put("2026-11-17-latest-article.md", "substack", synced);
+  h.put("frontmatter-only.md", "---\ndate: 2026-11-18\n---\nsubstack", synced);
+  h.put("2026-11-monthly.md", "substack", synced);
+  h.put("2026-10-01-edited-today.md", "substack", editedToday);
+  const recent = ok(h.search({ query: "substack", sort: "recent" }));
+  assert.deepEqual(recent.results.map(r => r.path), [
+    "2026-10-01-edited-today.md",
+    "frontmatter-only.md",
+    "2026-11-17-latest-article.md",
+    "2026-11-monthly.md",
+    "2026-09-old.md",
+  ]);
 });
