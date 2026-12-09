@@ -8,10 +8,11 @@ import { redactHistory } from "./history.js";
 import { sameMemoryFile } from "./memory.js";
 import { isSensitivePath } from "./outbound-files.js";
 
+export type KnowledgeSearchSort = "relevance" | "recent";
 export interface KnowledgeSearchOptions { knowledgeRoot?: string; allowedRoots: string[]; stateFile: string; rgBinary?: string | null }
-export interface KnowledgeSearchInput { query: string; scope?: string; includeArchive?: boolean; limit?: number }
+export interface KnowledgeSearchInput { query: string; scope?: string; includeArchive?: boolean; limit?: number; sort?: KnowledgeSearchSort }
 export interface KnowledgeSearchHit {
-  path: string; title?: string; tags?: string[]; pathMatched: boolean; matches: Array<{ line: number; snippet: string }>;
+  path: string; updatedAt: string; title?: string; tags?: string[]; pathMatched: boolean; matches: Array<{ line: number; snippet: string }>;
 }
 export type KnowledgeSearchResult = { kind: "error"; error: string; message: string } | {
   kind: "ok"; engine: "rg" | "node"; scope: string; query: string; totalMatched: number;
@@ -26,15 +27,16 @@ function unsafe(): never { throw new Error("knowledge_unavailable"); }
 function parseInput(input: unknown): KnowledgeSearchInput | undefined {
   if (!input || typeof input !== "object" || Array.isArray(input)) return;
   const v = input as Record<string, unknown>;
-  if (Object.keys(v).some(k => !["query", "scope", "includeArchive", "limit"].includes(k)) ||
+  if (Object.keys(v).some(k => !["query", "scope", "includeArchive", "limit", "sort"].includes(k)) ||
     typeof v.query !== "string" || !v.query.trim() || v.query.trim().length > 256 || v.query.includes("\0") ||
     v.query.trim().split(/\s+/u).length > 8 ||
     (v.scope !== undefined && (typeof v.scope !== "string" || v.scope.length > 256 || v.scope.includes("\0") ||
       isAbsolute(v.scope) || win32.isAbsolute(v.scope) || v.scope.includes("\\") || v.scope.split("/").includes(".."))) ||
     (v.includeArchive !== undefined && typeof v.includeArchive !== "boolean") ||
-    (v.limit !== undefined && (typeof v.limit !== "number" || !Number.isInteger(v.limit) || v.limit < 1 || v.limit > 20))) return;
+    (v.limit !== undefined && (typeof v.limit !== "number" || !Number.isInteger(v.limit) || v.limit < 1 || v.limit > 20)) ||
+    (v.sort !== undefined && v.sort !== "relevance" && v.sort !== "recent")) return;
   return { query: v.query.trim(), scope: v.scope as string | undefined, includeArchive: v.includeArchive as boolean | undefined,
-    limit: v.limit as number | undefined };
+    limit: v.limit as number | undefined, sort: v.sort as KnowledgeSearchSort | undefined };
 }
 // Redact before clipping (including whole-document secrets reused on another line).
 // Absolute local paths are not useful references in this relative-path-only tool.
@@ -191,7 +193,7 @@ export function knowledgeSearch(options: KnowledgeSearchOptions, input: unknown)
       };
       walk(scope, 0);
     }
-    const hits: Array<{ hit: KnowledgeSearchHit; priority: number; score: number }> = [];
+    const hits: Array<{ hit: KnowledgeSearchHit; priority: number; score: number; mtimeSec: number }> = [];
     for (const candidate of candidates.sort()) {
       if (expired() || visited >= limits.files || readBytes >= limits.readBytes) { budgetReached = true; break; }
       visited++;
@@ -248,12 +250,17 @@ export function knowledgeSearch(options: KnowledgeSearchOptions, input: unknown)
             matches.push({ line: index + 1, snippet: sanitized.slice(at, at + 220) });
           }
         }
-        hits.push({ hit: { path: rel, ...meta, pathMatched: pathTerms > 0, matches }, priority: pathTerms + titleTerms, score });
+        const mtimeSec = Math.floor(stat.mtimeMs / 1000);
+        const updatedAt = new Date(mtimeSec * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+        hits.push({ hit: { path: rel, updatedAt, ...meta, pathMatched: pathTerms > 0, matches }, priority: pathTerms + titleTerms, score, mtimeSec });
       } catch { /* Skip unsafe/unreadable/binary files without exposing native error paths. */ }
       finally { if (fd !== undefined) closeSync(fd); }
     }
     verifyScope();
-    hits.sort((a, b) => b.priority - a.priority || b.score - a.score || (a.hit.path < b.hit.path ? -1 : a.hit.path > b.hit.path ? 1 : 0));
+    const byPath = (a: { hit: KnowledgeSearchHit }, b: { hit: KnowledgeSearchHit }) => a.hit.path < b.hit.path ? -1 : a.hit.path > b.hit.path ? 1 : 0;
+    hits.sort(args.sort === "recent"
+      ? (a, b) => b.mtimeSec - a.mtimeSec || b.priority - a.priority || b.score - a.score || byPath(a, b)
+      : (a, b) => b.priority - a.priority || b.score - a.score || b.mtimeSec - a.mtimeSec || byPath(a, b));
     const results = hits.slice(0, args.limit ?? 8).map(h => h.hit);
     const response: KnowledgeSearchResult = { kind: "ok", engine, scope: clean(relative(root, scope).split(sep).join("/") || ".", 256),
       query: clean(args.query, 256), totalMatched: hits.length, truncated: hits.length > results.length,

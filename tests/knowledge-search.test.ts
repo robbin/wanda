@@ -1,6 +1,6 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { accessSync, chmodSync, constants, linkSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, linkSync, mkdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { knowledgeSearch, KNOWLEDGE_RG_PATHS, KNOWLEDGE_SEARCH_LIMITS, type KnowledgeSearchOptions, type KnowledgeSearchResult } from "../src/bridge/knowledge-search.js";
@@ -11,8 +11,9 @@ function fixture(t: TestContext) {
   const root = temp(t), knowledgeRoot = resolve(root, "knowledge"), defaultCwd = resolve(root, "brain");
   mkdirSync(knowledgeRoot); mkdirSync(defaultCwd);
   const options: KnowledgeSearchOptions = { knowledgeRoot, allowedRoots: [root], stateFile: resolve(root, "state/state.json"), rgBinary: null };
-  const put = (path: string, text: string | Buffer = "needle") => {
-    const file = resolve(knowledgeRoot, path); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); return file;
+  const put = (path: string, text: string | Buffer = "needle", mtimeSec = 1_700_000_000) => {
+    const file = resolve(knowledgeRoot, path); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text);
+    utimesSync(file, mtimeSec, mtimeSec); return file;
   };
   return { root, knowledgeRoot, defaultCwd, options, put, search: (input: unknown) => knowledgeSearch(options, input) };
 }
@@ -55,6 +56,7 @@ test("strict argument whitelist, bounded query/terms/scope/limit and sanitized e
     { query: "1 2 3 4 5 6 7 8 9" }, { query: "x\0" }, { query: "x", unknown: true },
     ...[0, 21, 1.5, "8", null].map(limit => ({ query: "x", limit })),
     ...[null, 1, "true"].map(includeArchive => ({ query: "x", includeArchive })),
+    ...[null, 1, "newest", ""].map(sort => ({ query: "x", sort })),
     ...[null, 1, "x".repeat(257), "../outside", "a/../b", "/etc", "C:\\private", "a\\..\\b", "a\0b"].map(scope => ({ query: "x", scope }))]) {
     const result = h.search(input); assert.equal(result.kind, "error", JSON.stringify(input));
     if (result.kind === "error") assert.equal(result.error, "invalid_input");
@@ -269,4 +271,25 @@ test("rg cannot race a scope into an external symlink", t => {
   const result = knowledgeSearch({ ...h.options, rgBinary }, { query: "needle", scope: "project" });
   assert.equal(result.kind, "error"); assert.doesNotMatch(JSON.stringify(result), /OUTSIDE_PRIVATE|outside|project/);
   rmSync(scope); // Own fixture only; restore no shared state.
+});
+
+test("updatedAt is returned and sort=recent/relevance tie-breaking work identically across rg and Node", t => {
+  const h = fixture(t);
+  const tOld = Date.UTC(2026, 2, 1, 10, 0, 0) / 1000;
+  const tMid = Date.UTC(2026, 10, 15, 12, 30, 0) / 1000;
+  const tNew = Date.UTC(2026, 11, 8, 8, 15, 0) / 1000;
+  h.put("2026-03/substack-title.md", "# Substack\nsubstack substack", tOld);
+  h.put("2026-11/note-b.md", "substack", tMid);
+  h.put("2026-11/note-a.md", "substack", tMid);
+  h.put("2026-12/latest.md", "substack", tNew);
+  const engines: Array<string | null> = [null, ...(rgPath() ? [rgPath()!] : [])];
+  for (const rgBinary of engines) {
+    const rel = ok(knowledgeSearch({ ...h.options, rgBinary }, { query: "substack" }));
+    // Higher relevance wins first; equal relevance breaks ties by newer updatedAt, then path.
+    assert.deepEqual(rel.results.map(r => r.path), ["2026-03/substack-title.md", "2026-12/latest.md", "2026-11/note-a.md", "2026-11/note-b.md"]);
+    assert.equal(rel.results[0]!.updatedAt, "2026-03-01T10:00:00Z");
+    assert.equal(rel.results[1]!.updatedAt, "2026-12-08T08:15:00Z");
+    const recent = ok(knowledgeSearch({ ...h.options, rgBinary }, { query: "substack", sort: "recent" }));
+    assert.deepEqual(recent.results.map(r => r.path), ["2026-12/latest.md", "2026-11/note-a.md", "2026-11/note-b.md", "2026-03/substack-title.md"]);
+  }
 });
