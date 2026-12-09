@@ -103,7 +103,7 @@ wanda status
 
 Open your bot in Telegram private chat and send `/help` or `/status` to verify the connection.
 
-### Multiple Bots (Multi-profile Step 1)
+### Multiple Bots (Multi-profile Steps 1–2)
 
 Each profile runs an independent Node process with its own credentials, brain, state and user service; all share the installed runtime.
 
@@ -119,7 +119,9 @@ wanda -p writing acp-proxy acp      # Desktop sessions share this profile's brai
 
 `-p <name>` / `--profile <name>` / `--profile=<name>` overrides `WANDA_PROFILE`; no selector preserves legacy single-Bot behavior, while `-p default` explicitly selects `~/.wanda/.env`. Named profiles live in `~/.wanda/profiles/<name>/`. `wanda update` preserves this entire tree and rolls restarts only across profiles running before the update (`--no-restart` skips restarts). Shared updates reject explicit `-p` / `--profile` and ignore ambient `WANDA_PROFILE`. Removal requires confirmation: `wanda profile remove writing --yes`; installed services must first be uninstalled or explicitly removed with `--force`.
 
-Processes under the same OS user are not filesystem sandboxes. Shared `KNOWLEDGE_ROOT` is allowed; domain/skill subset filtering and operational resilience extensions remain Step 2. See [multi-profile reference](./docs/reference.md#multi-profile-step-1).
+Processes under the same OS user are not filesystem sandboxes. Profiles can share `KNOWLEDGE_ROOT` and select knowledge skills with `KNOWLEDGE_SKILLS`: empty preserves all existing behavior; `NONE` hides knowledge skills only; a comma-separated allowlist selects up to 50 names. Bot-private skills remain available. Use `BOT.md` and `knowledge_search scope` for role focus, not `DOMAIN_PATHS`.
+
+`wanda doctor --all --quiet-if-clean` prints only `[[NO_NOTIFY]]` when entirely healthy (also supported for a single profile). Three fatal failures within five minutes open a persistent restart circuit; inspect `doctor` / `logs`, then use `start`, `restart`, `install`, or foreground `run` to reset it. Process fingerprints guard against PID reuse. Existing service installations need `wanda [-p <name>] install` to adopt the updated restart policy. See [multi-profile reference](./docs/reference.md#multi-profile-step-1) and the [Step 2 contract](./docs/multi-profile-step2-design.md).
 
 ### Development from Source
 

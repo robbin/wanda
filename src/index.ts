@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
-import { loadConfig, sanitizeChildEnv } from "./config.js";
+import { expandPath, loadConfig, sanitizeChildEnv } from "./config.js";
 import { log, registerSecret } from "./logger.js";
 import { createGeminiApiTransport } from "./acp/gemini-profile.js";
 import { seedSkillManager } from "./bridge/skills.js";
@@ -13,6 +13,7 @@ import { ReviewService } from "./bridge/review.js";
 import { ReviewAutoScheduler } from "./bridge/review-scheduler.js";
 import { SessionManager } from "./bridge/session-manager.js";
 import { createTelegramBot } from "./telegram/bot.js";
+import { RestartGuard, RESTART_WINDOW_MS } from "./ops/restart-guard.js";
 
 export function parseSupportedVersion(output: string): string {
   const match = /\b(\d+)\.(\d+)\.(\d+)(-[\w.-]+)?\b/.exec(output);
@@ -30,11 +31,80 @@ export async function checkAgyVersion(binary: string, probe?: (binary: string) =
     return parseSupportedVersion(stdout);
   } catch { throw new Error("agy 版本检查失败，需要本机 agy >= 1.5.15"); }
 }
-export async function main(): Promise<void> {
+export interface RuntimeHooks {
+  stopping(): boolean;
+  started(): void;
+  shutdown(callback: () => Promise<void>): void;
+}
+export interface GuardedRuntimeOptions {
+  events?: Pick<NodeJS.Process, "on" | "off">;
+  exit?: (code: number) => void;
+  setExitCode?: (code: number) => void;
+  schedule?: (callback: () => void, ms: number, keepAlive?: boolean) => () => void;
+}
+/** Injectable lifecycle seam: tests never initialize ACP, Telegram or a service manager. */
+export async function runGuardedRuntime(run: (hooks: RuntimeHooks) => Promise<void>, guard: RestartGuard,
+  options: GuardedRuntimeOptions = {}): Promise<number> {
+  if (!guard.begin()) return 0;
+  const events = options.events ?? process;
+  const schedule = options.schedule ?? ((callback, ms, keepAlive) => {
+    const timer = setTimeout(callback, ms); if (!keepAlive) timer.unref(); return () => clearTimeout(timer);
+  });
+  let cancelStable: (() => void) | undefined, cleanup: (() => Promise<void>) | undefined;
+  let cleanupPromise: Promise<void> | undefined, fatalCleanup: Promise<number> | undefined;
+  let signalled = false, terminated = false, failureCode: number | undefined;
+  const clean = () => cleanupPromise ??= Promise.resolve().then(() => cleanup?.());
+  const terminate = (code: number) => {
+    if (!terminated) { terminated = true; (options.exit ?? (code => process.exit(code)))(code); }
+  };
+  const fatal = (): Promise<number> => {
+    if (fatalCleanup) return fatalCleanup;
+    // Account before cleanup: shutdown may hang or cross the stable-window deadline.
+    cancelStable?.(); log("startup_failed");
+    const code = failureCode = signalled ? 0 : guard.failure();
+    (options.setExitCode ?? (code => { process.exitCode = code; }))(code);
+    fatalCleanup = (async () => {
+      // This watchdog MUST stay referenced; unresolved promises do not keep Node alive.
+      const cancelExit = schedule(() => terminate(code), 10_000, true);
+      try { await clean(); } catch { /* Original fatal failure already accounted. */ }
+      finally { cancelExit(); }
+      return code;
+    })();
+    return fatalCleanup;
+  };
+  const onSignal = () => { signalled = true; cancelStable?.(); };
+  const onFatal = () => {
+    if (failureCode !== undefined) return;
+    void fatal().then(terminate);
+  };
+  events.on("SIGINT", onSignal); events.on("SIGTERM", onSignal);
+  events.on("uncaughtException", onFatal); events.on("unhandledRejection", onFatal);
+  try {
+    await run({
+      stopping: () => signalled || failureCode !== undefined,
+      started: () => { if (!signalled && failureCode === undefined && !cancelStable) cancelStable = schedule(() => { guard.reset(); }, RESTART_WINDOW_MS); },
+      shutdown: callback => { cleanup = callback; },
+    });
+    cancelStable?.();
+    await clean();
+    return failureCode ?? 0;
+  } catch { return await fatal(); }
+  finally {
+    cancelStable?.();
+    events.off("SIGINT", onSignal); events.off("SIGTERM", onSignal);
+    events.off("uncaughtException", onFatal); events.off("unhandledRejection", onFatal);
+  }
+}
+export async function main(): Promise<number> {
+  const guard = new RestartGuard(expandPath(process.env.STATE_FILE ?? "~/.wanda/state/state.json"));
+  return runGuardedRuntime(runBot, guard);
+}
+async function runBot(hooks: RuntimeHooks): Promise<void> {
   if (Number(process.versions.node.split(".")[0]) < 24) throw new Error("需要 Node.js >= 24");
   const config = loadConfig();
   registerSecret(process.env.GEMINI_API_KEY);
   const version = await checkAgyVersion(config.agyBinary);
+  if (hooks.stopping()) return;
   seedSkillManager({ defaultCwd: config.defaultCwd, allowedRoots: config.allowedCwdRoots,
     stateFile: config.stateFile, autoSeedSkillManager: config.autoSeedSkillManager });
   const store = new StateStore(config.stateFile);
@@ -97,7 +167,8 @@ export async function main(): Promise<void> {
     })();
     return stopping;
   };
-  const onSignal = () => { void shutdown().catch(() => { log("startup_failed"); process.exitCode = 1; }); };
+  hooks.shutdown(shutdown);
+  const onSignal = () => { void shutdown().catch(() => { log("startup_failed"); }); };
   process.on("SIGINT", onSignal); process.on("SIGTERM", onSignal);
   try {
     await client.ensureConnected(); // Cold start performs handshake only, no session.
@@ -107,12 +178,13 @@ export async function main(): Promise<void> {
     scheduler.start();
     reviewAuto.start();
     log("started", { pid: client.pid });
+    hooks.started();
     await telegram.bot.start({ allowed_updates: ["message", "callback_query"] });
   } finally {
-    await shutdown();
+    // The supervisor records a failure before beginning bounded cleanup.
     process.off("SIGINT", onSignal); process.off("SIGTERM", onSignal);
   }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  void main().catch(() => { log("startup_failed"); process.exitCode = 1; });
+  void main().then(code => { process.exitCode = code; }).catch(() => { log("startup_failed"); process.exitCode = 1; });
 }

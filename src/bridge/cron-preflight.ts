@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { stopProcessGroup } from "../acp/process-group.js";
+import { captureProcessFingerprint } from "../ops/process-fingerprint.js";
 import { accessSync, constants, lstatSync } from "node:fs";
 import { dirname, extname, resolve } from "node:path";
 import { canonicalPath, validateCwd, within } from "../config.js";
@@ -156,26 +158,17 @@ export async function runCronPreflight(options: CronPreflightOptions): Promise<C
       // stderr is discarded by the OS, not buffered or emitted into application logs.
       stdio: ["ignore", "pipe", "ignore"],
     });
+    const expectedStartTime = captureProcessFingerprint(child.pid)?.startTime;
     return await new Promise<CronPreflightResult>(done => {
       const chunks: Buffer[] = [];
       let bytes = 0, exited = false, closed = false, cleaning = false, cleaned = false, settled = false;
+      let drainTimer: ReturnType<typeof setTimeout> | undefined;
       let code: number | null = null, forced: CronPreflightResult | undefined;
-      let grace: ReturnType<typeof setTimeout> | undefined;
       const deadline = setTimeout(() => stop({ outcome: "timeout", errorKind: "timeout", errorCode: undefined }), timeout * 1000);
-      const signalGroup = (signal: "SIGTERM" | "SIGKILL"): boolean => {
-        if (!child.pid) return false;
-        try {
-          // Never use child.killed/exitCode as a group liveness check: the leader may have exited first.
-          if (process.platform !== "win32") process.kill(-child.pid, signal);
-          else if (!exited) child.kill(signal);
-          else return false;
-          return true;
-        } catch { return false; }
-      };
       const finish = () => {
-        if (settled || !exited || !closed || !cleaned) return;
+        if (settled || !cleaned || (!closed && !forced)) return;
         settled = true;
-        clearTimeout(deadline); clearTimeout(grace);
+        clearTimeout(deadline); clearTimeout(drainTimer);
         options.signal?.removeEventListener("abort", abort);
         done(forced ?? (code === 2 ? { outcome: "silent" } : code === 0
           ? interpretOutput(Buffer.concat(chunks, bytes).toString("utf8"), options.config.noAgent)
@@ -185,13 +178,28 @@ export async function runCronPreflight(options: CronPreflightOptions): Promise<C
         if (cleaning) return;
         cleaning = true;
         clearTimeout(deadline);
-        // Also clean up on successful exit: an unref'ed/background descendant is still this job's responsibility.
-        if (!signalGroup("SIGTERM")) { cleaned = true; finish(); return; }
-        grace = setTimeout(() => {
-          signalGroup("SIGKILL"); cleaned = true;
-          // A descendant may hold inherited pipes open even after the leader exited.
-          child.stdout!.destroy(); finish();
-        }, TERMINATE_GRACE_MS);
+        // Also clean up on successful exit, even if only orphan workers remain.
+        // Use the same identity guard for TERM, KILL and permission retries.
+        void stopProcessGroup(child.pid, {
+          graceMs: TERMINATE_GRACE_MS, expectedStartTime,
+          ...(process.platform === "win32" ? { kill: (_pid: number, signal: NodeJS.Signals | 0) => {
+            if (exited || !child.pid) throw Object.assign(new Error(), { code: "ESRCH" });
+            if (signal === 0) process.kill(child.pid, 0);
+            else child.kill(signal);
+          } } : {}),
+        }).catch(() => { forced ??= preflightError(); }).finally(() => {
+          cleaned = true;
+          // A refused identity check must not leave a cancelled job waiting forever
+          // for a process we deliberately will not signal. Release our pipes/handle.
+          if (!exited) child.unref();
+          if (forced) child.stdout!.destroy();
+          else if (!closed) {
+            // exit can precede the last stdout data. Drain normal output first, but
+            // bound the wait if an unsignalled orphan keeps the inherited pipe open.
+            drainTimer = setTimeout(() => { child.stdout!.destroy(); closed = true; finish(); }, TERMINATE_GRACE_MS);
+          }
+          finish();
+        });
       };
       const stop = (result: CronPreflightResult) => {
         if (settled) return;

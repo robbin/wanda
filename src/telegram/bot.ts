@@ -1572,6 +1572,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   }));
   bot.command("status", safe(async ctx => {
     const b = backend(), snapshot = manager.snapshot(key(ctx)), t = snapshot.turn;
+    const knowledgeSkills = manager.memoryOptions().knowledgeSkills;
     await reply(ctx, ct(ctx, "status", { version: b.version, connection: ct(ctx, b.connected ? "connected" : "disconnected"),
       pid: b.pid ?? ct(ctx, "none"), summary: summary(key(ctx)),
       task: t ? ct(ctx, "taskDetails", { state: ct(ctx, t.canceling ? "canceling" : "running"),
@@ -1580,7 +1581,8 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       context: formatContextUsage(snapshot.contextUsage, manager.locale(key(ctx))) }) + "\n" +
       ct(ctx, "providerStatus", { provider: providerName(key(ctx)) }) +
       (manager.activeProvider() === "gemini_api" ? "\n" + ct(ctx, "providerBackground") : "") + "\n" + topicStatus(ctx) +
-      (config.knowledgeRoot ? "\n" + ct(ctx, "knowledgeRoot", { path: config.knowledgeRoot }) : ""));
+      (config.knowledgeRoot ? "\n" + ct(ctx, "knowledgeRoot", { path: config.knowledgeRoot }) : "") +
+      (knowledgeSkills !== undefined ? `\nKNOWLEDGE_SKILLS: ${knowledgeSkills.length ? `${knowledgeSkills.length} ${resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx))) === "zh" ? "项白名单" : "selected"}` : "NONE"}` : ""));
   }));
   for (const [command, id, prefix] of [["model", "model", "m"], ["effort", "thought_level", "e"], ["mode", "mode", "md"]] as const) {
     bot.command(command, safe(async ctx => {

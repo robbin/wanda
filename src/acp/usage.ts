@@ -2,6 +2,7 @@ import { spawn, type ChildProcessByStdio } from "node:child_process";
 import type { Readable } from "node:stream";
 import { z } from "zod";
 import { stopProcessGroup } from "./process-group.js";
+import { captureProcessFingerprint } from "../ops/process-fingerprint.js";
 import { sanitizeChildEnv } from "../config.js";
 import { redact } from "../logger.js";
 import { t, type Locale, type MessageKey } from "../i18n.js";
@@ -111,11 +112,13 @@ interface UsageSpawnOptions { detached: true; stdio: ["ignore", "pipe", "pipe"];
 export interface UsageDependencies {
   spawn?: (binary: string, args: string[], options: UsageSpawnOptions) => ChildProcessByStdio<null, Readable, Readable>;
   stop?: typeof stopProcessGroup;
+  captureFingerprint?: typeof captureProcessFingerprint;
   timeoutMs?: number;
   signal?: AbortSignal;
 }
 export async function queryUsage(binary: string, dependencies: UsageDependencies = {}): Promise<UsageResult> {
   let child: ChildProcessByStdio<null, Readable, Readable> | undefined;
+  let expectedStartTime: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let abort: (() => void) | undefined;
   let answer: UsageResult;
@@ -124,6 +127,7 @@ export async function queryUsage(binary: string, dependencies: UsageDependencies
     const env = sanitizeChildEnv();
     child = (dependencies.spawn ?? ((command, args, options) => spawn(command, args, options)))(
       binary, ["-p", "/usage", "--output-format", "json"], { detached: true, stdio: ["ignore", "pipe", "pipe"], env });
+    expectedStartTime = (dependencies.captureFingerprint ?? captureProcessFingerprint)(child.pid)?.startTime;
     const { stdout, stderr, code } = await new Promise<{ stdout: string; stderr: string; code: number | null }>((resolve, reject) => {
       const out: Buffer[] = [], err: Buffer[] = [];
       let bytes = 0, settled = false;
@@ -156,7 +160,7 @@ export async function queryUsage(binary: string, dependencies: UsageDependencies
     if (abort) dependencies.signal?.removeEventListener("abort", abort);
     // Reap the entire detached group on success too: workers may outlive the CLI leader.
     if (child) {
-      try { await (dependencies.stop ?? stopProcessGroup)(child.pid); }
+      try { await (dependencies.stop ?? stopProcessGroup)(child.pid, { expectedStartTime }); }
       catch { answer = { kind: "error", code: "failed" }; }
       child.stdout.destroy(); child.stderr.destroy();
     }

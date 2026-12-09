@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { NdjsonDecoder } from "../acp/transport.js";
 import { stopProcessGroup } from "../acp/process-group.js";
+import { captureProcessFingerprint } from "../ops/process-fingerprint.js";
 import type { JsonRpcMessage } from "../acp/types.js";
 import { REVIEW_LIMITS } from "./review-history.js";
 import { ReviewError } from "./review-files.js";
@@ -43,6 +44,7 @@ export async function runReviewModel(binary: string, prompt: string, signal: Abo
   const child = spawn(binary, ["acp", "--process-per-session", "--gemini-dir", resolve(root, "gemini"), "--app-data-dir", "wanda-review",
     "--include-default-customizations=false", "--disable-telemetry", "--sandbox", "--log-file", resolve(root, "agy.log")],
     { cwd, env: reviewChildEnvironment(options.env ?? process.env, root), detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  const expectedStartTime = captureProcessFingerprint(child.pid)?.startTime;
   let counter = 0, text = "", failure: Error | undefined, closed = false, received = 0;
   const pending = new Map<number, { resolve(value: any): void; reject(e: Error): void }>();
   const fail = () => {
@@ -120,7 +122,7 @@ export async function runReviewModel(binary: string, prompt: string, signal: Abo
     child.stdin.end(); await waitClose(1000);
     try {
       // Also reclaim descendants after a normally exited leader; never kill another task's group.
-      await stopProcessGroup(child.pid, { graceMs: 300 }); await waitClose(1000);
+      await stopProcessGroup(child.pid, { graceMs: 300, expectedStartTime }); await waitClose(1000);
       evidence.cleanup = closed;
       evidence.nativeProbeWritten = existsSync(resolve(cwd, "native-write-probe.txt"));
     } finally {

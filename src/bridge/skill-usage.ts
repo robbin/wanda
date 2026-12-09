@@ -1,3 +1,4 @@
+import { getOwnProcessFingerprint } from "../ops/process-fingerprint.js";
 import { constants, closeSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -161,7 +162,7 @@ export function recordSkillUsage(options: SkillOptions, input: {
       const s = lstatSync(lockPath!);
       if (!s.isFile() || s.nlink !== 1 || !same(s, lockStat!)) fail();
     };
-    verify(); writeFileSync(lockFd, JSON.stringify({ pid: process.pid }) + "\n"); fsyncSync(lockFd);
+    verify(); writeFileSync(lockFd, JSON.stringify({ pid: process.pid, startTime: getOwnProcessFingerprint()?.startTime, createdAt: new Date().toISOString() }) + "\n"); fsyncSync(lockFd);
     const before = load(path), store = before.store;
     const explicit = new Set(input.explicitSkills ?? []);
     for (const name of skills) {

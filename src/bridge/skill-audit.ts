@@ -89,7 +89,8 @@ export function auditBotSkills(options: SkillOptions, opts: { now?: Date; staleD
     if (optionalStat(resolve(dirname(options.stateFile), "skills.lock"))) { degrade("skills"); degrade("ledger"); }
     const listing = listBotSkills(options);
     if (listing.truncatedList || snapshotBotSkills(options) === undefined ||
-      (options.knowledgeRoot && snapshotBotSkills({ ...options, defaultCwd: options.knowledgeRoot }) === undefined)) degrade("skills");
+      (options.knowledgeRoot && options.knowledgeSkills?.length !== 0 &&
+        snapshotBotSkills({ ...options, defaultCwd: options.knowledgeRoot }, options.knowledgeSkills) === undefined)) degrade("skills");
     const showSource = !!options.knowledgeRoot && listing.skills.some(skill => skill.source === "knowledge");
     const tokenSets = new Map<string, Set<string>>();
     for (const skill of listing.skills) {

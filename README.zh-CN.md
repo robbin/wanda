@@ -103,7 +103,7 @@ wanda status
 
 启动后在 Telegram 私聊中找到你的 Bot，发送 `/help` 或 `/status` 即可确认联通。
 
-### 多 Bot（Multi-profile Step 1）
+### 多 Bot（Multi-profile Step 1–2）
 
 每个 profile 使用独立 Node 进程、凭据、大脑、状态与用户服务，共享同一份已安装运行时。
 
@@ -119,7 +119,9 @@ wanda -p writing acp-proxy acp      # 桌面会话共享该 profile 的大脑
 
 `-p <name>` / `--profile <name>` / `--profile=<name>` 优先于 `WANDA_PROFILE`；不选择 profile 时保留原单 Bot 行为，`-p default` 则明确读取 `~/.wanda/.env`。命名 profile 位于 `~/.wanda/profiles/<name>/`。`wanda update` 完整保留该目录，仅对更新前运行中的 profile 依次滚动重启（`--no-restart` 跳过重启）。共享更新拒绝显式 `-p` / `--profile`，忽略环境中的 `WANDA_PROFILE`。删除须确认：`wanda profile remove writing --yes`；已安装服务须先卸载，或显式加 `--force` 先卸载再删除。
 
-同一 OS 用户下的进程不是文件系统沙箱。允许共享 `KNOWLEDGE_ROOT`；子域／技能子集过滤及运维韧性扩展保留为 Step 2。详见[多 profile 参考](./docs/reference.zh-CN.md#multi-profile-step-1)。
+同一 OS 用户下的进程不是文件系统沙箱。允许共享 `KNOWLEDGE_ROOT`，并用 `KNOWLEDGE_SKILLS` 选择知识库技能：留空完全沿用原行为，`NONE` 只隐藏知识库技能，逗号分隔白名单最多 50 项；Bot 私有技能不受影响。角色关注目录由 `BOT.md` 与 `knowledge_search scope` 软约定，不新增 `DOMAIN_PATHS`。
+
+`wanda doctor --all --quiet-if-clean` 全部健康时仅输出 `[[NO_NOTIFY]]`，单 profile 同样支持。5 分钟内累计 3 次致命异常会持久熔断自动恢复；先检查 `doctor` / `logs`，再用 `start`、`restart`、`install` 或前台 `run` 重置。进程指纹防止 PID 复用误杀。已有服务需执行 `wanda [-p <name>] install` 才能更新服务重启策略。详见[多 profile 参考](./docs/reference.zh-CN.md#multi-profile-step-1)与 [Step 2 契约](./docs/multi-profile-step2-design.md)。
 
 ### 从源码开发运行
 

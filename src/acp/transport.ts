@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { rpcSchema, type JsonRpcMessage } from "./types.js";
 import { stopProcessGroup } from "./process-group.js";
+import { captureProcessFingerprint } from "../ops/process-fingerprint.js";
 import { sanitizeChildEnv } from "../config.js";
 import { registerSecret } from "../logger.js";
 
@@ -66,6 +67,7 @@ export interface SpawnTransportOptions {
 }
 export class StdioTransport implements OwnedTransport {
   private child: ChildProcessWithoutNullStreams;
+  private readonly expectedStartTime?: string;
   private messages = new Set<(frame: JsonRpcMessage) => void>();
   private errors = new Set<(reason: string) => void>();
   private alive = true;
@@ -83,6 +85,7 @@ export class StdioTransport implements OwnedTransport {
     this.child = spawn(options.binary, options.args ?? ["acp", "--disable-telemetry", "--process-per-session"], {
       cwd: options.cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"],
     });
+    this.expectedStartTime = captureProcessFingerprint(this.child.pid)?.startTime;
     const decoder = new NdjsonDecoder(frame => { for (const handler of this.messages) handler(frame); });
     this.child.stdout.on("data", (chunk: Buffer) => {
       if (!this.alive) return;
@@ -147,7 +150,7 @@ export class StdioTransport implements OwnedTransport {
     this.closing ??= (async () => {
       this.alive = false;
       this.child.stdin.destroy();
-      await stopProcessGroup(this.child.pid);
+      await stopProcessGroup(this.child.pid, { expectedStartTime: this.expectedStartTime });
       this.child.stdout.destroy(); this.child.stderr.destroy();
     })();
     return this.closing;

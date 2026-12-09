@@ -204,12 +204,16 @@ function loadSkill(options: SkillOptions, name: string): SkillRead {
 export function readBotSkillSource(options: SkillOptions, name: string): SkillRead {
   return SKILL_NAME_PATTERN.test(name) ? loadSkill(options, name) : { kind: "skipped" };
 }
+function knowledgeSkillVisible(options: SkillOptions, name: string): boolean {
+  return options.knowledgeSkills === undefined || options.knowledgeSkills.includes(name);
+}
 function listSkillRoot(options: SkillOptions, source: SkillSource): { skills: BotSkill[]; truncatedList: boolean } {
+  if (source === "knowledge" && options.knowledgeSkills?.length === 0) return { skills: [], truncatedList: false };
   try {
     const dirs = directories(options);
     const names = readdirSync(rootPath(options), { withFileTypes: true })
       .filter(entry => entry.isDirectory() && !entry.isSymbolicLink() && SKILL_NAME_PATTERN.test(entry.name))
-      .map(entry => entry.name).sort();
+      .map(entry => entry.name).filter(name => source !== "knowledge" || knowledgeSkillVisible(options, name)).sort();
     verifyDirectories(options, dirs);
     const skills = names.slice(0, MAX_SKILLS_LIST).map(name => {
       const result = loadSkill(options, name), fm = parseSkillFrontmatter(result.kind === "ok" ? result.text : "");
@@ -242,7 +246,7 @@ export type SkillSnapshot = ReadonlyMap<string, SkillSnapshotEntry>;
 const singleLine = (value: string) => !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
 /** Missing directories are an empty baseline, not a reason to create them. Unsafe or
  * incomplete scans fail closed: never interpret a read failure as a removed skill. */
-export function snapshotBotSkills(options: SkillOptions): SkillSnapshot | undefined {
+export function snapshotBotSkills(options: SkillOptions, selectedNames?: readonly string[]): SkillSnapshot | undefined {
   try {
     const dirs = directories(options, undefined, false, true);
     if (dirs.length !== directoryPaths(options).length) return new Map();
@@ -250,7 +254,7 @@ export function snapshotBotSkills(options: SkillOptions): SkillSnapshot | undefi
     verifyDirectories(options, dirs);
     const names: string[] = [];
     for (const entry of entries) {
-      if (!SKILL_NAME_PATTERN.test(entry.name)) continue;
+      if (!SKILL_NAME_PATTERN.test(entry.name) || (selectedNames !== undefined && !selectedNames.includes(entry.name))) continue;
       if (entry.isSymbolicLink()) return;
       if (entry.isDirectory()) names.push(entry.name);
     }
@@ -309,7 +313,7 @@ export function readBotSkill(options: SkillOptions, rawName: string): ReadBotSki
   if (!SKILL_NAME_PATTERN.test(name)) return { kind: "invalid-name" };
   let scope = options, source: SkillSource = "bot";
   let result = loadSkill(scope, name);
-  if (result.kind === "missing" && options.knowledgeRoot) {
+  if (result.kind === "missing" && options.knowledgeRoot && knowledgeSkillVisible(options, name)) {
     // A present but incomplete/unsafe Bot skill must not silently resolve to a different source.
     try { lstatSync(resolve(rootPath(options), name)); return result; }
     catch (error) { if (!missing(error)) return { kind: "skipped" }; }

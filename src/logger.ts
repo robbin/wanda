@@ -4,6 +4,7 @@ import { localizeRedactions, type Locale } from "./i18n.js";
 export type LogEvent = "unauthorized_blocked" | "outbound_file_blocked" | "topic_not_found" | "bot_instructions_skipped" | "memory_skipped" | "memory_truncated" | "history_write_failed" | "mcp_mount_conflict" | "mcp_mount_unavailable" | "skill_seed_failed" | "backend_reset" | "telegram_error" |
   "startup_failed" | "started" | "stopped" | "state_invalid" | "stall_detected" | "stall_recovery" |
   "provider_switched" | "provider_fallback_key_missing" |
+  "restart_circuit_open" | "restart_guard_state_invalid" | "pid_reuse_avoided" |
   "review_run_started" | "review_run_completed" | "review_run_failed" | "review_state_invalid" |
   "review_auto_started" | "review_auto_skipped_limit" | "review_auto_skipped_busy" |
   "skill_proposal_state_invalid" | "skill_ledger_state_invalid" | "skill_usage_state_invalid" |

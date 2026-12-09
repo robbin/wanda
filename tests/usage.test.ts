@@ -72,6 +72,18 @@ test("usage spawn failure and shutdown abort do not expose errors or leave proce
   await once(child!.stdout, "data"); controller.abort();
   assert.deepEqual(await result, { kind: "error", code: "failed" });
 });
+test("usage captures the spawned identity once and forwards it even after successful exit", async () => {
+  let captured = 0, stopped = 0, expectedPid: number | undefined;
+  const result = await queryUsage("/offline/agy", { spawn: fixtureSpawn("usage-success"),
+    captureFingerprint: pid => { captured++; expectedPid = pid; assert.ok(pid); return { pid, startTime: "captured-at-spawn" }; },
+    stop: async (pid, options) => {
+      stopped++; assert.equal(pid, expectedPid); assert.equal(options?.expectedStartTime, "captured-at-spawn");
+      // Fixture has already exited; no persistent child workers.
+      await stopProcessGroup(pid, { graceMs: 10 });
+    },
+  });
+  assert.equal(result.kind, "success"); assert.equal(captured, 1); assert.equal(stopped, 1);
+});
 test("usage parser rejects malformed quotas and sanitizes displayed group labels", () => {
   assert.deepEqual(parseUsage(JSON.stringify({ status: "SUCCESS", command: { data: { groups: [{ name: "bad", buckets: [
     { window: "5h", remaining_fraction: 2 },

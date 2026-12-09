@@ -129,9 +129,11 @@
   - [x] `wanda profile create/list/remove`、全局 `-p` / `--profile` / `WANDA_PROFILE`，服务／前台／大脑 CLI／ACP 代理路由；MCP 不读 dotenv。删除确认与已安装服务门控，`--force` 先卸载，只删 profile 物理目录，不碰外部知识库。
   - [x] `status|start|stop|restart|doctor --all` 顺序编排、未安装服务跳过、失败继续与汇总；doctor 检测 Token 摘要重复、状态／工作区重叠、label 重复及异常目录项，共享 `KNOWLEDGE_ROOT` 合法放行；输出统一脱敏。
   - [x] `wanda update` 在更新前探测运行中 profile，更新后仅滚动重启这些 profile，支持 `--no-restart`；安装器完整保留 `profiles/`，补齐离线回归与双语文档。
-- [ ] Multi-profile Step 2：知识库子域／技能子集与运维韧性
-  - [ ] 承接 [docs/knowledge-workspace-design.md](docs/knowledge-workspace-design.md) 第二阶段，在已支持共享 `KNOWLEDGE_ROOT` 的基础上按角色声明 `DOMAIN_PATHS` 与 `KNOWLEDGE_SKILLS`，避免无关技能分散注意力。
-  - [ ] `wanda doctor --quiet-if-clean`（无异常输出 `[[NO_NOTIFY]]`，复用现有 Cron preflight）、重启循环熔断器（5 分钟内连续 3 次异常重启暂停自动恢复）与 `(pid, start_time)` 进程指纹校验，避免 PID 复用误杀。
+- [x] Multi-profile Step 2：知识库技能子集与运维韧性（[设计契约](docs/multi-profile-step2-design.md)）
+  - [x] `KNOWLEDGE_SKILLS` 留空零变化，`NONE` 或最多 50 项技能名白名单，仅过滤知识库技能；覆盖菜单、直达调用、跨目录索引、审计与状态摘要，doctor 缺失名称告警；不增加 MCP schema。目录关注交由 `BOT.md` 与 `knowledge_search scope`，不做 `DOMAIN_PATHS`。
+  - [x] `wanda doctor --quiet-if-clean` 支持单 profile、`--all` 与别名；完整报告无 WARN/FAIL 且退出码 0 时才输出 `[[NO_NOTIFY]]`。
+  - [x] 5 分钟内 3 次致命异常熔断，稳定 5 分钟清零；受保护原子状态、损坏不覆写、doctor/status 告警与人工恢复；launchd/systemd 重启策略对齐。
+  - [x] `(pid, start_time)` 指纹覆盖子进程清理与协作锁，防 PID 复用误杀并保留孤儿 worker 回收；离线回归与双语文档同步。
 - [ ] 可插拔本地 Agent 后端抽象与 Pi Agent 适配
   - 将现有 `AcpClient` 抽离为通用的本地 `AgentBackend` 接口，`agy` 保持默认实现与 100% 向后兼容，支持 per-profile 通过 `AGENT_BACKEND=agy|pi` 独立选择底层 Agent 与默认模型／思考档位（零 LLM SDK 依赖）。
   - 显式声明后端能力矩阵（是否支持 `steer`、交互审批透传、`compact`、图片输入、原生会话恢复），原生 session ID 绑定后端不跨引擎混用；恢复失败明确提示，绝不静默降级为空白新会话；`steer` 区分三态（已送达／确认未送达可排队／可能已送达禁止重复排队），跳过未启动串行工具调用时补齐配对合成结果以维持上下文结构合法。

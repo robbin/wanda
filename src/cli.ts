@@ -15,6 +15,7 @@ import {
   type ProfileLayout,
 } from "./profiles.js";
 import { log, setLogStream } from "./logger.js";
+import { RestartGuard } from "./ops/restart-guard.js";
 
 const SERVICE_COMMANDS = new Set(["doctor", "install", "uninstall", "start", "stop", "restart", "status", "logs"]);
 const DEFAULT_ENV_TEMPLATE = `TELEGRAM_BOT_TOKEN=
@@ -103,7 +104,7 @@ Setup & Runtime:
                                Update shared app; restart previously running profiles (rejects -p/--profile)
 
 Service Management (also available as: wanda gateway <cmd> / wanda service <cmd>):
-  doctor                       Check Node >= 24, .env, isolation, agy and service status
+  doctor [--quiet-if-clean]     Check Node >= 24, .env, isolation, agy and service status
   install                      Install and start launchd (macOS) / systemd --user (Linux)
   uninstall                    Remove user service (keeps .env, state, workspace and logs)
   start                        Start an installed user service
@@ -395,13 +396,25 @@ async function runProfiles(args: string[], ctx: CliContext): Promise<number> {
   return 0;
 }
 async function runAll(command: string, args: string[], ctx: CliContext): Promise<number> {
+  // Buffer the entire report, including discovery warnings and cross-profile checks.
+  parseServiceArgs([command, ...args.filter(arg => arg !== "--all")]);
+  if (!args.includes("--quiet-if-clean")) return runAllReport(command, args, ctx);
+  const output: string[] = []; let hasWarnings = false;
+  const code = await runAllReport(command, args.filter(arg => arg !== "--quiet-if-clean"), { ...ctx, stdout: text => output.push(text) }, () => { hasWarnings = true; });
+  const report = output.join("\n");
+  if (code === 0 && !hasWarnings && !/\[(?:WARN|FAIL)\]/.test(report)) ctx.jsonOutput!("[[NO_NOTIFY]]");
+  else ctx.stdout(report);
+  return code;
+}
+async function runAllReport(command: string, args: string[], ctx: CliContext, warning?: () => void): Promise<number> {
   if (!["status", "start", "stop", "restart", "doctor"].includes(command)) throw new ProfileError("--all is not supported for this command; operate on each profile individually.");
   if (args.filter(arg => arg === "--all").length !== 1 || args.some(arg => ["--env-file", "--label", "--log-file"].includes(arg)))
     throw new ProfileError("--all cannot be combined with target overrides or duplicate --all.");
   const flags = args.filter(arg => arg !== "--all");
   parseServiceArgs([command, ...flags]);
   const found = profilesFor(ctx);
-  for (const warning of found.warnings) ctx.stdout(warning);
+  if (found.warnings.length) warning?.();
+  for (const message of found.warnings) ctx.stdout(message);
   if (!found.profiles.length) {
     ctx.stdout("No profiles initialized. Run wanda init or wanda profile create <name>.");
     return command === "doctor" ? 1 : 0;
@@ -414,6 +427,7 @@ async function runAll(command: string, args: string[], ctx: CliContext): Promise
         ctx.stdout("[SKIP] User service not installed"); skipped++; continue;
       }
       const result = await profileService(command, flags, ctx, profile);
+      if (result.hasWarnings) warning?.();
       ctx.stdout(result.output);
       if (result.exitCode) failed++;
     } catch {
@@ -548,6 +562,14 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
 async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
   const version = readPackageVersion(ctx.appRoot);
   const [rawCommand, ...rest] = argv;
+  const actualCommand = rawCommand === "gateway" || rawCommand === "service" ? rest[0] : rawCommand;
+  // Only Wanda-owned options are subject to this gate. After -- they are literal
+  // arguments; acp-proxy owns its parsing and forwards backend options unchanged.
+  const endOfOptions = argv.indexOf("--");
+  const options = endOfOptions < 0 ? argv : argv.slice(0, endOfOptions);
+  if (rawCommand !== "acp-proxy" && options.includes("--quiet-if-clean") && actualCommand !== "doctor" && !(rawCommand === "skills" && rest[0] === "audit")) {
+    ctx.stderr("[FAIL] --quiet-if-clean is only supported for doctor or skills audit."); return 1;
+  }
   if (!rawCommand || rawCommand === "help" || rawCommand === "-h" || rawCommand === "--help") {
     ctx.stdout(helpText(version));
     return 0;
@@ -578,7 +600,9 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
     if (args.includes("--all")) return runAll(command, args, ctx);
     const normalized = command === "logs" ? normalizeLogFlags(args) : args;
     const result = await runService([command, ...normalized], serviceDeps(ctx));
-    ctx.stdout(result.output);
+    // A fixed protocol marker is not user data and must stay byte-exact after redaction.
+    if (command === "doctor" && args.includes("--quiet-if-clean") && result.exitCode === 0 && !result.hasWarnings && result.output === "[[NO_NOTIFY]]") ctx.jsonOutput!("[[NO_NOTIFY]]");
+    else ctx.stdout(result.output);
     return result.exitCode;
   }
 
@@ -699,16 +723,15 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
     }
     const envFile = resolveEnvFile(explicitEnv, ctx.appRoot, ctx.env, ctx.home, ctx.cwd);
     if (explicitEnv && !fs.existsSync(envFile)) { ctx.stderr(`[FAIL] .env not found: ${envFile}`); return 1; }
-    if (ctx.runForeground) {
-      const env = { ...ctx.env };
-      loadEnvIntoProcess(envFile, env, ctx.profile);
-      await ctx.runForeground(env);
-    } else {
-      loadEnvIntoProcess(envFile, process.env, ctx.profile);
-      const { main } = await import("./index.js");
-      await main();
-    }
-    return 0;
+    const env = { ...ctx.env };
+    loadEnvIntoProcess(envFile, env, ctx.profile);
+    // Explicit foreground invocation is a human recovery action, unlike the daemon entry.
+    const stateFile = expandPath(env.STATE_FILE ?? "~/.wanda/state/state.json", ctx.home);
+    new RestartGuard(stateFile).reset();
+    if (ctx.runForeground) { await ctx.runForeground(env); return 0; }
+    loadEnvIntoProcess(envFile, process.env, ctx.profile);
+    const { main } = await import("./index.js");
+    return main();
   }
 
   if (command === "acp-proxy") {

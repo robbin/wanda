@@ -13,6 +13,7 @@ import { appendHistory, MAX_HISTORY_TEXT_CHARS, type HistoryKind } from "../brid
 import { applySessionInstructions, buildSessionInstructions } from "../bridge/instructions.js";
 import { seedSkillManager, snapshotBotSkills, formatSkillDeltaNotice, type SkillSnapshot } from "../bridge/skills.js";
 import { stopProcessGroup } from "./process-group.js";
+import { captureProcessFingerprint } from "../ops/process-fingerprint.js";
 import { MAX_FRAME_BYTES } from "./transport.js";
 import type { PromptContentBlock, RpcId } from "./types.js";
 
@@ -103,7 +104,7 @@ export class AcpProxy {
   private readonly brain;
   private readonly brainMcp?: StdioMcpServer;
   constructor(private readonly config: BrainConfig) {
-    this.brain = { knowledgeRoot: config.knowledgeRoot, defaultCwd: config.defaultCwd, allowedRoots: config.allowedCwdRoots,
+    this.brain = { knowledgeRoot: config.knowledgeRoot, knowledgeSkills: config.knowledgeSkills, defaultCwd: config.defaultCwd, allowedRoots: config.allowedCwdRoots,
       stateFile: config.stateFile, historyArchiveEnabled: config.historyArchiveEnabled };
     this.brainMcp = buildBrainMcp(config);
   }
@@ -254,13 +255,14 @@ export async function runProxy(args: string[], env: NodeJS.ProcessEnv = process.
     catch { log("skill_seed_failed"); }
   }
   const child = spawn(binary, forwardArgs, { detached: acp, stdio: acp ? ["pipe", "pipe", "pipe"] : "inherit", env: sanitizeChildEnv(mergedEnv) });
+  const expectedStartTime = captureProcessFingerprint(child.pid)?.startTime;
   let stopping = false, failed = false, requestedSignal: NodeJS.Signals | null = null;
   let cleanup: Promise<void> | undefined;
   const stop = () => {
     if (cleanup) return cleanup;
     stopping = true;
     child.stdin?.end();
-    cleanup = stopProcessGroup(child.pid).catch(() => { failed = true; log("backend_reset"); });
+    cleanup = stopProcessGroup(child.pid, { expectedStartTime }).catch(() => { failed = true; log("backend_reset"); });
     return cleanup;
   };
   const signal = (sig: NodeJS.Signals) => {

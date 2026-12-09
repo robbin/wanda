@@ -18,7 +18,7 @@ Send only final artifacts the user requested to view or receive. Never send inte
 
 export const BUILTIN_ACP_SESSION_INSTRUCTIONS = `You are working through a shared-brain ACP proxy session. Each session has independent conversation context; identity, long-term memory, skills and archived history are shared across sessions. Use the host's native capabilities for interaction and deliverables.`;
 
-export interface InstructionsOptions { knowledgeRoot?: string; defaultCwd: string; allowedRoots: string[]; stateFile: string; sessionCwd?: string; channel?: "telegram" | "acp" }
+export interface InstructionsOptions { knowledgeRoot?: string; knowledgeSkills?: string[]; defaultCwd: string; allowedRoots: string[]; stateFile: string; sessionCwd?: string; channel?: "telegram" | "acp" }
 type CustomBotInstructions = { kind: "ok"; text: string } | { kind: "missing" } | { kind: "skipped" };
 export function loadCustomBotInstructions(options: InstructionsOptions): CustomBotInstructions {
   let fd: number | undefined;

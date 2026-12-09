@@ -5,17 +5,19 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
-import { canonicalPath, loadConfig, type Config } from "../config.js";
+import { canonicalPath, loadBrainConfig, loadConfig, type Config } from "../config.js";
 import { checkBuiltinSkillManager, type BuiltinSkillManagerStatus } from "../bridge/skills.js";
 import { checkAgyVersion } from "../index.js";
 import { validateGeminiApiProfile } from "../acp/gemini-profile.js";
 import { guardProfileDirectory, readProfileEnv, requireProfile, type ProfileLayout } from "../profiles.js";
 
+import { RestartGuard, RESTART_TRIPPED_MESSAGE } from "./restart-guard.js";
+
 const commands = ["doctor", "install", "uninstall", "start", "stop", "restart", "status", "logs"] as const;
 type Command = typeof commands[number];
 export interface Options {
   command: Command; label?: string; node?: string; envFile?: string; logFile?: string;
-  lines: number; dryRun: boolean;
+  lines: number; dryRun: boolean; quietIfClean?: boolean;
 }
 class OpsError extends Error {}
 function fail(message: string): never { throw new OpsError(message); }
@@ -36,6 +38,10 @@ export function parseArgs(args: string[]): Options {
     const flag = args[i]!;
     if (seen.has(flag)) fail("Duplicate option.");
     seen.add(flag);
+    if (flag === "--quiet-if-clean") {
+      if (command !== "doctor") fail("--quiet-if-clean is only supported for doctor.");
+      options.quietIfClean = true; continue;
+    }
     if (flag === "--dry-run") { options.dryRun = true; continue; }
     if (!["--label", "--node", "--env-file", "--log-file", "--lines"].includes(flag)) fail("Unknown option.");
     const value = args[++i];
@@ -66,7 +72,7 @@ export interface Dependencies {
   platform: string; home: string; repoRoot: string; cwd: string; execPath: string; uid: number;
   env: NodeJS.ProcessEnv;
   profile?: ProfileLayout;
-  fs: Pick<typeof fs, "readdirSync" | "existsSync" | "readFileSync" | "statSync" | "realpathSync" | "mkdirSync" | "writeFileSync" | "chmodSync" | "rmSync" | "lstatSync" | "openSync" | "closeSync" | "fstatSync" | "fsyncSync" | "fchmodSync" | "renameSync" | "unlinkSync">;
+  fs: Pick<typeof fs, "readSync" | "readdirSync" | "existsSync" | "readFileSync" | "statSync" | "realpathSync" | "mkdirSync" | "writeFileSync" | "chmodSync" | "rmSync" | "lstatSync" | "openSync" | "closeSync" | "fstatSync" | "fsyncSync" | "fchmodSync" | "renameSync" | "unlinkSync">;
   run: Runner;
   sleep?: (ms: number) => Promise<void>;
   checkSkillManager?: (options: { defaultCwd: string; allowedRoots: string[]; stateFile: string }) => BuiltinSkillManagerStatus;
@@ -211,7 +217,7 @@ ${entry("WorkingDirectory", o.repoRoot)}
 ${entry("StandardOutPath", o.logFile)}
 ${entry("StandardErrorPath", o.logFile)}
   <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>ThrottleInterval</key><integer>10</integer>
   <key>ExitTimeOut</key><integer>15</integer>
 </dict>
@@ -230,6 +236,8 @@ export function renderSystemdUnit(o: RenderOptions): string {
 Description=${clean(o.description ?? "Wanda").replace(/%/g, "%%")}
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
 
 [Service]
 Type=simple
@@ -252,6 +260,7 @@ export function parseDotEnv(text: string): NodeJS.ProcessEnv {
 }
 const logEvents = new Set(["unauthorized_blocked", "outbound_file_blocked", "topic_not_found", "bot_instructions_skipped", "memory_skipped", "memory_truncated", "history_write_failed", "mcp_mount_conflict", "mcp_mount_unavailable", "skill_seed_failed", "backend_reset", "telegram_error",
   "provider_switched", "provider_fallback_key_missing",
+  "restart_circuit_open", "restart_guard_state_invalid", "pid_reuse_avoided",
   "startup_failed", "started", "stopped", "state_invalid", "stall_detected", "stall_recovery", "cron_delivery_state_invalid", "cron_delivery_failed", "cron_delivery_uncertain", "cron_delivery_resent", "cron_delivery_discarded", "cron_config_invalid", "cron_state_invalid", "cron_run_started", "cron_run_completed",
   "review_run_started", "review_run_completed", "review_run_failed", "review_state_invalid",
   "review_auto_started", "review_auto_skipped_limit", "review_auto_skipped_busy",
@@ -285,7 +294,7 @@ function launchdHasRunningPid(stdout: string): boolean {
   const match = /"?PID"?\s*=\s*(\d+)\s*;?(?:\s|$)/.exec(stdout);
   return !!match && Number(match[1]) > 0;
 }
-export interface ServiceResult { exitCode: number; output: string }
+export interface ServiceResult { exitCode: number; output: string; hasWarnings?: boolean }
 export async function runService(args: string[], deps = createDependencies()): Promise<ServiceResult> {
   const output: string[] = [];
   const secrets = new Set<string>();
@@ -298,9 +307,10 @@ export async function runService(args: string[], deps = createDependencies()): P
     }
   };
   remember(deps.env);
-  let exitCode = 0;
+  let exitCode = 0, quietIfClean = false;
   try {
     const o = parseArgs(args);
+    quietIfClean = o.quietIfClean === true;
     if (!["darwin", "linux"].includes(deps.platform)) fail("Unsupported platform: only macOS (launchd) and Linux (systemd --user) are supported.");
     const mac = deps.platform === "darwin";
     if (deps.profile && (o.label || o.envFile)) fail("Profile routing cannot be combined with --label or --env-file.");
@@ -341,21 +351,46 @@ export async function runService(args: string[], deps = createDependencies()): P
     };
     const statusCommand: [string, string[]] = mac ? ["launchctl", ["list", label]]
       : ["systemctl", ["--user", "status", unit, "--no-pager"]];
+    const configEnv = (): NodeJS.ProcessEnv => {
+      if (!parsed) fail(".env is missing or unreadable.");
+      // The daemon runs in repoRoot, regardless of the invoking terminal's cwd.
+      const env = { ...parsed };
+      const configPath = (p: string) => p === "~" || p.startsWith("~/") ? p : resolve(deps.repoRoot, p);
+      for (const key of ["DEFAULT_CWD", "STATE_FILE"]) if (env[key]) env[key] = configPath(env[key]);
+      if (env.KNOWLEDGE_ROOT?.trim()) env.KNOWLEDGE_ROOT = configPath(env.KNOWLEDGE_ROOT.trim());
+      if (env.ALLOWED_CWD_ROOTS?.trim()) env.ALLOWED_CWD_ROOTS = env.ALLOWED_CWD_ROOTS.split(",").map(p => configPath(p.trim())).join(",");
+      return env;
+    };
     const config = (): Config => {
       if (!parsed) fail(".env is missing or unreadable.");
-      try {
-        // The daemon runs in repoRoot, regardless of the invoking terminal's cwd.
-        const env = { ...parsed };
-        const configPath = (p: string) => p === "~" || p.startsWith("~/") ? p : resolve(deps.repoRoot, p);
-        for (const key of ["DEFAULT_CWD", "STATE_FILE"]) if (env[key]) env[key] = configPath(env[key]);
-        if (env.KNOWLEDGE_ROOT?.trim()) env.KNOWLEDGE_ROOT = configPath(env.KNOWLEDGE_ROOT.trim());
-        if (env.ALLOWED_CWD_ROOTS?.trim()) env.ALLOWED_CWD_ROOTS = env.ALLOWED_CWD_ROOTS.split(",").map(p => configPath(p.trim())).join(",");
-        return loadConfig(env, deps.home, { readOnly: true });
-      } catch { return fail("Configuration or STATE_FILE / DEFAULT_CWD isolation invalid (values suppressed)."); }
+      try { return loadConfig(configEnv(), deps.home, { readOnly: true }); }
+      catch { return fail("Configuration or STATE_FILE / DEFAULT_CWD isolation invalid (values suppressed)."); }
+    };
+    const tryStateConfig = (): Pick<Config, "stateFile"> | undefined => {
+      // Operational controls must work before Telegram credentials are filled in.
+      // Reuse read-only brain validation for path/allowlist/isolation safety; never
+      // guess a state path from missing or invalid configuration.
+      try { return loadBrainConfig(configEnv(), deps.home, { readOnly: true }); }
+      catch { return undefined; }
     };
     const distEntry = resolve(deps.repoRoot, "dist/index.js");
     const report = (level: "OK" | "WARN" | "FAIL", message: string) => {
       output.push(`[${level}] ${message}`); if (level === "FAIL") exitCode = 1;
+    };
+    const inspectGuard = (c: Pick<Config, "stateFile">) => {
+      const guard = new RestartGuard(c.stateFile, { fs: deps.fs, log: () => {} });
+      if (guard.inspect()?.trippedAt) report("FAIL", RESTART_TRIPPED_MESSAGE);
+      if (guard.invalid) report("WARN", "restart-guard.json invalid or unreadable; retained without modification");
+    };
+    const resetGuard = (c: Pick<Config, "stateFile">) => {
+      if (o.dryRun) return;
+      const guard = new RestartGuard(c.stateFile, { fs: deps.fs, log: () => {} });
+      if (!guard.reset()) report("WARN", "restart-guard.json invalid or unreadable; retained without modification");
+    };
+    const resetConfiguredGuard = () => {
+      if (o.dryRun) return; // Do not even evaluate configuration during start/restart plans.
+      const c = tryStateConfig();
+      if (c) resetGuard(c);
     };
     if (o.command === "doctor") {
       try {
@@ -383,6 +418,12 @@ export async function runService(args: string[], deps = createDependencies()): P
         report(valid ? "OK" : "FAIL", "KNOWLEDGE_ROOT exists, is a directory and passes isolation checks");
       }
       if (c) {
+        inspectGuard(c);
+        for (const name of c.knowledgeSkills ?? []) {
+          let present = false;
+          try { present = deps.fs.statSync(resolve(c.knowledgeRoot ?? c.defaultCwd, ".agents/skills", name, "SKILL.md")).isFile(); } catch { /* Sync lag is advisory only. */ }
+          if (!present) report("WARN", `KNOWLEDGE_SKILLS specified skill missing on disk: ${name}`);
+        }
         if (!deps.fs.existsSync(c.defaultCwd)) report("WARN", "DEFAULT_CWD will be created when the bot starts");
         if (deps.fs.existsSync(c.stateFile)) report((deps.fs.statSync(c.stateFile).mode & 0o077) ? "WARN" : "OK", "state.json permissions; recommended chmod 600");
         else report("OK", "state.json not yet created");
@@ -422,7 +463,7 @@ export async function runService(args: string[], deps = createDependencies()): P
       if (!node.supported) fail("Node executable must be version >= 24.");
       if (!node.persistent) fail("Node path is transient; use --node /path/to/persistent/node.");
       if (!isFile(distEntry)) fail("Missing dist/index.js; run pnpm build first.");
-      config();
+      const installConfig = config();
       const paths = [dirname(node.path), resolve(deps.home, ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
         ...(deps.env.PATH ?? "").split(":")].filter(p => isAbsolute(p) && !isTransient(p)).map(p => {
           try { return String(deps.fs.realpathSync(p)); } catch { return p; }
@@ -438,6 +479,7 @@ export async function runService(args: string[], deps = createDependencies()): P
         if (mac) serviceDirectories(deps.fs, dirname(logFile));
         atomicServiceWrite(deps.fs, target, content);
       }
+      resetGuard(installConfig);
       if (mac) {
         plan("launchctl", ["bootout", service], true);
         if (o.dryRun) {
@@ -465,6 +507,7 @@ export async function runService(args: string[], deps = createDependencies()): P
         }
       } else {
         plan("systemctl", ["--user", "daemon-reload"]);
+        plan("systemctl", ["--user", "reset-failed", unit], true);
         plan("systemctl", ["--user", "enable", "--now", unit]);
       }
       output.push("[OK] Install " + (o.dryRun ? "plan only" : "completed"));
@@ -478,20 +521,30 @@ export async function runService(args: string[], deps = createDependencies()): P
       output.push("[OK] Uninstall " + (o.dryRun ? "plan only" : "completed; .env, state.json and logs retained"));
     } else if (o.command === "start") {
       if (!o.dryRun && !isFile(target)) fail("User service is not installed; run install first.");
+      resetConfiguredGuard();
       if (mac) {
         plan("launchctl", ["bootstrap", domain, target], true);
         plan("launchctl", ["kickstart", service]);
-      } else plan("systemctl", ["--user", "start", unit]);
+      } else {
+        plan("systemctl", ["--user", "reset-failed", unit], true);
+        plan("systemctl", ["--user", "start", unit]);
+      }
       output.push("[OK] Start " + (o.dryRun ? "plan only" : "requested"));
     } else if (o.command === "stop") {
       if (mac) plan("launchctl", ["bootout", service], true);
       else plan("systemctl", ["--user", "stop", unit]);
       output.push("[OK] Stop " + (o.dryRun ? "plan only" : "requested"));
     } else if (o.command === "restart") {
+      resetConfiguredGuard();
       if (mac) plan("launchctl", ["kickstart", "-k", service]);
-      else plan("systemctl", ["--user", "restart", unit]);
+      else {
+        plan("systemctl", ["--user", "reset-failed", unit], true);
+        plan("systemctl", ["--user", "restart", unit]);
+      }
       output.push("[OK] Restart " + (o.dryRun ? "plan only" : "requested"));
     } else if (o.command === "status") {
+      const c = tryStateConfig();
+      if (c) inspectGuard(c);
       report(isFile(target) ? "OK" : "WARN", "User service configuration " + (isFile(target) ? "exists" : "not installed"));
       if (o.dryRun) plan(...statusCommand);
       else {
@@ -518,11 +571,14 @@ export async function runService(args: string[], deps = createDependencies()): P
     output.push("[FAIL] " + (error instanceof OpsError ? error.message : "Operation failed (details suppressed to protect credentials)."));
   }
   let text = output.join("\n");
+  const cleanReport = exitCode === 0 && !/\[(?:WARN|FAIL)\]/.test(text);
   // Defense in depth, including numerals in status/log summaries and escaped dry-run paths.
   for (const secret of [...secrets].sort((a, b) => b.length - a.length))
     for (const form of new Set([secret, JSON.stringify(secret).slice(1, -1), secret.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[c]!)]))
       text = text.split(form).join("[redacted]");
-  return { exitCode, output: text };
+  return { exitCode, output: quietIfClean && cleanReport ? "[[NO_NOTIFY]]" : text,
+    // Keep severity out-of-band: redaction can legitimately remove a literal WARN token.
+    ...(output.some(line => line.includes("[WARN]")) ? { hasWarnings: true } : {}) };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   void runService(process.argv.slice(2)).then(result => {

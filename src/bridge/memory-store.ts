@@ -1,3 +1,4 @@
+import { getOwnProcessFingerprint } from "../ops/process-fingerprint.js";
 import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
@@ -82,7 +83,7 @@ function acquireLock(options: MemoryOptions): { release(): void; verify(): void 
       verifyParent();
       const current = lstatSync(path);
       if (!own.isFile() || own.nlink !== 1 || !current.isFile() || current.nlink !== 1 || !sameMemoryFile(current, own)) throw new Error("lock_unavailable");
-      writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() }) + "\n"); fsyncSync(fd);
+      writeFileSync(fd, JSON.stringify({ pid: process.pid, startTime: getOwnProcessFingerprint()?.startTime, createdAt: new Date().toISOString() }) + "\n"); fsyncSync(fd);
     } catch (error) { release(); throw error; }
     finally { closeSync(fd); }
     return { release, verify() {

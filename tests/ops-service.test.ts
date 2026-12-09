@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import { dirname, resolve } from "node:path";
 import { temp } from "./helpers.js";
 import { loadConfig } from "../src/config.js";
+import { RestartGuard, restartGuardPath } from "../src/ops/restart-guard.js";
 import {
   childEnvironment, createDependencies, isTransient, parseArgs, parseDotEnv, persistentPath,
   renderLaunchdPlist, renderSystemdUnit, resolvePersistentNode, runService, safeLogs,
@@ -150,7 +151,7 @@ test("systemd example is generic, complete, env-file only and contains no person
 test("plist XML escapes every special character, has required lifecycle fields and persistent deduplicated PATH", () => {
   const plist = renderLaunchdPlist({ ...renderOptions, repoRoot: '/repo/a & <b> "c" \'d\'' });
   assert.ok(plist.includes('/repo/a &amp; &lt;b&gt; &quot;c&quot; &apos;d&apos;'));
-  for (const value of ["--env-file=/repo/.env", "/repo/dist/index.js", "<key>RunAtLoad</key><true/>", "<key>KeepAlive</key><true/>",
+  for (const value of ["--env-file=/repo/.env", "/repo/dist/index.js", "<key>RunAtLoad</key><true/>", "<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>",
     "<key>ThrottleInterval</key><integer>10</integer>", "<key>ExitTimeOut</key><integer>15</integer>", "StandardOutPath", "StandardErrorPath"])
     assert.ok(plist.includes(value), value);
   assert.ok(plist.includes("/opt/node/bin:/usr/bin</string>"));
@@ -162,6 +163,7 @@ test("systemd quotes whitespace, backslash, quotes, percent specifiers and ExecS
   assert.ok(unit.includes('"--env-file=/repo/$$HOME%%h file.env"'));
   assert.ok(unit.includes('Environment="PATH=/opt/$literal%%h bin"'));
   assert.ok(unit.includes('ExecStart="/opt/node/bin/node"'));
+  assert.match(unit, /StartLimitIntervalSec=300/); assert.match(unit, /StartLimitBurst=3/);
   assert.doesNotMatch(unit, /TELEGRAM_|SECRET|fnm_multishells/);
 });
 test("renderers and CLI reject unsafe labels and all control/newline paths without reflecting them", () => {
@@ -328,7 +330,7 @@ description: Guides creation, review and maintenance of Bot-specific reusable wo
     assert.equal(fs.existsSync(resolve(h.home, ".wanda/workspace")), false);
     assert.deepEqual(h.serviceCalls(), platform === "darwin" ? [
       ["launchctl", "bootout", "gui/501/" + h.label], ["launchctl", "bootstrap", "gui/501", h.target], ["launchctl", "kickstart", "gui/501/" + h.label],
-    ] : [["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", "--now", "wanda.service"]]);
+    ] : [["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "reset-failed", "wanda.service"], ["systemctl", "--user", "enable", "--now", "wanda.service"]]);
     assert.equal(fs.readFileSync(h.envFile, "utf8"), h.envText);
   });
   test(`${platform}: uninstall preserves env/state/logs; restart/status/logs have exact argv and suppress arbitrary text`, async t => {
@@ -352,8 +354,8 @@ description: Guides creation, review and maintenance of Bot-specific reusable wo
       ["launchctl", "bootstrap", "gui/501", h.target], ["launchctl", "kickstart", "gui/501/" + h.label],
       ["launchctl", "bootout", "gui/501/" + h.label],
       ["launchctl", "kickstart", "-k", "gui/501/" + h.label], ["launchctl", "list", h.label], ["launchctl", "bootout", "gui/501/" + h.label],
-    ] : [["systemctl", "--user", "start", "wanda.service"], ["systemctl", "--user", "stop", "wanda.service"],
-      ["systemctl", "--user", "restart", "wanda.service"], ["systemctl", "--user", "status", "wanda.service", "--no-pager"],
+    ] : [["systemctl", "--user", "reset-failed", "wanda.service"], ["systemctl", "--user", "start", "wanda.service"], ["systemctl", "--user", "stop", "wanda.service"],
+      ["systemctl", "--user", "reset-failed", "wanda.service"], ["systemctl", "--user", "restart", "wanda.service"], ["systemctl", "--user", "status", "wanda.service", "--no-pager"],
       ["journalctl", "--user", "-u", "wanda.service", "-n", "3", "--no-pager"],
       ["systemctl", "--user", "disable", "--now", "wanda.service"], ["systemctl", "--user", "daemon-reload"]]);
   });
@@ -542,3 +544,112 @@ test("relative configuration paths are validated against the daemon working dire
   assert.ok(h.calls.some(c => c.binary === resolve(h.repo, "bin/agy")));
   assert.equal(snapshot(h.root), before);
 });
+
+for (const platform of ["darwin", "linux"]) {
+  test(`${platform}: quiet doctor is exactly the sentinel only when entirely clean`, async t => {
+    const h = fixture(t, platform);
+    fs.mkdirSync(dirname(h.target), { recursive: true }); fs.writeFileSync(h.target, "fixture");
+    fs.mkdirSync(resolve(h.home, ".wanda/workspace"), { recursive: true });
+    let result = await h.call("doctor", "--quiet-if-clean");
+    assert.deepEqual(result, { exitCode: 0, output: "[[NO_NOTIFY]]" });
+    fs.chmodSync(h.envFile, 0o644);
+    result = await h.call("doctor", "--quiet-if-clean");
+    assert.equal(result.exitCode, 0); assert.match(result.output, /\[WARN\]/); assert.match(result.output, /\[OK\] Node/);
+    fs.chmodSync(h.envFile, 0o600);
+    const stateFile = resolve(h.home, ".wanda/state/state.json"), guard = new RestartGuard(stateFile, { log: () => {} });
+    guard.failure(); guard.failure(); guard.failure();
+    for (const args of [["doctor", "--quiet-if-clean"], ["status"]]) {
+      result = await h.call(...args); assert.equal(result.exitCode, 1); assert.match(result.output, /\[FAIL\] Restart circuit breaker tripped/);
+    }
+    for (const command of ["start", "restart", "install"]) {
+      guard.failure(); guard.failure(); guard.failure();
+      const before = fs.readFileSync(restartGuardPath(stateFile), "utf8");
+      assert.equal((await h.call(command, "--dry-run")).exitCode, 0);
+      assert.equal(fs.readFileSync(restartGuardPath(stateFile), "utf8"), before);
+      assert.equal((await h.call(command)).exitCode, 0);
+      assert.deepEqual(guard.inspect()?.failures, []); assert.equal(guard.inspect()?.trippedAt, undefined);
+    }
+    fs.writeFileSync(restartGuardPath(stateFile), "invalid");
+    result = await h.call("doctor", "--quiet-if-clean"); assert.equal(result.exitCode, 0); assert.match(result.output, /\[WARN\] restart-guard/);
+    assert.equal((await h.call("restart")).exitCode, 0); assert.equal(fs.readFileSync(restartGuardPath(stateFile), "utf8"), "invalid");
+  });
+  test(`${platform}: doctor warns for absent knowledge allowlist skills without blocking startup`, async t => {
+    const h = fixture(t, platform), knowledge = resolve(h.home, "knowledge");
+    fs.mkdirSync(resolve(knowledge, ".agents/skills/present"), { recursive: true });
+    fs.writeFileSync(resolve(knowledge, ".agents/skills/present/SKILL.md"), "present");
+    fs.appendFileSync(h.envFile, `KNOWLEDGE_ROOT=${knowledge}\nKNOWLEDGE_SKILLS=present,missing\n`);
+    const before = snapshot(h.root), result = await h.call("doctor", "--quiet-if-clean");
+    assert.equal(result.exitCode, 0); assert.match(result.output, /\[WARN\] KNOWLEDGE_SKILLS specified skill missing on disk: missing/);
+    assert.doesNotMatch(result.output, /missing on disk: present/); assert.equal(snapshot(h.root), before);
+    assert.equal((await h.call("install", "--dry-run")).exitCode, 0);
+  });
+}
+test("quiet-if-clean rejects every other service command and duplicate doctor flag", () => {
+  for (const command of ["install", "uninstall", "start", "stop", "restart", "status", "logs"]) assert.throws(() => parseArgs([command, "--quiet-if-clean"]));
+  assert.throws(() => parseArgs(["doctor", "--quiet-if-clean", "--quiet-if-clean"]));
+});
+test("restart and PID reuse events are safe-log allowlisted without arbitrary fields", () => {
+  for (const event of ["restart_circuit_open", "restart_guard_state_invalid", "pid_reuse_avoided"]) {
+    const text = safeLogs(JSON.stringify({ event, pid: 42, secret: token }), 1);
+    assert.deepEqual(JSON.parse(text), { event, pid: 42 });
+  }
+});
+
+for (const platform of ["darwin", "linux"]) {
+  test(`${platform}: incomplete credentials do not block status or read-only service plans`, async t => {
+    const h = fixture(t, platform);
+    fs.writeFileSync(h.envFile, "TELEGRAM_BOT_TOKEN=\nTELEGRAM_ALLOWED_USER_IDS=\n", { mode: 0o600 });
+    const before = snapshot(h.root);
+    const status = await h.call("status");
+    assert.equal(status.exitCode, 0, status.output);
+    assert.match(status.output, /User service configuration not installed/);
+    assert.match(status.output, platform === "darwin" ? /PID=42/ : /State=active/);
+    assert.doesNotMatch(status.output, /Configuration.*invalid/);
+    h.calls.length = 0;
+    for (const command of ["start", "restart", "status"]) {
+      const result = await h.call(command, "--dry-run");
+      assert.equal(result.exitCode, 0, result.output); assert.match(result.output, /Run:/);
+      assert.equal(snapshot(h.root), before);
+    }
+    assert.deepEqual(h.calls, []);
+    // Doctor/install still require complete credentials, including in dry-run mode.
+    for (const command of ["doctor", "install"]) assert.equal((await h.call(command, "--dry-run")).exitCode, 1);
+  });
+  test(`${platform}: start/restart reset safely isolated state without requiring a Telegram token`, async t => {
+    const h = fixture(t, platform), stateFile = resolve(h.repo, "state/state.json");
+    fs.mkdirSync(dirname(h.target), { recursive: true }); fs.writeFileSync(h.target, "fixture");
+    // Relative paths belong to the daemon repo, not the caller's cwd.
+    h.deps.cwd = h.home;
+    fs.writeFileSync(h.envFile, `TELEGRAM_BOT_TOKEN=\nTELEGRAM_ALLOWED_USER_IDS=\nDEFAULT_CWD=workspace\nSTATE_FILE=state/state.json\nALLOWED_CWD_ROOTS=${h.repo}\n`, { mode: 0o600 });
+    const guard = new RestartGuard(stateFile, { log: () => {} });
+    for (const command of ["start", "restart"]) {
+      guard.failure(); guard.failure(); guard.failure();
+      const status = await h.call("status");
+      assert.equal(status.exitCode, 1); assert.match(status.output, /Restart circuit breaker tripped/);
+      assert.match(status.output, platform === "darwin" ? /PID=42/ : /State=active/);
+      const before = snapshot(h.root); h.calls.length = 0;
+      const dry = await h.call(command, "--dry-run");
+      assert.equal(dry.exitCode, 0); assert.match(dry.output, /Run:/);
+      assert.equal(snapshot(h.root), before); assert.deepEqual(h.calls, []);
+      const result = await h.call(command);
+      assert.equal(result.exitCode, 0, result.output); assert.ok(h.serviceCalls().length);
+      assert.deepEqual(guard.inspect()?.failures, []); assert.equal(guard.inspect()?.trippedAt, undefined);
+    }
+  });
+  test(`${platform}: invalid isolation skips guard access but retains operational controls`, async t => {
+    const h = fixture(t, platform), workspace = resolve(h.home, "workspace"), stateFile = resolve(workspace, "state.json");
+    fs.mkdirSync(dirname(h.target), { recursive: true }); fs.writeFileSync(h.target, "fixture");
+    fs.writeFileSync(h.envFile, `TELEGRAM_BOT_TOKEN=\nDEFAULT_CWD=${workspace}\nSTATE_FILE=${stateFile}\n`, { mode: 0o600 });
+    const guard = new RestartGuard(stateFile, { log: () => {} }); guard.failure(); guard.failure(); guard.failure();
+    const before = snapshot(h.root);
+    for (const command of ["start", "restart", "status"]) for (const flags of [[], ["--dry-run"]]) {
+      const result = await h.call(command, ...flags);
+      assert.equal(result.exitCode, 0, result.output); assert.doesNotMatch(result.output, /Restart circuit|Configuration.*invalid/);
+      assert.equal(snapshot(h.root), before);
+    }
+    assert.ok(guard.inspect()?.trippedAt, "unsafe state must never be reset");
+    fs.unlinkSync(h.envFile);
+    for (const command of ["start", "restart", "status"]) assert.equal((await h.call(command)).exitCode, 0);
+    assert.ok(guard.inspect()?.trippedAt, "missing env must not guess a state location");
+  });
+}

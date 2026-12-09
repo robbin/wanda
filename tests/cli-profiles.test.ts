@@ -8,6 +8,8 @@ import { parseProxyArgs } from "../src/acp/proxy.js";
 import { resolveProfileLayout } from "../src/profiles.js";
 import { temp } from "./helpers.js";
 import { log, setLogStream } from "../src/logger.js";
+import { RestartGuard, restartGuardPath } from "../src/ops/restart-guard.js";
+import { appendHistory } from "../src/bridge/history.js";
 
 const token = "123456:PROFILE_TEST_SECRET", ids = "876543219,765432198", apiKey = "PROFILE_TEST_OTHER_API_KEY";
 function fixture(t: TestContext, platform = "linux") {
@@ -227,7 +229,7 @@ for (const alias of [[], ["gateway"], ["service"]]) test(`--all ${alias.join()}:
   assert.equal(result.code, 1); assert.match(result.text, /\[SKIP\] User service not installed/);
   assert.ok(result.text.indexOf("profile: default") < result.text.indexOf("profile: wealth"));
   assert.ok(result.text.indexOf("profile: wealth") < result.text.indexOf("profile: writing"));
-  assert.deepEqual(h.timeline, ["restart:wanda.service", "restart:wanda-writing.service"]);
+  assert.deepEqual(h.timeline, ["service:wanda.service", "restart:wanda.service", "service:wanda-writing.service", "restart:wanda-writing.service"]);
   assert.match(result.text, /3 profiles, 1 failed, 1 skipped/);
 });
 test("--all start/stop skip missing services; status failure does not abort; unsupported commands and override ambiguity reject", async t => {
@@ -267,7 +269,7 @@ for (const noRestart of [false, true]) test("update snapshots running profiles b
   } });
   assert.equal(result.code, noRestart ? 0 : 1, result.text);
   assert.deepEqual(h.timeline, ["status:wanda.service", "status:wanda-alpha.service", "status:wanda-beta.service", "status:wanda-zeta.service", "installer",
-    ...(noRestart ? [] : ["restart:wanda.service", "restart:wanda-beta.service", "restart:wanda-zeta.service"])]);
+    ...(noRestart ? [] : ["service:wanda.service", "restart:wanda.service", "service:wanda-beta.service", "restart:wanda-beta.service", "service:wanda-zeta.service", "restart:wanda-zeta.service"])]);
   if (!noRestart) assert.match(result.text, /Rolling restart failed: default/);
 });
 test("-p default init initializes a previously absent custom home", async t => {
@@ -380,7 +382,7 @@ for (const selected of ["writing", "missing", "../invalid"]) test(`ambient WANDA
   assert.equal(result.code, 0, result.text);
   assert.ok(installerEnv); assert.equal(installerEnv.WANDA_PROFILE, undefined); assert.equal(installerEnv.WANDA_ENV_FILE, undefined);
   assert.equal(installerEnv.TELEGRAM_BOT_TOKEN, undefined); assert.equal(env.WANDA_PROFILE, selected);
-  assert.deepEqual(h.timeline, ["status:wanda.service", "status:wanda-writing.service", "installer", "restart:wanda.service", "restart:wanda-writing.service"]);
+  assert.deepEqual(h.timeline, ["status:wanda.service", "status:wanda-writing.service", "installer", "service:wanda.service", "restart:wanda.service", "service:wanda-writing.service", "restart:wanda-writing.service"]);
 });
 
 for (const prefix of [["-p", "missing"], ["--profile", "missing"], ["--profile=missing"]]) for (const command of ["mcp", "acp-proxy"]) {
@@ -473,4 +475,131 @@ test("failed update never restarts any profile", async t => {
   const h = fixture(t); h.configure("writing"); h.install("writing", true);
   const result = await h.cli(["update"], { executeInstaller: () => 23 });
   assert.equal(result.code, 23); assert.deepEqual(h.timeline, ["status:wanda-writing.service"]);
+});
+
+for (const prefix of [[], ["gateway"], ["service"]]) {
+  test(`quiet doctor ${prefix.join(" ")} supports named/default/all profiles and reports cross-profile warnings`, async t => {
+    const h = fixture(t); const a = h.configure("default"), b = h.configure("writing");
+    h.install("default", true); h.install("writing", true);
+    for (const args of [[...prefix, "doctor", "--quiet-if-clean"], ["-p", "writing", ...prefix, "doctor", "--quiet-if-clean"], [...prefix, "doctor", "--all", "--quiet-if-clean"]]) {
+      assert.deepEqual(await h.cli(args), { code: 0, text: "[[NO_NOTIFY]]" });
+    }
+    fs.chmodSync(b.envFile, 0o644);
+    let result = await h.cli([...prefix, "doctor", "--all", "--quiet-if-clean"]);
+    assert.equal(result.code, 0); assert.match(result.text, /\[WARN\]/); assert.match(result.text, /profile: default/); assert.match(result.text, /cross-profile checks/);
+    fs.chmodSync(b.envFile, 0o600);
+    fs.mkdirSync(resolve(h.wandaHome, "profiles", "INVALID"));
+    result = await h.cli([...prefix, "doctor", "--all", "--quiet-if-clean"]);
+    assert.equal(result.code, 0); assert.match(result.text, /\[WARN\]/); assert.notEqual(result.text, "[[NO_NOTIFY]]");
+    fs.rmdirSync(resolve(h.wandaHome, "profiles", "INVALID"));
+    fs.appendFileSync(b.envFile, `TELEGRAM_BOT_TOKEN=default-${token}\n`);
+    result = await h.cli([...prefix, "doctor", "--all", "--quiet-if-clean"]);
+    assert.equal(result.code, 1); assert.match(result.text, /\[FAIL\]/); assert.match(result.text, /cross-profile checks/);
+    assert.ok(fs.existsSync(a.envFile));
+    for (const command of ["start", "stop", "restart", "status", "install", "uninstall", "logs"]) {
+      h.calls.length = 0;
+      assert.equal((await h.cli([...prefix, command, "--quiet-if-clean"])).code, 1);
+      assert.deepEqual(h.calls, []);
+    }
+  });
+}
+test("quiet doctor --all reports missing skills and restart circuit failures, never partial sentinels", async t => {
+  const h = fixture(t), a = h.configure("default"), knowledge = resolve(h.home, "knowledge"); fs.mkdirSync(knowledge);
+  h.configure("writing", `KNOWLEDGE_ROOT=${knowledge}\nKNOWLEDGE_SKILLS=absent\n`);
+  h.install("default", true); h.install("writing", true);
+  let result = await h.cli(["doctor", "--all", "--quiet-if-clean"]);
+  assert.equal(result.code, 0); assert.match(result.text, /missing on disk: absent/); assert.doesNotMatch(result.text, /\[\[NO_NOTIFY\]\]/);
+  const guard = new RestartGuard(a.stateFile, { log: () => {} }); guard.failure(); guard.failure(); guard.failure();
+  result = await h.cli(["doctor", "--all", "--quiet-if-clean"]);
+  assert.equal(result.code, 1); assert.match(result.text, /Restart circuit breaker tripped/); assert.match(result.text, /profile: writing/);
+});
+test("foreground run explicitly resets the selected profile circuit without calling a service manager", async t => {
+  const h = fixture(t), p = h.configure("writing"), guard = new RestartGuard(p.stateFile, { log: () => {} });
+  guard.failure(); guard.failure(); guard.failure(); let ran = false;
+  const result = await h.cli(["-p", "writing", "run"], { runForeground: async () => {
+    ran = true; assert.deepEqual(guard.inspect()?.failures, []); assert.equal(guard.inspect()?.trippedAt, undefined);
+  } });
+  assert.equal(result.code, 0); assert.equal(ran, true); assert.deepEqual(h.calls, []);
+});
+test("non-forwarding commands reject quiet-if-clean before the option terminator", async t => {
+  const h = fixture(t);
+  for (const args of [["help"], ["version"], ["run"], ["history", "search"], ["memory", "read"], ["skills", "history"], ["mcp"], ["init"], ["update"], ["profile", "list"]]) {
+    assert.equal((await h.cli([...args, "--quiet-if-clean"])).code, 1);
+  }
+  assert.deepEqual(h.calls, []);
+});
+test("quiet doctor --all retains warning severity when redaction removes the WARN marker", async t => {
+  const h = fixture(t), p = h.configure("writing", "OTHER_API_KEY=WARN\n"); h.install("writing", true);
+  fs.chmodSync(p.envFile, 0o644);
+  for (const args of [["doctor", "--all", "--quiet-if-clean"], ["-p", "writing", "doctor", "--quiet-if-clean"]]) {
+    const result = await h.cli(args);
+    assert.equal(result.code, 0); assert.notEqual(result.text, "[[NO_NOTIFY]]");
+    assert.doesNotMatch(result.text, /WARN/); assert.match(result.text, /chmod 600/);
+  }
+});
+test("clean doctor sentinel remains byte-exact even when a secret overlaps the fixed marker", async t => {
+  const h = fixture(t); h.configure("writing", "OTHER_API_KEY=NO_NOTIFY\n"); h.install("writing", true);
+  for (const args of [["doctor", "--all", "--quiet-if-clean"], ["-p", "writing", "doctor", "--quiet-if-clean"]]) {
+    assert.deepEqual(await h.cli(args), { code: 0, text: "[[NO_NOTIFY]]" });
+  }
+});
+
+for (const platform of ["darwin", "linux"]) test(`${platform}: new unconfigured profiles retain status, all-status and dry-run plans`, async t => {
+  const h = fixture(t, platform);
+  assert.equal((await h.cli(["profile", "create", "demo", "-y"])).code, 0);
+  const p = h.layout("demo"), envBefore = fs.readFileSync(p.envFile, "utf8");
+  assert.equal(parseEnv(envBefore).TELEGRAM_BOT_TOKEN, "");
+  let result = await h.cli(["-p", "demo", "status"]);
+  assert.equal(result.code, 1); assert.match(result.text, /User service configuration not installed/);
+  assert.match(result.text, platform === "darwin" ? /PID=123/ : /State=active/);
+  assert.doesNotMatch(result.text, /Configuration.*invalid/);
+  result = await h.cli(["status", "--all"]);
+  assert.equal(result.code, 1); assert.match(result.text, /profile: demo/); assert.match(result.text, /User service configuration not installed/);
+  for (const prefix of [[], ["gateway"], ["service"]]) for (const command of ["start", "restart", "status"]) {
+    h.calls.length = 0;
+    result = await h.cli(["-p", "demo", ...prefix, command, "--dry-run"]);
+    assert.equal(result.code, 0, result.text); assert.match(result.text, /Run:/); assert.deepEqual(h.calls, []);
+    assert.equal(fs.readFileSync(p.envFile, "utf8"), envBefore);
+    assert.deepEqual(fs.readdirSync(dirname(p.stateFile)), []);
+  }
+  h.install("demo", true);
+  assert.equal((await h.cli(["status", "--all"])).code, 0);
+  const guard = new RestartGuard(p.stateFile, { log: () => {} });
+  for (const command of ["start", "restart"]) {
+    guard.failure(); guard.failure(); guard.failure();
+    const before = fs.readFileSync(restartGuardPath(p.stateFile), "utf8");
+    result = await h.cli(["-p", "demo", command, "--dry-run"]);
+    assert.equal(result.code, 0); assert.equal(fs.readFileSync(restartGuardPath(p.stateFile), "utf8"), before);
+    assert.equal((await h.cli(["-p", "demo", command])).code, 0);
+    assert.deepEqual(guard.inspect()?.failures, []); assert.equal(guard.inspect()?.trippedAt, undefined);
+  }
+});
+test("history search treats quiet-if-clean after -- as literal query text", async t => {
+  const h = fixture(t);
+  for (const name of ["default", "writing"]) {
+    const p = h.configure(name);
+    appendHistory({ defaultCwd: p.workspace, stateFile: p.stateFile, allowedRoots: [h.home] },
+      { role: "user", chatKey: "offline", sessionId: "literal", kind: "message", origin: "interactive", text: "Find the literal --quiet-if-clean option." });
+    const prefix = name === "default" ? [] : ["-p", name];
+    const plain = await h.cli([...prefix, "history", "search", "--", "--quiet-if-clean"]);
+    assert.equal(plain.code, 0, plain.text); assert.match(plain.text, /Find the literal --quiet-if-clean option/);
+    const json = await h.cli([...prefix, "history", "search", "--json", "--", "--quiet-if-clean"]);
+    assert.equal(json.code, 0, json.text); assert.equal(JSON.parse(json.text).messages.length, 1);
+    const rejected = await h.cli([...prefix, "history", "search", "--quiet-if-clean", "--", "anything"]);
+    assert.equal(rejected.code, 1); assert.match(rejected.text, /only supported for doctor or skills audit/);
+  }
+  assert.deepEqual(h.calls, []);
+});
+test("ACP proxy forwards quiet-if-clean unchanged before and after --", async t => {
+  const h = fixture(t); h.configure("writing");
+  for (const prefix of [[], ["-p", "writing"]]) for (const args of [["--quiet-if-clean"], ["acp", "--quiet-if-clean"], ["acp", "--", "--quiet-if-clean"]]) {
+    let called = false;
+    const result = await h.cli([...prefix, "acp-proxy", ...args], { runProxy: async (forwarded, env) => {
+      called = true; assert.deepEqual(forwarded, args);
+      assert.deepEqual(parseProxyArgs(forwarded, env).forwardArgs, args);
+      return { code: 0, signal: null };
+    } });
+    assert.equal(result.code, 0, result.text); assert.equal(called, true);
+  }
+  assert.deepEqual(h.calls, []);
 });

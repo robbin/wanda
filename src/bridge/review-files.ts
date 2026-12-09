@@ -1,3 +1,4 @@
+import { getOwnProcessFingerprint } from "../ops/process-fingerprint.js";
 import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
@@ -98,7 +99,7 @@ export class ReviewFiles {
       if (!current.isFile() || current.nlink !== 1 || !sameMemoryFile(current, own)) reviewFail();
     };
     const release = () => { try { verify(); unlinkSync(path); } catch { /* Conservative ownership check. */ } };
-    try { verify(); writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() }) + "\n"); fsyncSync(fd); }
+    try { verify(); writeFileSync(fd, JSON.stringify({ pid: process.pid, startTime: getOwnProcessFingerprint()?.startTime, createdAt: new Date().toISOString() }) + "\n"); fsyncSync(fd); }
     catch (e) { release(); throw e; }
     finally { close(fd); }
     return { verify, release };

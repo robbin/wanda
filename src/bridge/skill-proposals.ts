@@ -1,3 +1,4 @@
+import { getOwnProcessFingerprint } from "../ops/process-fingerprint.js";
 import { constants, closeSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, resolve } from "node:path";
@@ -324,7 +325,7 @@ class SkillProposalFiles {
       if (!current.isFile() || current.nlink !== 1 || !sameMemoryFile(current, own)) fail();
     };
     const release = () => { try { verify(); unlinkSync(path); } catch { /* Conservative ownership check. */ } };
-    try { verify(); writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() }) + "\n"); fsyncSync(fd); }
+    try { verify(); writeFileSync(fd, JSON.stringify({ pid: process.pid, startTime: getOwnProcessFingerprint()?.startTime, createdAt: new Date().toISOString() }) + "\n"); fsyncSync(fd); }
     catch (e) { release(); throw e; }
     finally { close(fd); }
     return { verify, release };

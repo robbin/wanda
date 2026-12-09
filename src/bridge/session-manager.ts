@@ -220,7 +220,7 @@ export class SessionManager {
   }
   activeProvider(): FrontendProvider { return this.provider; }
   constructor(readonly subscriptionClient: AcpClient, private store: StateStore,
-    private config: Pick<Config, "knowledgeRoot" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "locale" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "skillNudgeMinTools" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort">> & RecoveryOptions & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean },
+    private config: Pick<Config, "knowledgeRoot" | "knowledgeSkills" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "locale" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "skillNudgeMinTools" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort">> & RecoveryOptions & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean },
     private apiClientFactory?: () => AcpClient) {
     this.provider = store.activeProvider();
     if (this.provider === "gemini_api" && (!config.geminiFallbackApiKey || !apiClientFactory)) {
@@ -471,7 +471,7 @@ export class SessionManager {
     return r;
   }
   memoryOptions(): MemoryOptions {
-    return { ...(this.config.knowledgeRoot ? { knowledgeRoot: this.config.knowledgeRoot } : {}), defaultCwd: this.config.defaultCwd, allowedRoots: [...this.config.allowedCwdRoots], stateFile: this.config.stateFile };
+    return { ...(this.config.knowledgeRoot ? { knowledgeRoot: this.config.knowledgeRoot } : {}), ...(this.config.knowledgeSkills !== undefined ? { knowledgeSkills: [...this.config.knowledgeSkills] } : {}), defaultCwd: this.config.defaultCwd, allowedRoots: [...this.config.allowedCwdRoots], stateFile: this.config.stateFile };
   }
   private archive(chatKey: string, role: "user" | "assistant", kind: "message" | "async" | "partial", text: string, sessionId?: string, origin: HistoryOrigin = "interactive"): void {
     const state = this.runtimes.get(chatKey)?.state;
@@ -731,7 +731,7 @@ export class SessionManager {
     const delta = !inject && currentSkills && previousSkills ? formatSkillDeltaNotice(previousSkills, currentSkills) : undefined;
     const nextSkills = inject || !previousSkills || delta ? currentSkills : undefined;
     if (inject) {
-      const { text, customSkipped, memorySkipped, memoryTruncated } = buildSessionInstructions({ knowledgeRoot: this.config.knowledgeRoot, defaultCwd: this.config.defaultCwd,
+      const { text, customSkipped, memorySkipped, memoryTruncated } = buildSessionInstructions({ knowledgeRoot: this.config.knowledgeRoot, knowledgeSkills: this.config.knowledgeSkills, defaultCwd: this.config.defaultCwd,
         allowedRoots: this.config.allowedCwdRoots, stateFile: this.config.stateFile,
         sessionCwd: r.state.activeSessionCwd ?? r.state.defaultCwd });
       if (customSkipped) log("bot_instructions_skipped");

@@ -6,6 +6,7 @@ import { isSensitivePath } from "./bridge/outbound-files.js";
 import { isProtectedStatePath, protectedStatePaths } from "./bridge/file-safety.js";
 import { UiError, UiErrorCode, type LocalePreference } from "./i18n.js";
 import { registerSecret } from "./logger.js";
+import { SKILL_NAME_PATTERN } from "./bridge/skills.js";
 
 export function expandPath(path: string, home = homedir()): string {
   return resolve(path === "~" ? home : path.startsWith("~/") ? resolve(home, path.slice(2)) : path);
@@ -48,6 +49,16 @@ function configuredKnowledgeRoot(path: string, defaultCwd: string, roots: string
   const root = validateKnowledgeRoot(path, roots, stateFile, home, readOnly);
   return root === canonicalPath(defaultCwd) ? undefined : root;
 }
+function configuredKnowledgeSkills(value: string, configuredRoot: string): string[] | undefined {
+  if (!value) return undefined;
+  // Check the raw binding: same-directory roots normalize away, but all their skills remain private.
+  if (!configuredRoot) throw new Error("KNOWLEDGE_SKILLS requires KNOWLEDGE_ROOT (values omitted)");
+  if (value === "NONE") return [];
+  const names = value.split(",").map(name => name.trim());
+  if (names.length > 50 || names.some(name => !SKILL_NAME_PATTERN.test(name)))
+    throw new Error("Invalid KNOWLEDGE_SKILLS (values omitted)");
+  return [...new Set(names)];
+}
 const envSchema = z.object({
   MESSAGE_BATCH_MS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(0).max(10000)).default(1200),
   ALBUM_DEBOUNCE_MS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(100).max(5000)).default(800),
@@ -65,6 +76,7 @@ const envSchema = z.object({
   TELEGRAM_ALLOWED_USER_IDS: z.string().trim().regex(/^[1-9]\d*(\s*,\s*[1-9]\d*)*$/),
   DEFAULT_CWD: z.string().default("~/.wanda/workspace"),
   KNOWLEDGE_ROOT: z.string().trim().default(""),
+  KNOWLEDGE_SKILLS: z.string().trim().default(""),
   STATE_FILE: z.string().default("~/.wanda/state/state.json"),
   ALLOWED_CWD_ROOTS: z.string().default(""),
   AGY_BINARY: z.string().min(1).default("agy"),
@@ -83,12 +95,13 @@ const envSchema = z.object({
   REVIEW_AUTO_MAX_RUNS_PER_DAY: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(24)).default(4),
 });
 const brainEnvSchema = envSchema.pick({
-  DEFAULT_CWD: true, KNOWLEDGE_ROOT: true, STATE_FILE: true, ALLOWED_CWD_ROOTS: true, AGY_BINARY: true,
+  DEFAULT_CWD: true, KNOWLEDGE_ROOT: true, KNOWLEDGE_SKILLS: true, STATE_FILE: true, ALLOWED_CWD_ROOTS: true, AGY_BINARY: true,
   HISTORY_ARCHIVE_ENABLED: true, AUTO_SEED_SKILL_MANAGER: true, WANDA_MCP_ENABLED: true,
 }).extend({ ACP_PROXY_SOURCE: z.string().regex(/^[a-zA-Z0-9._-]{1,32}$/).default("paseo") });
 
 export interface BrainConfig {
   knowledgeRoot?: string;
+  knowledgeSkills?: string[];
   defaultCwd: string; stateFile: string; allowedCwdRoots: string[]; agyBinary: string;
   historyArchiveEnabled: boolean; autoSeedSkillManager: boolean; proxySource: string; mcpEnabled: boolean;
 }
@@ -96,6 +109,7 @@ export function loadBrainConfig(env: NodeJS.ProcessEnv = process.env, home = hom
   const parsed = brainEnvSchema.safeParse(env);
   if (!parsed.success) throw new Error("Invalid brain configuration (values omitted)");
   const e = parsed.data, stateFile = expandPath(e.STATE_FILE, home), defaultCwd = expandPath(e.DEFAULT_CWD, home);
+  const knowledgeSkills = configuredKnowledgeSkills(e.KNOWLEDGE_SKILLS, e.KNOWLEDGE_ROOT);
   const roots = e.ALLOWED_CWD_ROOTS.trim()
     ? e.ALLOWED_CWD_ROOTS.split(",").map(p => canonicalPath(expandPath(p.trim(), home))) : [canonicalPath(home)];
   if (within(canonicalPath(stateFile), canonicalPath(defaultCwd))) throw new UiError(UiErrorCode.CwdContainsState);
@@ -104,6 +118,7 @@ export function loadBrainConfig(env: NodeJS.ProcessEnv = process.env, home = hom
   if (!options.readOnly) mkdirSync(defaultCwd, { recursive: true, mode: 0o700 });
   return {
     ...(knowledgeRoot ? { knowledgeRoot } : {}),
+    ...(knowledgeSkills !== undefined ? { knowledgeSkills } : {}),
     defaultCwd: options.readOnly && !existsSync(defaultCwd)
       ? canonicalPath(defaultCwd) : validateCwd(defaultCwd, roots, stateFile, home),
     stateFile, allowedCwdRoots: roots, agyBinary: e.AGY_BINARY,
@@ -123,6 +138,7 @@ export function sanitizeChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.P
 export interface Config {
   geminiFallbackApiKey?: string; geminiFallbackModel?: string; geminiFallbackEffort?: string;
   knowledgeRoot?: string;
+  knowledgeSkills?: string[];
   cronEnabled: boolean; cronMaxConcurrency: number;
   locale: LocalePreference;
   autoSeedSkillManager: boolean;
@@ -138,6 +154,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
   const parsed = envSchema.safeParse(env);
   if (!parsed.success) throw new Error("环境配置无效，请检查必填项及数值（不输出配置值）");
   const e = parsed.data;
+  const knowledgeSkills = configuredKnowledgeSkills(e.KNOWLEDGE_SKILLS, e.KNOWLEDGE_ROOT);
   registerSecret(e.GEMINI_FALLBACK_API_KEY);
   registerSecret(env.GEMINI_API_KEY);
   const ids = e.TELEGRAM_ALLOWED_USER_IDS.split(",").map(Number);
@@ -151,7 +168,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
   if (!roots.some(r => within(canonicalPath(defaultCwd), r))) throw new Error("默认目录不在允许范围内");
   const knowledgeRoot = configuredKnowledgeRoot(e.KNOWLEDGE_ROOT, defaultCwd, roots, stateFile, home, options.readOnly);
   if (!options.readOnly) mkdirSync(defaultCwd, { recursive: true, mode: 0o700 });
-  return { ...(knowledgeRoot ? { knowledgeRoot } : {}), skillNudgeMinTools: e.SKILL_NUDGE_MIN_TOOLS, mcpEnabled: e.WANDA_MCP_ENABLED === "true", cronEnabled: e.CRON_ENABLED === "true", cronMaxConcurrency: e.CRON_MAX_CONCURRENCY, autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true", historyArchiveEnabled: e.HISTORY_ARCHIVE_ENABLED === "true", contextWarnPercent: e.CONTEXT_WARN_PERCENT, messageBatchMs: e.MESSAGE_BATCH_MS, albumDebounceMs: e.ALBUM_DEBOUNCE_MS, locale: e.BOT_LOCALE, token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids),
+  return { ...(knowledgeRoot ? { knowledgeRoot } : {}), ...(knowledgeSkills !== undefined ? { knowledgeSkills } : {}), skillNudgeMinTools: e.SKILL_NUDGE_MIN_TOOLS, mcpEnabled: e.WANDA_MCP_ENABLED === "true", cronEnabled: e.CRON_ENABLED === "true", cronMaxConcurrency: e.CRON_MAX_CONCURRENCY, autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true", historyArchiveEnabled: e.HISTORY_ARCHIVE_ENABLED === "true", contextWarnPercent: e.CONTEXT_WARN_PERCENT, messageBatchMs: e.MESSAGE_BATCH_MS, albumDebounceMs: e.ALBUM_DEBOUNCE_MS, locale: e.BOT_LOCALE, token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids),
     defaultCwd: options.readOnly && !existsSync(defaultCwd)
       ? canonicalPath(defaultCwd) : validateCwd(defaultCwd, roots, stateFile, home), stateFile,
     allowedCwdRoots: roots, agyBinary: e.AGY_BINARY,

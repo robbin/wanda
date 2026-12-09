@@ -317,6 +317,7 @@ ACP_PROXY_SOURCE=paseo
 | `CONTEXT_WARN_PERCENT` | `75` | 上下文提醒阈值：整数 50–95，或 `0` 关闭 |
 | `DEFAULT_CWD` | `~/.wanda/workspace` | Bot 私有大脑与默认工作目录（启动时以 `0700` 自动创建） |
 | `KNOWLEDGE_ROOT` | 空 | 可选个人知识库目录（在 Bot 层外挂，不改变 `DEFAULT_CWD` 默认工作目录）。须已存在、位于 `ALLOWED_CWD_ROOTS` 内，不包含 `STATE_FILE`，不命中敏感或受保护状态路径。绝不自动创建；doctor 对缺失或无效目录报 FAIL。规范化后等同 `DEFAULT_CWD` 时取消独立绑定。 |
+| `KNOWLEDGE_SKILLS` | 空 | 仅过滤知识库技能：留空保持原行为与首轮提示词字节；单独 `NONE` 隐藏全部知识库技能，或最多 50 项逗号分隔的 `SKILL_NAME_PATTERN` 名称（去重保序）。非空时必须配置 `KNOWLEDGE_ROOT`；空项、非法名称、混写 `NONE` 均拒绝。缺失技能仅由 doctor 告警，不阻断启动。Bot 私有技能始终保留。 |
 | `ALLOWED_CWD_ROOTS` | 空 | 允许切换的工作目录根路径（逗号分隔）；留空默认限制在当前用户家目录内 |
 | `STATE_FILE` | `~/.wanda/state/state.json` | 桥接状态文件（会话 ID、偏好配置、语言记忆），与工作目录强制隔离 |
 | `AGY_BINARY` | `agy` | 官方 `agy` 可执行文件路径（在 `launchd` / `systemd` 下建议填绝对路径） |
@@ -383,7 +384,19 @@ wanda profile remove writing [--yes|-y] [--force]
 
 `wanda update` 作用于共享运行时及所有原运行中的 profile，拒绝显式 `-p` / `--profile`（含 `--profile=<name>`），但忽略环境中的 `WANDA_PROFILE`，也不因此加载该 profile 的 dotenv。它在调用 `install.sh --update` 前快照已安装且 status 成功的 profile。安装器只替换共享运行时，保留根级 dotenv/state/workspace 与整个 profiles 树。未传 `--no-restart` 时，仅按顺序重启原运行中的 profile；原停止或未安装者不动。部分重启失败仍处理余项，最终汇报失败名称并非零退出。旧自定义服务 label 不会自动发现。重启会中断该 profile 的在途任务，不是无停机交接。
 
-Step 2 保留待办：`DOMAIN_PATHS`、`KNOWLEDGE_SKILLS`、doctor `--quiet-if-clean`、重启循环熔断器与 `(pid, start_time)` 指纹。跨 Bot 通信和共享技能库为独立后续任务。详见[设计契约](./multi-profile-design.md)。
+### Step 2：知识库技能子集与运维韧性
+
+`KNOWLEDGE_SKILLS=create-article,create-x,query` 只挂载指定知识库技能；`NONE` 隐藏全部知识库技能但不关闭 `knowledge_search`。过滤统一覆盖 `/skills` 列表、读取、use／直达斜杠命令、Telegram 补全、跨目录索引与 Telegram／CLI 审计；仅配置时在 `/status` 加紧凑摘要。最多 50 个输入项，去重保序，名称须匹配 `^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`。同名 Bot 优先；两根目录规范化为同一路径时仍全部视为 Bot 私有技能。这是 Wanda 发现范围，不限制后端原生发现或文件读取；MCP `tools/list` 不变（3500 bytes 预算）。角色关注目录用 `BOT.md` 与 `knowledge_search scope` 软约定，不新增 `DOMAIN_PATHS`。
+
+`wanda doctor --quiet-if-clean`、`wanda -p writing doctor --quiet-if-clean`、`wanda doctor --all --quiet-if-clean`（含 `gateway` / `service` 别名）仅在退出码 0 且完整报告无任何 `[WARN]`、`[FAIL]` 时输出单行 `[[NO_NOTIFY]]`。否则输出完整脱敏报告：仅警告仍为 0，失败为 1。全 profile 模式包含异常目录项及跨 profile 检查。其他命令拒绝此参数，既有 `skills audit --quiet-if-clean` 除外；可直接用于 Cron `preflight`，不消耗模型调用。
+
+各 profile 的 `dirname(STATE_FILE)/restart-guard.json` 为受保护私有状态（0600、原子写入、`O_NOFOLLOW`，禁止文件回传）。滚动 5 分钟内 3 次启动／运行致命异常会熔断：前两次退出 1，第三次及后续已熔断启动退出 0，不连接 ACP／Telegram。`started` 后稳定满 5 分钟清零；SIGINT／SIGTERM 正常停机不计入。`doctor`、`status` 对已熔断态输出 `[FAIL]`。先查 `logs`，再显式执行 `start`、`restart`、`install` 或前台 `run` 重置恢复。损坏／不可读文件降级放行、记录 `restart_guard_state_invalid`，包括人工恢复命令也绝不覆写，需人工排查修复。状态只存时间戳与自身 PID／指纹，不存凭据或原始错误。
+
+新 launchd 服务使用 `KeepAlive.SuccessfulExit=false`；systemd 保持 `Restart=on-failure` 并增加 `StartLimitIntervalSec=300`、`StartLimitBurst=3`。Linux 人工恢复同时重置服务管理器限速。已有安装需执行 `wanda [-p <name>] install` 更新服务定义（会中断当前任务）；仅更新源码不会改动服务配置。
+
+子进程清理在 TERM／KILL 前核对 `(pid, start_time)`，不匹配时立即停手并记录 `pid_reuse_avoided`；leader 存活但指纹无法确认时保守停止。leader 已退出但组内 worker 残留时仍回收。Linux 读 `/proc/<pid>/stat`，macOS 用短超时 `/bin/ps`；初次采集失败降级沿用原清理方式。memory／review／skills／skill-usage 协作锁在可用时记录缓存启动指纹，仍不自动删除他人锁。
+
+跨 Bot 通信、共享技能库与 Pi 后端适配仍为独立后续任务。详见 [Step 2 契约](./multi-profile-step2-design.md)。
 
 ## 后台常驻部署
 

@@ -20,7 +20,7 @@ export function temp(t: TestContext): string {
   t.after(() => rmSync(path, { recursive: true, force: true }));
   return path;
 }
-export function setup(t: TestContext, options: { knowledgeWorkspace?: boolean; skillNudgeMinTools?: number; historyArchiveEnabled?: boolean; mcpEnabled?: boolean; contextWarnPercent?: number; sessionInstructions?: boolean; cancelTimeoutMs?: number; quietNoticeMs?: number; mode?: string; asyncOutput?: AsyncOutputOptions } & RecoveryOptions = {}) {
+export function setup(t: TestContext, options: { knowledgeWorkspace?: boolean; knowledgeSkills?: string[]; skillNudgeMinTools?: number; historyArchiveEnabled?: boolean; mcpEnabled?: boolean; contextWarnPercent?: number; sessionInstructions?: boolean; cancelTimeoutMs?: number; quietNoticeMs?: number; mode?: string; asyncOutput?: AsyncOutputOptions } & RecoveryOptions = {}) {
   const root = mkdtempSync(resolve("tests", ".tmp-")), cwd = resolve(root, "work"), other = resolve(cwd, "other"), stateFile = resolve(root, "state", "state.json");
   mkdirSync(other, { recursive: true });
   const knowledgeRoot = options.knowledgeWorkspace ? resolve(root, "knowledge") : undefined;
@@ -39,7 +39,7 @@ export function setup(t: TestContext, options: { knowledgeWorkspace?: boolean; s
   }, 2000);
   const store = new StateStore(stateFile);
   // fixture-acp.mjs relies on exact magic words such as "hold", "silent-hold" and "permission".
-  const config = { knowledgeRoot, skillNudgeMinTools: options.skillNudgeMinTools, historyArchiveEnabled: options.historyArchiveEnabled, mcpEnabled: options.mcpEnabled, contextWarnPercent: options.contextWarnPercent, sessionInstructions: options.sessionInstructions ?? false, defaultCwd: cwd, stateFile, allowedCwdRoots: [root], cancelTimeoutMs: options.cancelTimeoutMs ?? 5000, quietNoticeMs: options.quietNoticeMs ?? 0,
+  const config = { knowledgeRoot, knowledgeSkills: options.knowledgeSkills, skillNudgeMinTools: options.skillNudgeMinTools, historyArchiveEnabled: options.historyArchiveEnabled, mcpEnabled: options.mcpEnabled, contextWarnPercent: options.contextWarnPercent, sessionInstructions: options.sessionInstructions ?? false, defaultCwd: cwd, stateFile, allowedCwdRoots: [root], cancelTimeoutMs: options.cancelTimeoutMs ?? 5000, quietNoticeMs: options.quietNoticeMs ?? 0,
     stallRecoveryEnabled: options.stallRecoveryEnabled, stallTimeoutMs: options.stallTimeoutMs,
     stallMaxRetries: options.stallMaxRetries, stallBackoffBaseMs: options.stallBackoffBaseMs, asyncOutput: options.asyncOutput };
   const manager = new SessionManager(client, store, config);
