@@ -111,7 +111,7 @@ async function runBot(hooks: RuntimeHooks): Promise<void> {
     stateFile: config.stateFile, autoSeedSkillManager: config.autoSeedSkillManager });
   const store = new StateStore(config.stateFile);
   const client = config.agentBackend === "pi" ? new PiRpcClient({ binary: config.piBinary, stateFile: config.stateFile,
-    model: config.piModel, thinking: config.piThinking, startupTimeoutMs: config.startupTimeoutMs }) : new RpcAcpClient(() => new StdioTransport({
+    model: config.piModel, thinking: config.piThinking, approvalMode: config.piApprovalMode, startupTimeoutMs: config.startupTimeoutMs }) : new RpcAcpClient(() => new StdioTransport({
     binary: config.agyBinary,
     args: ["acp", "--disable-telemetry", ...(config.processPerSession ? ["--process-per-session"] : [])],
     cwd: config.defaultCwd,
@@ -121,6 +121,7 @@ async function runBot(hooks: RuntimeHooks): Promise<void> {
   const review = new ReviewService({
     ...manager.memoryOptions(),
     agyBinary: config.agyBinary,
+    agentBackend: config.agentBackend, piBinary: config.piBinary, piModel: config.piModel, piThinking: config.piThinking,
     historyArchiveEnabled: config.historyArchiveEnabled,
   });
   const telegram = createTelegramBot(config, manager, () => ({ version, pid: manager.client.pid,
@@ -129,7 +130,7 @@ async function runBot(hooks: RuntimeHooks): Promise<void> {
   telegram.setCronScheduler(scheduler);
   const reviewAuto = new ReviewAutoScheduler(
     {
-      enabled: config.agentBackend !== "pi" && config.reviewAutoEnabled,
+      enabled: config.reviewAutoEnabled,
       intervalMinutes: config.reviewAutoIntervalMinutes,
       maxRunsPerDay: config.reviewAutoMaxRunsPerDay,
       historyArchiveEnabled: config.historyArchiveEnabled,

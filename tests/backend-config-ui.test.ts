@@ -7,8 +7,10 @@ import { isProtectedStatePath, protectedStatePaths } from "../src/bridge/file-sa
 import { prepareOutboundFile } from "../src/bridge/outbound-files.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { PI_CAPABILITIES } from "../src/backend/types.js";
+import { ReviewService } from "../src/bridge/review.js";
+import { t as text } from "../src/i18n.js";
 import { emitUpdate, mockTelegram } from "./telegram-helpers.js";
-import { temp } from "./helpers.js";
+import { temp, until } from "./helpers.js";
 
 test("backend env defaults, Pi selection and enum validation are backwards compatible", t => {
   const root = temp(t), env = { TELEGRAM_BOT_TOKEN: "fixture", TELEGRAM_ALLOWED_USER_IDS: "1", DEFAULT_CWD: resolve(root, "work"), STATE_FILE: resolve(root, "state/state.json") };
@@ -77,10 +79,16 @@ for (const locale of ["en", "zh"] as const) test("Telegram compact routes native
   assert.match(text, locale === "zh" ? /已压缩/ : /Context compacted/); assert.match(text, /1200.*200/); assert.doesNotMatch(text, /full summary/);
   assert.equal(h.launches(), 0);
 });
-test("Pi UI does not accidentally invoke agy usage, review or provider fallback", async t => {
-  const h = mockTelegram(t, { queryUsage: async () => { assert.fail("must not query agy"); } });
+test("Pi UI queries active-session usage only, allows review and refuses agy provider fallback", async t => {
+  const root = temp(t), review = new ReviewService({ defaultCwd: root, allowedRoots: [root], stateFile: resolve(root, "state/state.json") });
+  const run = t.mock.method(review, "run", async () => ({ kind: "ok" as const, noNew: true }));
+  const h = mockTelegram(t, { review, queryUsage: async () => { assert.fail("must not query agy"); } });
   t.mock.method(h.manager, "backendKind", () => "pi"); t.mock.method(h.manager, "backendCapabilities", () => PI_CAPABILITIES);
-  for (const command of ["/usage", "/review run", "/provider api"]) await h.message(command);
-  assert.equal(h.launches(), 0);
-  assert.equal(h.calls.filter(c => c.method === "sendMessage" && String(c.payload.text).includes("暂未开放")).length, 3);
+  const lastText = () => h.calls.findLast(c => c.method === "sendMessage")?.payload.text;
+  await h.message("/usage"); assert.equal(lastText(), text("zh", "piUsageNoSession"));
+  await h.message("/review run"); await until(() => lastText() === text("zh", "reviewNoNew"));
+  assert.equal(run.mock.callCount(), 1);
+  await h.message("/provider api"); assert.equal(lastText(), text("zh", "piProviderUnsupported"));
+  assert.equal(h.manager.activeProvider(), "subscription"); assert.equal(h.launches(), 0);
+  assert.equal(h.calls.filter(c => c.method === "sendMessage" && String(c.payload.text).includes("暂未开放")).length, 0);
 });

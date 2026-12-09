@@ -666,10 +666,7 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
       loadEnvIntoProcess(file, env, ctx.profile);
       const config = loadBrainConfig(env, ctx.home, { readOnly: true });
       const { ReviewService } = await import("./bridge/review.js");
-      const { runReviewModel } = await import("./bridge/review-runner.js");
-      const service = new ReviewService({ ...config, allowedRoots: config.allowedCwdRoots }, {
-        model: (input, signal) => runReviewModel(config.agyBinary, input.prompt, signal, { env }),
-      });
+      const service = new ReviewService({ ...config, allowedRoots: config.allowedCwdRoots }, { env });
       const result = await executeReviewArgs(service, parsed);
       ctx.stdout(parsed.json ? JSON.stringify(result) : formatReviewResult(result));
       return result.kind === "error" ? 1 : 0;

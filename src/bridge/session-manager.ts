@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { basename } from "node:path";
 import { parentChatKey, parseChatKey } from "../telegram/topics.js";
 import { AcpRpcError, type AcpConfigOption } from "../acp/client.js";
-import { AGY_CAPABILITIES, type AgentBackendKind, type CompactResult, type CompatibleAgentBackend } from "../backend/types.js";
+import { AGY_CAPABILITIES, type AgentBackendKind, type CompactResult, type CompatibleAgentBackend, type SessionUsageStats } from "../backend/types.js";
 import { sessionSchema } from "../acp/types.js";
 import type { ContextUsage, ElicitationRequest, ElicitationResult, PermissionRequest, PromptContentBlock, PromptResult, RpcId, SessionInfo, SessionUpdate } from "../acp/types.js";
 import { Watch } from "../acp/watch.js";
@@ -617,6 +617,19 @@ export class SessionManager {
       contextUsage: r.contextUsage ? { ...r.contextUsage } : undefined, lastTurnUsage: r.lastTurnUsage,
       availableCommands: new Set([...r.availableCommands.values()].map(command => command.name)),
       availableCommandList: [...r.availableCommands.values()].map(command => ({ ...command })) };
+  }
+  getSessionStats(chatKey: string, options?: { signal?: AbortSignal }): Promise<SessionUsageStats | undefined> {
+    // Explicit usage queries never create or restore a session, nor invalidate recovery.
+    return this.guarded(chatKey, async gen => {
+      const r = this.runtimes.get(chatKey), client = this.client;
+      if (this.backendCapabilities().usageQuery !== "session_stats" || !r?.loaded || !r.state.activeSessionId) return undefined;
+      if (!client.getSessionStats) throw new UiError(UiErrorCode.UnsupportedOption);
+      const sessionId = r.state.activeSessionId, epoch = r.sessionEpoch;
+      const stats = await client.getSessionStats(sessionId, options);
+      this.checkGeneration(chatKey, gen);
+      if (!r.loaded || r.sessionEpoch !== epoch || r.state.activeSessionId !== sessionId) return undefined;
+      return stats;
+    }, undefined);
   }
   ensureSession(chatKey: string): Promise<void> { return this.guarded(chatKey, gen => this.ensure(this.runtime(chatKey), chatKey, gen), undefined); }
   private async ensure(r: Runtime, chatKey: string, gen: number): Promise<void> {
@@ -1256,7 +1269,8 @@ export class SessionManager {
     const interrupted = new Promise<void>(resolve => { interrupt = resolve; });
     const rpcController = new AbortController();
     const rpcOptions = { signal: rpcController.signal, resetOnTimeout: false };
-    const run: IsolatedRun = { autoApprovePermissions: options.mode === "full", text: "",
+    const approvalMode = options.mode === "full" ? "auto" : options.mode;
+    const run: IsolatedRun = { autoApprovePermissions: options.mode === "full" || (this.backendKind() === "pi" && approvalMode === "auto"), text: "",
       maxOutputChars: options.maxOutputChars ?? MAX_TURN_TEXT_CHARS, textTruncated: false, abort: reason => abort(reason) };
     const abort = (reason: "timeout" | "cancelled" | "error") => {
       if (aborted) return;
@@ -1286,7 +1300,7 @@ export class SessionManager {
         check(); cwd = this.cwd(options.cwd);
         await client.ensureConnected(); check();
         if (this.cwd(cwd) !== cwd) throw new Error("isolated_cwd_changed");
-        const session = await client.newSession(cwd, { ...rpcOptions, ephemeral: true, onLateResult: result => {
+        const session = await client.newSession(cwd, { ...rpcOptions, ephemeral: true, approvalMode, onLateResult: result => {
           // Cleanup only needs the id; missing/invalid optional metadata must not leak an orphan.
           const parsed = sessionSchema.pick({ sessionId: true }).safeParse(result);
           if (parsed.success) {
@@ -1299,7 +1313,7 @@ export class SessionManager {
         if (aborted || this.stopping) { await close(session.sessionId); check(); }
         this.isolated.set(sessionId, run);
         let configOptions = session.configOptions;
-        for (const [id, value] of [["model", options.model], ["thought_level", options.effort], ["mode", options.mode === "full" ? "auto" : options.mode]]) {
+        for (const [id, value] of [["model", options.model], ["thought_level", options.effort], ["mode", approvalMode]]) {
           check();
           const option = configOptions.find(o => o.id === id);
           if (value && option?.options.some(o => o.value === value)) {

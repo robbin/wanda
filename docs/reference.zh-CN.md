@@ -6,6 +6,7 @@
 
 ## 目录
 
+- [本地 Agent 后端](#本地-agent-后端)
 - [Gemini API 前台回退](#gemini-api-前台回退)
 - [私聊话题（Threaded Mode）](#私聊话题threaded-mode)
 - [引用、转发与合批](#引用转发与合批)
@@ -19,7 +20,48 @@
 - [后台常驻部署](#后台常驻部署)
 - [安全边界与已知限制](#安全边界与已知限制)
 
+## 本地 Agent 后端
+
+每个 profile 通过 `AGENT_BACKEND=agy|pi` 选择后端，默认 agy。Pi 需要已完成本机认证的 `pi >= 1.8.0`；后台服务建议把 `PI_BINARY` 设为持久绝对路径。可选 `PI_MODEL=provider/modelId` 与 `PI_THINKING=off|minimal|low|medium|high|xhigh|max`，留空使用 Pi 默认值，档位支持依模型而定。Step 2 实现待最终验收，详见[设计与离线验收契约](./agent-backend-design.md)。
+
+Pi 每会话一个 JSONL RPC 进程，进程池有界且故障互相隔离。持久会话位于 `dirname(STATE_FILE)/pi-sessions`，隔离任务使用 `--no-session`。`/sessions` 只读扫描有界元数据，不启动 Pi；`/resume` 严格匹配合法完整 session ID，失败绝不静默新建空会话。会话绑定后端，切换 profile 后端不转换旧会话。`wanda acp-proxy` 仍仅代理 agy，不是 Pi-to-ACP 适配器。
+
+### Pi 扩展、MCP 与技能
+
+Wanda 用 `-e` 追加极薄零依赖扩展（`src/backend/pi-extension.ts` → `dist/backend/pi-extension.js`），普通会话保留 Pi 原有扩展与 `builtin:mcp`，不引入 LLM SDK 或重复实现 MCP 客户端。内部 `WANDA_PI_BRAIN_MCP` JSON 由现有大脑配置派生，包含 `command`、`args` 与 `env: Record<string, string>`，不是 ACP 的 env 键值对数组。扩展通过 Pi 原生 MCP API 以 `exposure: "direct"` 注册 `wanda-brain`。不要自行配置此内部变量或写入密钥；配置 JSON 的 env 只含显式大脑设置，不塞任何密钥，但这不是 MCP 实际进程环境的完整白名单。本机 Pi 1.8 的 `runtime.js` 中 `createTransport` 仅传 env，未设置 `inheritEnv: false`；`pi-mcp` 的 `StdioTransport` 会合并 `process.env`。Wanda 启动 Pi 前先清理 `TELEGRAM_BOT_TOKEN`、`TELEGRAM_ALLOWED_USER_IDS`、`GEMINI_FALLBACK_API_KEY`、`GEMINI_API_KEY`；原生 MCP 仍继承 Pi 已清理的环境。其他 provider 认证与用户扩展由 Pi 管理，Wanda 不改变其认证或原生环境继承行为。`WANDA_MCP_ENABLED=false` 关闭挂载；关闭历史检索不关闭 memory 工具。
+
+仅非 ephemeral 会话显式加载 `<DEFAULT_CWD>/.agents/skills`，不随会话 cwd 漂移。除白名单、敏感/状态路径与目录链校验外，递归有界预检整棵私有技能树：最多 4096 个节点（含根目录）、深度最多 16（根为 0），每个 `SKILL.md` 必须是 ≤128 KiB 的普通文件。任何内部符号链接、文件硬链接、特殊文件、敏感/受保护状态路径、超预算或快照复核失败，均跳过整个可选目录，而非仅略过问题项；缺失同样跳过。通过后仍传 `--skill <目录>`，隔离任务不追加。预检与 Pi 重新打开文件之间不是跨进程原子防护，不能防同用户恶意替换；不改变 Pi 原生发现，也不是文件系统访问边界。
+
+### Pi 工具策略与扩展 UI
+
+`PI_APPROVAL_MODE` 默认 `default`，由 Wanda 扩展执行，绝不传 `--approve`。Wanda 内部向子进程传递 `WANDA_PI_APPROVAL_MODE`，ephemeral 任务另传 `WANDA_PI_ISOLATED=1`；先清除继承值及 `WANDA_PI_BRAIN_MCP`，再按会话生成，它们不是用户 dotenv 配置项。`/mode` 与已保存偏好通过 `wanda-internal-mode` 设置；此命令从原生命令发现、`/commands`、Telegram 菜单与普通命令转发中隐藏。普通 `prompt` 和 `steer` 还在发送前明确拒绝该内部命令，仅受控的 `setConfigOption` 模式设置路径可发送。
+
+已识别只读工具包括原生 `read/grep/find/ls` 及 Pi MCP 精确全名 `mcp__wanda_brain__memory_read`、`mcp__wanda_brain__session_search`、`mcp__wanda_brain__knowledge_search`。Pi 将服务名中的 `-` 归一为 `_`（`wanda-brain` → `wanda_brain`），不按后缀或裸工具名宽松匹配。`mcp__wanda_brain__memory_write` 不属只读；未知工具与看似只读的 `bash` 均不推断为安全。
+
+| 交互模式 | 已识别只读 | `write` / `edit` | `bash`、`memory_write`、未知工具 |
+| --- | --- | --- | --- |
+| `default` | 放行 | 审批 | 审批 |
+| `accept-edits` | 放行 | 放行 | 审批 |
+| `auto` | 放行 | 放行 | 放行 |
+| `plan` | 放行 | 拒绝 | 拒绝 |
+
+审批卡片提供 `allow_once` 和 `deny`，适用工具另有 `allow_session`。会话授权按工具名覆盖后续不同参数，不只针对已审阅的单次调用，须审慎选择；`memory_write` 仅可单次批准。模式切换（含重选同一模式）及会话开始/关闭清除授权。扩展以 `'[WANDA_APPROVAL] ' + JSON.stringify({ toolName, summary })` 标识审批 select，summary 仅限 `command`、`path`、`file_path`、`cwd`、`url` 自有字符串字段，不调用 getter，不序列化对象或继承字段。卡片展示有界清洗脱敏摘要，不携带任意原始输入或文件正文；含糊/敏感字段可整段遮蔽，脱敏不保证识别任意密钥。
+
+隔离 Pi 任务优先执行更严规则：`full` 映射 `auto`，最终为 `auto` 时放行工具，其余模式全部拒绝，包含 `read` 与只读 MCP。所有隔离模式拒绝交互提问。任务定义审批仍是独立门槛，preflight 仍独立授权执行本地代码，不因工具模式而变为沙箱。
+
+Wanda 工具审批透传已有 Telegram 权限卡片；支持的 `extension_ui_request` select/confirm/input/editor 交互映射已有提问 UI，回复绑定原进程、会话和请求。工具仅在合法、显式肯定审批后执行。无处理器、无效/不支持的请求或响应、超时、取消、断连和会话关闭均 fail-closed；重复或迟到响应不能批准其他请求。通知/status/widget/title/editor-text 等非阻塞事件不充当审批。这些钩子属于纵深防护，不是 OS 沙箱，也不约束可信扩展任意代码的本机权限。
+
+### Pi 复盘、用量与前台控制
+
+- 手动及可选自动 `/review` 均使用所选后端。Pi 独立临时 cwd、`--no-session`，禁用工具/扩展/MCP/技能/prompt templates/项目上下文/动态发现，不挂 Wanda 扩展；提示词经 stdin 输入而非 argv。仅 `--no-tools` 不足以封闭扩展/MCP 工具。最小环境保留 `HOME` 复用 Pi 的 `auth.json`，不注入任意 provider API key、Telegram/fallback 凭据或父进程扩展/MCP 配置，不复制凭据。沿用输出/超时限制、进程组清理和绑定摘要的待审提案。`wanda review run --dry-run` 仍调用模型，只是不保存提案/游标。这不是 OS 强隔离。
+- Pi `/usage` 仅对当前聊天/话题已加载的活跃会话调用 `get_session_stats`：累计 input/output/cache-read/cache-write/total token 与估算费用，不是订阅配额、剩余余额或账单保证。无活跃会话只提示，不偷偷创建/恢复会话，也不启动 agy 配额探针；查询本身不调用模型。
+- 上下文占用独立取 `contextUsage` 或最后 assistant usage 与当前模型窗口，绝不以累计 `tokens.total` 计算百分比；未知保持未知，0 有效。`/compact [说明]` 仅空闲时使用原生 RPC，随后刷新上下文并显示可用的前后数字。
+- Pi `/provider` 说明认证/provider 由 Pi 管理，提示使用 `/model`，不提供 Gemini 回退。`/model <关键词>` 过滤模型，最多 20 个可见选项；无关键词的大列表优先当前 provider，并保留当前模型。`/status` 标明 agy/Pi 后端；Pi 进程池没有单一 PID。
+- `wanda doctor` 与 `doctor --all` 按 profile 检查所选 agy >=1.5.15 或 Pi >=1.8.0；dry-run 仅展示计划，不启动后端探针。测试使用离线固件，不调用真实模型或访问用户 profile。
+
 ## Gemini API 前台回退
+
+本节仅适用于 agy 后端；Pi 使用 `/model` 选择 provider/model。
 
 通过宿主机环境配置可选的 `GEMINI_FALLBACK_API_KEY` 后，Telegram 前台可以在订阅与 Gemini API 之间显式切换。未配置时不创建 API 进程或隔离目录，`/provider` 仅显示状态与配置提示；不要在 Telegram 中发送密钥。
 
@@ -112,12 +154,12 @@ wanda review show <proposalId>
 wanda review approve <proposalId> <64位SHA-256摘要>
 wanda review reject <proposalId>
 
-# 极薄本地 stdio MCP（仅接受显式 brain 环境变量，绝不自动加载 .env）
+# 极薄本地 stdio MCP（显式 brain 配置，绝不自动加载 .env）
 wanda mcp
 ```
 
-- 内置 MCP 工具（`session_search`、`memory_read`、`memory_write`）：三工具 schema 合计约 2.4 KiB，绑定启动配置的大脑目录并采用 5 字段最小环境白名单（绝不传递 Telegram 凭据）。`session_search` 支持多词 AND 子串搜索（零命中时自动放宽为按命中词数排序的 OR 匹配并标明 `relaxed: true`，同步适用于 CLI 与 Telegram `/history`）、有界正则、消息时间窗（`after`/`before`）、分桶 `scheduled` 降权、v1/v2 稳定锚点滚动与近期会话浏览。`memory_read` / `memory_write` 使用协作锁（`dirname(STATE_FILE)/memory.lock`，不按 TTL 抢锁）、原始字节 SHA-256 `expectedVersion` 乐观校验、同目录临时文件 + `fsync` + 原子 `rename` 替换、凭据/注入辅助扫描以及单会话连续 3 次写入失败熔断。交互会话内用户显式指令允许通过 `memory_write` 协作直写，无需单独 `/review` 提案，以兼顾单人使用流畅度；离线／定时 `/review` 仍严格提案先审、绑定摘要确认。它不构成 OS 层原生编辑器锁，人工手改仍受支持并在下次写入时通过版本冲突检出。
-- 增量复盘与可选自动推送（`wanda review` 与 Telegram `/review`）：独立拉起 `agy acp --process-per-session --sandbox` 的一次性 `plan` 模式会话，不挂载 MCP 且拒绝全部 ACP 权限请求。临时工作区、`plan`、`--sandbox`、无 MCP 与权限拒绝属于纵深防护，并非操作系统级强写隔离沙箱。仅消费新增交互 `message`（跳过 `scheduled`、`partial`、`memory_consolidation`、`review`），附带最近 2 条只读前置背景；复盘同时支持识别已过期或已完结阶段性条目并生成精确的 `patch`／`remove` 清理提案。复盘绝不直接修改 `MEMORY.md`（连 `add` 也只生成待审提案），状态与提案隔离保存在 `dirname(STATE_FILE)/review-state.json` 与 `review-proposals.json`。可选通过 `REVIEW_AUTO_ENABLED=true`（默认 `false`）开启定期只读复盘调度（`REVIEW_AUTO_INTERVAL_MINUTES` 默认 360、`REVIEW_AUTO_MAX_RUNS_PER_DAY` 默认 4），仅在存在新增交互历史时运行，无提案静默不打扰、与人工 `/review run` 互斥，产出提案后向默认白名单私聊推送同样的审批卡片。在 Telegram 中，`/review run` 结果、自动复盘推送与 `/review list` 最多展示 20 条提案：仅一条可操作待审提案时直接展示完整详情卡片，包含全部拟修改内容与核验预警，再提供「批准／拒绝」；多条时列表仅提供逐条查看按钮及按需「全部拒绝」，不提供「全部批准」，批准按钮只出现在完整详情卡片上。底层／CLI 的批量批准 API 仍保留，采用 All-or-Nothing：按顺序绑定完整摘要，共享同一基准版本，总操作数不超过 32；逐条内存预演通过内容冲突、安全扫描与 16 KiB 预算检查后，仅执行一次原子 `memory_write`。失败时按需定位失败提案，记忆和状态均不变；全部拒绝仅一次保存状态，不碰记忆。若记忆已写入但状态保存失败，会明确报告审批结果不确定，须本机核查，不可盲目重试。审批按钮绑定聊天、消息和摘要，10 分钟有效且一次性消费。`/review show <序号或ID>` 保留完整拟写入内容、理由、来源锚点、ID 与 SHA-256 审计信息；Telegram 将超过 3 条的批次输入锚点折叠为条数，CLI 仍完整展示。手动批准仍须完整 64 位摘要，校验 `baseMemoryHash` 且不自动 rebase。
+- 内置 MCP 工具（`session_search`、`memory_read`、`memory_write`）：三工具 schema 合计约 2.4 KiB，绑定启动配置的大脑目录。Wanda 显式 MCP env 配置只含 5 个大脑设置（配置时另有 `KNOWLEDGE_ROOT`），不含凭据；这不是 Pi 下实际进程环境的完整白名单，Pi 原生 MCP transport 仍按上文说明继承已清理的 Pi 环境。`session_search` 支持多词 AND 子串搜索（零命中时自动放宽为按命中词数排序的 OR 匹配并标明 `relaxed: true`，同步适用于 CLI 与 Telegram `/history`）、有界正则、消息时间窗（`after`/`before`）、分桶 `scheduled` 降权、v1/v2 稳定锚点滚动与近期会话浏览。`memory_read` / `memory_write` 使用协作锁（`dirname(STATE_FILE)/memory.lock`，不按 TTL 抢锁）、原始字节 SHA-256 `expectedVersion` 乐观校验、同目录临时文件 + `fsync` + 原子 `rename` 替换、凭据/注入辅助扫描以及单会话连续 3 次写入失败熔断。交互会话内用户显式指令允许通过 `memory_write` 协作直写，无需单独 `/review` 提案，以兼顾单人使用流畅度；离线／定时 `/review` 仍严格提案先审、绑定摘要确认。它不构成 OS 层原生编辑器锁，人工手改仍受支持并在下次写入时通过版本冲突检出。
+- 增量复盘与可选自动推送（`wanda review` 与 Telegram `/review`）：使用所选后端。agy 独立拉起 `agy acp --process-per-session --sandbox` 的一次性 `plan` 会话，不挂载 MCP 且拒绝全部权限请求；Pi 使用[上文](#pi-复盘用量与前台控制)的严格无工具 runner。两者均属纵深防护，不是 OS 强写隔离沙箱。仅消费新增交互 `message`（跳过 `scheduled`、`partial`、`memory_consolidation`、`review`），附带最近 2 条只读前置背景；复盘同时支持识别已过期或已完结阶段性条目并生成精确的 `patch`／`remove` 清理提案。复盘绝不直接修改 `MEMORY.md`（连 `add` 也只生成待审提案），状态与提案隔离保存在 `dirname(STATE_FILE)/review-state.json` 与 `review-proposals.json`。可选通过 `REVIEW_AUTO_ENABLED=true`（默认 `false`）开启定期只读复盘调度（`REVIEW_AUTO_INTERVAL_MINUTES` 默认 360、`REVIEW_AUTO_MAX_RUNS_PER_DAY` 默认 4），仅在存在新增交互历史时运行，无提案静默不打扰、与人工 `/review run` 互斥，产出提案后向默认白名单私聊推送同样的审批卡片。在 Telegram 中，`/review run` 结果、自动复盘推送与 `/review list` 最多展示 20 条提案：仅一条可操作待审提案时直接展示完整详情卡片，包含全部拟修改内容与核验预警，再提供「批准／拒绝」；多条时列表仅提供逐条查看按钮及按需「全部拒绝」，不提供「全部批准」，批准按钮只出现在完整详情卡片上。底层／CLI 的批量批准 API 仍保留，采用 All-or-Nothing：按顺序绑定完整摘要，共享同一基准版本，总操作数不超过 32；逐条内存预演通过内容冲突、安全扫描与 16 KiB 预算检查后，仅执行一次原子 `memory_write`。失败时按需定位失败提案，记忆和状态均不变；全部拒绝仅一次保存状态，不碰记忆。若记忆已写入但状态保存失败，会明确报告审批结果不确定，须本机核查，不可盲目重试。审批按钮绑定聊天、消息和摘要，10 分钟有效且一次性消费。`/review show <序号或ID>` 保留完整拟写入内容、理由、来源锚点、ID 与 SHA-256 审计信息；Telegram 将超过 3 条的批次输入锚点折叠为条数，CLI 仍完整展示。手动批准仍须完整 64 位摘要，校验 `baseMemoryHash` 且不自动 rebase。
 
 新复盘提案附带非阻断的本地核验预警：对输入事件、前置背景与原有记忆中未找到的 URL、路径、有意义数字／版本／日期，去重后最多列出 6 项；原记忆至少 200 字节且该提案净删减超过 20% 时，提示大致删减比例。它们是审阅辅助，不代表事实真伪结论，摘要与完整详情均有中英双语提示；旧提案及摘要保持有效。
 
@@ -140,9 +182,9 @@ Bot 专属技能固定放在 `<DEFAULT_CWD>/.agents/skills/<name>/SKILL.md`，�
 目录名使用小写连字符并与 frontmatter `name` 一致；`description` 用第三人称说明“做什么＋何时触发”，正文保持精简并附验证步骤。大资料和辅助脚本分别放 `references/`、`scripts/`，新增这些额外文件也须明确授权。
 
 - `/skills` 按名称排序列出最多 50 个技能，展示简介、字节大小、资源子目录（`scripts`、`references`、`examples`、`resources`）及格式异常／跳过标记。`/skills <name>` 查看最新正文，超过 32 KiB 时按安全 UTF-8 字符／换行边界截断，不改原文件。超过 128 KiB、二进制／非常规文件、符号链接或不安全路径会跳过；通过有界 fd 读取与 inode/dev 校验防护替换及增长竞态。两个命令保持完全本地只读：不启动 ACP、不花 token、不写 `state.json`、不提交待发输入、不失效 guarded recovery，任务运行中也可随时查看。`/status` 不变。
-- `/skills draft [聚焦说明]` 在当前空闲的活跃会话内触发（保留 `agy` 中真实的工具执行与排错上下文），让 Agent 通过 `wanda skills propose` 提交新建或原位修订 Bot 技能的方案，仅保存待审提案并等待主人确认，本次严禁直接修改技能或配套文件；内置模板不写入历史归档（归档 `origin` 标为 `memory_consolidation`），无会话或忙碌时本地拒绝且不写 `state.json`。
+- `/skills draft [聚焦说明]` 在当前空闲的活跃会话内触发（保留当前后端真实的工具执行与排错上下文），让 Agent 通过 `wanda skills propose` 提交新建或原位修订 Bot 技能的方案，仅保存待审提案并等待主人确认，本次严禁直接修改技能或配套文件；内置模板不写入历史归档（归档 `origin` 标为 `memory_consolidation`），无会话或忙碌时本地拒绝且不写 `state.json`。
 - `/skills use <name> [任务说明]` 先经 `readBotSkill` 完整校验，再引导当前会话按需读取对应 `SKILL.md` 并执行任务（不注入 32 KiB 技能正文，也不把内部引导语写入历史归档）。
-- 在配置默认目录由 `agy acp` 原生发现；切到不同 canonical cwd 后，首轮冻结快照仅追加技能参考索引（名称、最多 160 字符的单行简介、文件路径），严格控制在 30 条／4 KiB 内（含省略提示）。长会话（Telegram 与 `acp-proxy` 双通道）中一旦检测到技能新增、修改或删除，会在下一条普通消息前注入一次不超过 8 项／1 KiB 的无正文增量提示，引导 Agent 按需重读变更的 `SKILL.md`（无变更零注入；需要刷新原生发现时仍可用 `/new`）。索引与增量提示均不能覆盖系统边界或 `BOT.md`。
+- 在配置默认目录由 `agy acp` 原生发现；非 ephemeral Pi 会话另按上文规则加载已校验的默认大脑技能路径；切到不同 canonical cwd 后，首轮冻结快照仅追加技能参考索引（名称、最多 160 字符的单行简介、文件路径），严格控制在 30 条／4 KiB 内（含省略提示）。长会话（Telegram 与 `acp-proxy` 双通道）中一旦检测到技能新增、修改或删除，会在下一条普通消息前注入一次不超过 8 项／1 KiB 的无正文增量提示，引导 Agent 按需重读变更的 `SKILL.md`（无变更零注入；需要刷新原生发现时仍可用 `/new`）。索引与增量提示均不能覆盖系统边界或 `BOT.md`。
 
 ### 使用观测、巡检与轻提醒
 
@@ -222,14 +264,14 @@ wanda skills rollback <entryId> <digest>
 - 严格 version 1 JSON，最多 50 项／128 KiB，不接受未知字段。ID 为唯一小写字母、数字、下划线或连字符，1–48 字符，首尾为字母或数字；除 `preflight.noAgent: true` 外，`prompt` 必填（提供时 trim 后 1–16000 字符），`name` 可选（1–80，默认 ID），`enabled` 默认 true。
 - 三选一：`cron`（分钟／小时／日／月／星期）、`everyMinutes`（整数 1–10080）或 `at`（必须带 Z 或 ±HH:MM 的 ISO-8601 时间戳）。Cron 支持列表、范围和步长，周日为 0 或 7；日与星期均受限时按 OR，含 `*/n` 或列表中的星号分量（如 `*/1,1`）的通配字段按 AND。表达式空白规范化，时区／表达式／本地分钟槽组成的键最长 512 字符。可选 IANA `timezone`，缺省用宿主机本地时区。
 - `chatId` 默认取白名单第一个用户；显式指定非白名单 ID 会使整个配置无效。可选正整数 `threadId` 仅投递到对应私聊话题，绝不回落主聊天。`cwd` 默认使用 `DEFAULT_CWD`（如需在知识库目录内执行，可在任务中显式指定 `cwd`），必须通过工作目录白名单与状态隔离校验。
-- `mode` 默认 `full`：临时会话尝试底层 `auto`，自动审批仅选择 `allow_once`（优先）或 `allow_always`。这相当于授权无人值守执行，不是沙箱。其他模式（`auto`、`accept-edits`、`default`、`plan`）拒绝交互审批；所有模式均拒绝交互提问。可选 `model`（≤120 字符）／`effort`（≤64），仅在会话声明支持时设置。`timeoutSeconds` 默认 300，范围 30–1800。
+- `mode` 默认 `full`，映射底层 `auto`。agy 的 `full` 自动审批仅选 `allow_once`（优先）或 `allow_always`；其他模式（`auto`、`accept-edits`、`default`、`plan`）拒绝交互审批请求。Pi 最终为 `auto`（含 `full`）时放行工具；隔离任务非 auto 全部拒绝，包含读取。所有模式拒绝交互提问。full/auto 相当于授权无人值守执行，不是沙箱。可选 `model`（≤120 字符）／`effort`（≤64），仅在会话声明支持时设置。`timeoutSeconds` 默认 300，范围 30–1800。
 - `heartbeat: true` 仅当执行成功、无文件请求且 trim 后回复严格为 `[[NO_NOTIFY]]`（忽略大小写）时静默；自动运行不发消息、不归档，手动运行向命令来源聊天发简短提示。
 - 新增或修改定时任务后，必须在 Telegram 通过 `/cron show <id>` 核对，再点击一次性确认按钮（绑定聊天、消息与完整摘要，10 分钟过期），或携带显示的完整 64 位 SHA-256 摘要发送 `/cron approve <id> <digest>`（hex 不区分大小写，必须完整相等），之后才会自动执行。缺少摘要、使用短前缀或审阅后定义已变更都会拒绝批准，须重新查看核对。授权将除 `enabled` 外所有规范化实质字段的 SHA-256 哈希原子保存到 Agent 工作区不可访问的隔离运行态；已有任务没有哈希也需确认。`preflight`（含参数）、`contextFrom`、`mirrorToSession` 变更也须重新审阅批准；未使用新字段时保持旧摘要兼容。定义变更后重新待确认，不显示下次时间，同一待确认定义状态不重复记录 `cron_skipped_unapproved`。确认 `mode: full` 即显式授予无人值守自动审批。
 - `/cron` 查看授权、全局状态、目标、规则、分开的执行／投递状态、待补发提示和下次时间；`/cron show <id>` 查看完整脱敏定义、完整 64 位 SHA-256 摘要以及待补发摘要（附带绑定聊天、消息与批次 ID 的一次性补发／丢弃按钮），长内容分消息发送，不截断 Prompt。`/cron on|off <id>` 仅原子更新 enabled，不隐式授权；`/cron run <id>` 是显式手动单次执行，可运行未确认／停用／过期任务，但不授予自动执行权限；`/cron cancel <id>` 取消排队、运行中或补发中的任务；`/cron resend <id>` 仅补发已保存的未送达结果而绝不重跑 Agent（重校白名单、工作目录与附件安全，此前可能已部分送达时附带可能重复提示，且不重复归档）；`/cron discard <id>` 丢弃待补发记录且保持执行状态不变。所有命令均不刷新待发输入；列表、show、resend 与 discard 仅本地操作，不启动 ACP、不写聊天状态、不失效自动恢复（有效配置读取可能回收孤儿 Cron 状态）。
 - 任务执行状态（`lastExecStatus`）与 Telegram 投递状态（`lastDeliveryStatus`）解耦记录，并通过 `lastRunId` 做状态隔离。未送达的最终结果会限时 24 小时保存在独立受保护的 `dirname(STATE_FILE)/cron-deliveries.json`（文件 0600，整文件上限 512 KiB 超限 FIFO 淘汰，单条清洗正文上限 64 KiB 且截断前先提取 `[[send-file: ...]]` 列表，`timeout`/`error` 不落盘原始局部正文）。未发起任何 Telegram 请求即失败（`pending`/`failed`）在开启自动调度时最多退避重试 2 次（60s、300s）；已发起请求后失败或投递中途崩溃／重启会 fence 为 `uncertain`，绝不静默自动重放，由主人通过 `/cron resend <id>` 手动补发或 `/cron discard <id>` 丢弃。`cron-deliveries.json` 损坏或不可写时记录 `cron_delivery_state_invalid`、绝不覆盖原文件，且不阻断正常定时任务执行与即时投递。
 - `CRON_ENABLED=false` 暂停自动触发，手动管理仍可用。`CRON_MAX_CONCURRENCY=1`（1–3）限制同时执行数，超出 FIFO 排队，同一 ID 不重复排队或运行。默认每 15 秒仅检查当前 Cron 分钟，休眠唤醒不补发过去欠账；间隔任务错过多个周期只跑一次。`at` 有五分钟宽限，超过则标记过期，但可手动运行。
 - 授权、接受触发与上次结果独立保存到 `dirname(STATE_FILE)/cron-state.json`（目录 0700、文件 0600，读写统一上限 512 KiB）。每次读取有效配置后立即清理已删除任务 ID，只淘汰超过 3 小时的历史槽，绝不静默丢弃保护窗内槽位；若活跃任务与保护槽仍超过预算，则记录 `cron_state_invalid` 并停止覆写。保留过去 3 小时内全部已接受槽（单任务上限 240），键为接受时刻／时区／表达式短哈希／本地分钟，可覆盖每分钟任务的完整 DST 回拨窗口及跨重启去重；一次性完成标记绑定当次 `at` 值，修改时间并重新确认后可再次触发。状态损坏或不可写时记录 `cron_state_invalid`，拒绝授权及自动执行；加载时已损坏的文件绝不覆盖，显式手动运行仍可用。这是尽力调度，不保证副作用恰好一次，也不是持久化队列：接受后崩溃可能丢失排队工作。
-- 每次 Agent 执行新建临时 ACP 会话，完成／超时／取消后关闭，与普通对话、恢复及 state.json version 1 隔离。结果复用 Markdown、表格与安全文件回传，以任务 cwd 解析文件；成功可见正文在开启归档时记为 `kind: "scheduled"`、带 `[cron: id]` 前缀。删除话题停止交付且无回落。
+- 每次 Agent 执行新建临时后端会话（Pi 使用 `--no-session`），完成／超时／取消后关闭，与普通对话、恢复及 state.json version 1 隔离。结果复用 Markdown、表格与安全文件回传，以任务 cwd 解析文件；成功可见正文在开启归档时记为 `kind: "scheduled"`、带 `[cron: id]` 前缀。删除话题停止交付且无回落。
 
 五项可选增强（兼容已有配置）：
 
@@ -309,7 +351,7 @@ ACP_PROXY_SOURCE=paseo
 | `MESSAGE_BATCH_MS` | `1200` | 普通消息去抖毫秒数，整数 0–10000；`0` 关闭短消息合批，但相册仍合批 |
 | `ALBUM_DEBOUNCE_MS` | `800` | 相册去抖毫秒数，整数 100–5000；相册实际使用它与 `MESSAGE_BATCH_MS` 中的较大值 |
 | `HISTORY_ARCHIVE_ENABLED` | `true` | 开启脱敏月度归档（`true` / `false`）；关闭后停止新增归档并禁用 CLI/MCP 历史检索，Telegram 本地 `/history` 与 `memory_*` 工具仍可用 |
-| `WANDA_MCP_ENABLED` | `true` | 自动向 ACP 会话挂载本地 `wanda-brain` stdio MCP（`session_search`、`memory_read`、`memory_write`），支持 `true` / `false` |
+| `WANDA_MCP_ENABLED` | `true` | 向 agy/Pi 会话挂载 `wanda-brain`（`session_search`、`memory_read`、`memory_write`，配置时另有 `knowledge_search`）；不挂载到复盘 runner |
 | `CRON_ENABLED` | `true` | 自动调度开关（`true` / `false`），关闭后手动管理仍可用 |
 | `CRON_MAX_CONCURRENCY` | `1` | 隔离任务并发上限，整数 1–3；超出 FIFO 排队 |
 | `AUTO_SEED_SKILL_MANAGER` | `true` | 启动时仅在缺失时种下 Bot 元技能，只允许 `true` / `false`，绝不覆盖 |
@@ -320,9 +362,14 @@ ACP_PROXY_SOURCE=paseo
 | `KNOWLEDGE_SKILLS` | 空 | 仅过滤知识库技能：留空保持原行为与首轮提示词字节；单独 `NONE` 隐藏全部知识库技能，或最多 50 项逗号分隔的 `SKILL_NAME_PATTERN` 名称（去重保序）。非空时必须配置 `KNOWLEDGE_ROOT`；空项、非法名称、混写 `NONE` 均拒绝。缺失技能仅由 doctor 告警，不阻断启动。Bot 私有技能始终保留。 |
 | `ALLOWED_CWD_ROOTS` | 空 | 允许切换的工作目录根路径（逗号分隔）；留空默认限制在当前用户家目录内 |
 | `STATE_FILE` | `~/.wanda/state/state.json` | 桥接状态文件（会话 ID、偏好配置、语言记忆），与工作目录强制隔离 |
+| `AGENT_BACKEND` | `agy` | 按 profile 选择 `agy`（>=1.5.15）或 `pi`（>=1.8.0），不跨后端迁移会话 |
+| `PI_BINARY` | `pi` | Pi 可执行文件，后台服务建议使用持久绝对路径 |
+| `PI_MODEL` | 空 | 可选 `provider/modelId` 覆盖；空值使用 Pi 默认值 |
+| `PI_THINKING` | 空 | `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`，或留空使用 Pi 默认值；依模型支持 |
+| `PI_APPROVAL_MODE` | `default` | Wanda 扩展策略：`default`、`accept-edits`、`auto`、`plan`；交互/隔离差异见上文，不是 OS 沙箱 |
 | `AGY_BINARY` | `agy` | 官方 `agy` 可执行文件路径（在 `launchd` / `systemd` 下建议填绝对路径） |
 | `AGY_PROCESS_PER_SESSION` | `true` | 启动 `agy acp` 时附带 `--process-per-session` |
-| `GEMINI_FALLBACK_API_KEY` | 空（禁用） | 仅 Telegram 前台显式切换使用的 API Key，不传给订阅、usage 或审阅进程 |
+| `GEMINI_FALLBACK_API_KEY` | 空（禁用） | 仅 agy 后端 Telegram 前台显式切换使用的 API Key，不传给订阅、usage 或审阅进程 |
 | `GEMINI_FALLBACK_MODEL` | `gemini-4-neon` | 无已保存 API 模型偏好时使用 |
 | `GEMINI_FALLBACK_EFFORT` | `medium` | 无已保存 API 思考档位偏好时使用 |
 | `CANCEL_TIMEOUT_MS` | `5000` | 发送 `/cancel` 后的兜底超时时间（毫秒），超时后强制重置后端进程 |
@@ -396,13 +443,13 @@ wanda profile remove writing [--yes|-y] [--force]
 
 子进程清理在 TERM／KILL 前核对 `(pid, start_time)`，不匹配时立即停手并记录 `pid_reuse_avoided`；leader 存活但指纹无法确认时保守停止。leader 已退出但组内 worker 残留时仍回收。Linux 读 `/proc/<pid>/stat`，macOS 用短超时 `/bin/ps`；初次采集失败降级沿用原清理方式。memory／review／skills／skill-usage 协作锁在可用时记录缓存启动指纹，仍不自动删除他人锁。
 
-跨 Bot 通信、共享技能库与 Pi 后端适配仍为独立后续任务。详见 [Step 2 契约](./multi-profile-step2-design.md)。
+跨 Bot 通信与共享技能库仍为独立后续任务；Pi 后端适配见独立 [Step 1–2 契约](./agent-backend-design.md)。详见 [Step 2 契约](./multi-profile-step2-design.md)。
 
 ## 后台常驻部署
 
 ### `wanda` 运维 CLI（无需 `pnpm`）
 
-先通过 `wanda init` 配置 `~/.wanda/.env`（`chmod 600`），在本机安装并登录 `agy`，将 `.env` 中的 `AGY_BINARY` 设为持久的绝对路径，再直接运行以下全局命令（同时也支持 `wanda gateway <命令>` 与 `wanda service <命令>` 别名）。需要 Node.js >= 24，无需额外依赖或 root 权限。
+先通过 `wanda init` 配置 `~/.wanda/.env`（`chmod 600`），在本机安装并认证所选后端，将 `.env` 中的 `AGY_BINARY` 或 `PI_BINARY` 设为持久绝对路径，再直接运行以下全局命令（同时也支持 `wanda gateway <命令>` 与 `wanda service <命令>` 别名）。需要 Node.js >= 24，无需额外依赖或 root 权限。
 
 ```sh
 wanda doctor
@@ -425,14 +472,14 @@ wanda uninstall
 - 未选择 profile 时，`--label <name>` 为各命令指定服务名（首字符为字母或数字，其余限字母、数字、点、下划线、连字符，总长不超过 128）。Linux 可省略 `.service` 后缀。接管手工安装或旧版 `agy-telegram-bot` 服务时，请始终使用原 label，或先卸载旧服务再安装新服务。
 - `--node /absolute/path/to/node` 指定可执行文件。自动解析符号链接，必要时尝试已知 fnm default 别名。Node < 24 或仍处于瞬态目录（`fnm_multishells`、`.cache`、`/tmp`、`/var/folders`）时拒绝安装。升级或删除 Node 版本后，先检查干跑结果，再重新安装以更新固定路径。
 - `--env-file <path>` 在独立安装模式下默认为 `~/.wanda/.env`（源码目录运行时优先使用仓库内的 `.env`）；`--log-file <path>` 覆盖 macOS 日志路径（安装和读取日志时须保持一致）。文件路径支持绝对路径、相对终端当前目录的路径及 `~/...`。`-n` / `--lines <n>` 默认 50，允许 1–1000。
-- 所有服务管理命令均支持 `--dry-run`：不写磁盘，不调用服务管理器或 journal。安装干跑仍校验构建与配置；doctor/install 可能执行指定 Node 的只读 `--version` 探测。doctor 干跑跳过 agy 探测，仅展示待执行的服务查询。
+- 所有服务管理命令均支持 `--dry-run`：不写磁盘，不调用服务管理器或 journal。安装干跑仍校验构建与配置；doctor/install 可能执行指定 Node 的只读 `--version` 探测。doctor 干跑跳过所选后端探测，仅展示待执行的服务查询。
 
 ```sh
 wanda install --label com.example.wanda --node /path/to/persistent/node --dry-run
 wanda status --label com.example.wanda
 ```
 
-`doctor` 是只读自检，构建前也能运行：检查指定 Node、本机 `agy >= 1.5.15`、构建产物、dotenv 配置及权限、工作目录与状态文件隔离、已有状态文件权限，以及服务配置和运行状态。不创建工作目录，不连接 Telegram，也不验证账号登录。存在 `[FAIL]` 时退出码为 1，仅有 `[OK]`/`[WARN]` 时为 0。服务未安装或未加载、文件权限过宽均作为警告，因此安装前也可自检。
+`doctor` 是只读自检，构建前也能运行：检查指定 Node、当前 profile 所选 `agy >= 1.5.15` 或 `pi >= 1.8.0`、构建产物、dotenv 配置及权限、工作目录与状态文件隔离、已有状态文件权限，以及服务配置和运行状态。不创建工作目录，不连接 Telegram，也不验证账号登录。存在 `[FAIL]` 时退出码为 1，仅有 `[OK]`/`[WARN]` 时为 0。服务未安装或未加载、文件权限过宽均作为警告，因此安装前也可自检。
 
 密钥仅保留在 `.env`，通过 `--env-file=...` 引用，绝不嵌入服务配置。外部命令的输出和错误不原样展示：状态只显示摘要；日志只保留已知结构化事件的时间、事件名、PID、计数及尝试次数，其他文本和字段均被抑制。探测与服务管理命令使用最小环境，不继承密钥或 `NODE_OPTIONS`。
 
@@ -480,6 +527,6 @@ systemctl --user enable --now wanda.service
 ## 安全边界与已知限制
 
 - 仅限私聊白名单：群组消息与非白名单用户会被静默忽略。
-- 非操作系统沙箱：底层 `agy` 以本机当前用户权限运行；状态文件隔离用于防止误改桥接状态，不等于系统级隔离，点击 Allow 审批命令前请审慎核对。
-- 不在 Telegram 托管登录：认证问题需在宿主机终端运行 `agy` 或 `agy acp --login` 完成，登录链接、Token 和原始 `stderr` 绝不转发给 Telegram 或写入日志。
+- 非操作系统沙箱：底层 agy/Pi 以本机当前用户权限运行；状态文件隔离用于防止误改桥接状态，不等于系统级隔离，点击 Allow 审批命令前请审慎核对。
+- 不在 Telegram 托管登录：认证问题需在宿主机终端通过 `agy` / `agy acp --login` 或 Pi 自身登录流程完成，登录链接、Token 和原始 `stderr` 绝不转发给 Telegram 或写入日志。
 - 暂不包含：群组及群组论坛话题、音视频转写、URL/数值/复杂多字段表单、自动重放用户原 prompt。

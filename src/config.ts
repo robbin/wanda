@@ -107,9 +107,11 @@ const envSchema = z.object({
 const brainEnvSchema = envSchema.pick({
   DEFAULT_CWD: true, KNOWLEDGE_ROOT: true, KNOWLEDGE_SKILLS: true, STATE_FILE: true, ALLOWED_CWD_ROOTS: true, AGY_BINARY: true,
   HISTORY_ARCHIVE_ENABLED: true, AUTO_SEED_SKILL_MANAGER: true, WANDA_MCP_ENABLED: true,
+  AGENT_BACKEND: true, PI_BINARY: true, PI_MODEL: true, PI_THINKING: true,
 }).extend({ ACP_PROXY_SOURCE: z.string().regex(/^[a-zA-Z0-9._-]{1,32}$/).default("paseo") });
 
 export interface BrainConfig {
+  agentBackend?: "agy" | "pi"; piBinary?: string; piModel?: string; piThinking?: Config["piThinking"];
   knowledgeRoot?: string;
   knowledgeSkills?: string[];
   defaultCwd: string; stateFile: string; allowedCwdRoots: string[]; agyBinary: string;
@@ -132,6 +134,7 @@ export function loadBrainConfig(env: NodeJS.ProcessEnv = process.env, home = hom
     defaultCwd: options.readOnly && !existsSync(defaultCwd)
       ? canonicalPath(defaultCwd) : validateCwd(defaultCwd, roots, stateFile, home),
     stateFile, allowedCwdRoots: roots, agyBinary: e.AGY_BINARY,
+    agentBackend: e.AGENT_BACKEND, piBinary: e.PI_BINARY, piModel: e.PI_MODEL, piThinking: e.PI_THINKING,
     historyArchiveEnabled: e.HISTORY_ARCHIVE_ENABLED === "true", mcpEnabled: e.WANDA_MCP_ENABLED === "true",
     autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true", proxySource: e.ACP_PROXY_SOURCE,
   };

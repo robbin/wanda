@@ -77,11 +77,13 @@ export interface BotServices { fetch?: typeof globalThis.fetch; queryUsage?: typ
   skillProposals?: Pick<SkillProposalService, "list" | "show" | "approve" | "reject"> & Partial<Pick<SkillProposalService, "history" | "showHistory" | "rollback">>;
   auditBotSkills?: typeof auditBotSkills; readSkillUsage?: typeof readSkillUsage;
   listBotSkills?: typeof listBotSkills; readBotSkill?: typeof readBotSkill }
-export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> & Partial<Pick<Config, "knowledgeRoot" | "agyBinary" | "locale" | "messageBatchMs" | "albumDebounceMs" | "historyArchiveEnabled" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort">>, manager: SessionManager,
+export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> & Partial<Pick<Config, "knowledgeRoot" | "agyBinary" | "piBinary" | "piModel" | "piThinking" | "locale" | "messageBatchMs" | "albumDebounceMs" | "historyArchiveEnabled" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort">>, manager: SessionManager,
   backend: () => { version: string; pid?: number; connected: boolean }, services: BotServices = {}) {
   const bot = new Bot(config.token);
   let scheduler = services.cron;
-  const review = services.review ?? new ReviewService({ ...manager.memoryOptions(), agyBinary: config.agyBinary, historyArchiveEnabled: config.historyArchiveEnabled });
+  const review = services.review ?? new ReviewService({ ...manager.memoryOptions(), agentBackend: manager.backendKind(),
+    agyBinary: config.agyBinary, piBinary: config.piBinary, piModel: config.piModel, piThinking: config.piThinking,
+    historyArchiveEnabled: config.historyArchiveEnabled });
   let reviewJob: Promise<unknown> | undefined;
   const skillProposals = services.skillProposals ?? new SkillProposalService(manager.memoryOptions(), { onLedgerError: () => log("skill_ledger_state_invalid") });
   const MAX_REVIEW_ACTIONS = 128;
@@ -1099,7 +1101,6 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     } finally { if (!parentFlight) inFlightSkillSends.delete(flight); }
   };
   bot.command("review", safe(async ctx => {
-    if (manager.backendKind() === "pi") { await reply(ctx, ct(ctx, "backendFeatureDeferred")); return; }
     const parts = argument(ctx).split(/\s+/).filter(Boolean), action = parts[0]?.toLowerCase() ?? "list", id = parts[1] ?? "";
     if (!(action === "list" && parts.length <= 1 || action === "run" && parts.length === 1 ||
       action === "show" && parts.length === 2 || action === "approve" && (parts.length === 2 || parts.length === 3) ||
@@ -1459,14 +1460,30 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
       }) : ""));
   }));
   bot.command("usage", safe(async ctx => {
-    if (manager.backendKind() === "pi") { await reply(ctx, ct(ctx, "backendFeatureDeferred")); return; }
+    if (manager.backendCapabilities().usageQuery === "session_stats") {
+      let stats;
+      try { stats = await manager.getSessionStats(key(ctx), { signal: usageAbort.signal }); }
+      catch { if (!usageAbort.signal.aborted) await reply(ctx, ct(ctx, "piUsageFailed")); return; }
+      if (usageAbort.signal.aborted) return;
+      if (!stats) { await reply(ctx, ct(ctx, "piUsageNoSession")); return; }
+      const snapshot = manager.snapshot(key(ctx)), context = stats.contextUsage;
+      await reply(ctx, ct(ctx, "piUsage", {
+        model: snapshot.options.find(o => o.id === "model")?.currentValue || ct(ctx, "notProvided"),
+        thinking: snapshot.options.find(o => o.id === "thought_level")?.currentValue || ct(ctx, "notProvided"),
+        contextTokens: context?.tokens ?? "?", contextWindow: context?.contextWindow ?? "?",
+        percent: context?.percent == null ? "?" : context.percent.toFixed(1),
+        ...stats.tokens, cost: stats.cost.toFixed(4), messages: stats.totalMessages,
+        user: stats.userMessages, assistant: stats.assistantMessages, tools: stats.toolCalls, results: stats.toolResults,
+      }));
+      return;
+    }
     // Manual queries and quota probes share the same subscription-only process.
     const result = await sharedUsage();
     await reply(ctx, formatUsageResult(result, manager.locale(key(ctx))) +
       (manager.activeProvider() === "gemini_api" ? "\n\n" + ct(ctx, "providerUsageHint") : ""));
   }));
   bot.command("provider", safe(async ctx => {
-    if (!manager.backendCapabilities().providerFallback) { await reply(ctx, ct(ctx, "backendFeatureDeferred")); return; }
+    if (!manager.backendCapabilities().providerFallback) { await reply(ctx, ct(ctx, "piProviderUnsupported")); return; }
     const chatKey = key(ctx), arg = argument(ctx);
     if (arg) {
       const provider = parseProviderArgument(arg);
@@ -1578,16 +1595,17 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     }
   }));
   bot.command("status", safe(async ctx => {
-    const b = backend(), snapshot = manager.snapshot(key(ctx)), t = snapshot.turn;
+    const b = backend(), snapshot = manager.snapshot(key(ctx)), t = snapshot.turn, pi = manager.backendKind() === "pi";
     const knowledgeSkills = manager.memoryOptions().knowledgeSkills;
-    await reply(ctx, ct(ctx, "status", { version: b.version, connection: ct(ctx, b.connected ? "connected" : "disconnected"),
+    await reply(ctx, ct(ctx, pi ? "piStatus" : "status", { version: b.version,
+      connection: ct(ctx, pi ? b.connected ? "piPoolReady" : "piPoolStopped" : b.connected ? "connected" : "disconnected"),
       pid: b.pid ?? ct(ctx, "none"), summary: summary(key(ctx)),
       task: t ? ct(ctx, "taskDetails", { state: ct(ctx, t.canceling ? "canceling" : "running"),
         seconds: Math.max(0, Math.round((Date.now() - t.startedAt) / 1000)), steer: t.steerCount }) : ct(ctx, "idle"),
       approvals: t?.pendingApprovals.size ?? 0, questions: t?.pendingQuestions.size ?? 0,
       context: formatContextUsage(snapshot.contextUsage, manager.locale(key(ctx))) }) + "\n" +
-      ct(ctx, "providerStatus", { provider: providerName(key(ctx)) }) +
-      (manager.activeProvider() === "gemini_api" ? "\n" + ct(ctx, "providerBackground") : "") + "\n" + topicStatus(ctx) +
+      (pi ? "" : ct(ctx, "providerStatus", { provider: providerName(key(ctx)) }) +
+        (manager.activeProvider() === "gemini_api" ? "\n" + ct(ctx, "providerBackground") : "") + "\n") + topicStatus(ctx) +
       (config.knowledgeRoot ? "\n" + ct(ctx, "knowledgeRoot", { path: config.knowledgeRoot }) : "") +
       (knowledgeSkills !== undefined ? `\nKNOWLEDGE_SKILLS: ${knowledgeSkills.length ? `${knowledgeSkills.length} ${resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx))) === "zh" ? "项白名单" : "selected"}` : "NONE"}` : ""));
   }));

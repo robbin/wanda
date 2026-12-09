@@ -4,7 +4,7 @@
 
 基于当前稳定的 `Telegram 私聊 <-> agy acp` 轻量桥接架构，逐步将其演进为轻量、可控、开源友好的个人 AI Bot。
 
-设计原则：以本机原生 Agent CLI（当前为官方 `agy acp`，后续按后端接口扩展支持 `pi --mode rpc`）作为底层运行时，复用原生 Skills、MCP、沙箱、权限与多 Agent 编排能力；网关层保持轻量化与零 LLM SDK 依赖，聚焦消息通道、简洁记忆、异步推送、容错与日常交互体验。
+设计原则：以本机原生 Agent CLI（默认官方 `agy acp`，已按后端接口接入 `pi --mode rpc`）作为底层运行时，复用原生 Skills、MCP、沙箱、权限与多 Agent 编排能力；网关层保持轻量化与零 LLM SDK 依赖，聚焦消息通道、简洁记忆、异步推送、容错与日常交互体验。
 
 ## P0：稳定性与核心体验补齐
 
@@ -134,11 +134,14 @@
   - [x] `wanda doctor --quiet-if-clean` 支持单 profile、`--all` 与别名；完整报告无 WARN/FAIL 且退出码 0 时才输出 `[[NO_NOTIFY]]`。
   - [x] 5 分钟内 3 次致命异常熔断，稳定 5 分钟清零；受保护原子状态、损坏不覆写、doctor/status 告警与人工恢复；launchd/systemd 重启策略对齐。
   - [x] `(pid, start_time)` 指纹覆盖子进程清理与协作锁，防 PID 复用误杀并保留孤儿 worker 回收；离线回归与双语文档同步。
-- [ ] 可插拔本地 Agent 后端抽象与 Pi Agent 适配
-  - 将现有 `AcpClient` 抽离为通用的本地 `AgentBackend` 接口，`agy` 保持默认实现与 100% 向后兼容，支持 per-profile 通过 `AGENT_BACKEND=agy|pi` 独立选择底层 Agent 与默认模型／思考档位（零 LLM SDK 依赖）。
-  - 显式声明后端能力矩阵（是否支持 `steer`、交互审批透传、`compact`、图片输入、原生会话恢复），原生 session ID 绑定后端不跨引擎混用；恢复失败明确提示，绝不静默降级为空白新会话；`steer` 区分三态（已送达／确认未送达可排队／可能已送达禁止重复排队），跳过未启动串行工具调用时补齐配对合成结果以维持上下文结构合法。
-  - 新增 `PiRpcClient` 适配本机 `pi --mode rpc`（JSONL 长驻子进程协议）：按会话／话题与隔离任务维护轻量 `pi` 子进程池，将事件流、图片块、`steer`/`follow_up`/`abort`、模型与思考档位切换、`compact` 及 `--session-dir` 会话恢复统一映射到 Wanda 接口。
-  - 打通 Pi 后端的大脑能力与安全边界：接入 `wanda-brain` MCP（或极薄内置扩展）、隔离 `--session-dir`、只读 `/review`（`--no-tools`）、按需通过 `extension_ui_request` 对接交互审批、`/usage` 优雅降级为会话 token／费用统计，并补齐 `wanda doctor` 对 `pi` 的探测与离线模拟测试固件。
+- [x] 可插拔本地 Agent 后端抽象与 Pi Agent 适配（Step 1–2 已交付；[设计契约](docs/agent-backend-design.md)）
+  - [x] 将现有 `AcpClient` 抽离为通用的本地 `AgentBackend` 接口，`agy` 保持默认实现与 100% 向后兼容，支持 per-profile 通过 `AGENT_BACKEND=agy|pi` 独立选择底层 Agent 与默认模型／思考档位（零 LLM SDK 依赖）。
+  - [x] 显式声明后端能力矩阵（是否支持 `steer`、交互审批透传、`compact`、图片输入、原生会话恢复），原生 session ID 绑定后端不跨引擎混用；恢复失败明确提示，绝不静默降级为空白新会话；`steer` 区分三态（已送达／确认未送达可排队／可能已送达禁止重复排队），跳过未启动串行工具调用时补齐配对合成结果以维持上下文结构合法。
+  - [x] 新增 `PiRpcClient` 适配本机 `pi --mode rpc`（JSONL 长驻子进程协议）：按会话／话题与隔离任务维护轻量 `pi` 子进程池，将事件流、图片块、`steer`/`follow_up`/`abort`、模型与思考档位切换、`compact` 及 `--session-dir` 会话恢复统一映射到 Wanda 接口。
+  - [x] 大脑生态与私有技能发现：`-e` 追加极薄零依赖扩展，保留原扩展与 `builtin:mcp`；内部 `WANDA_PI_BRAIN_MCP` 使用 command/args/env Record，以 `exposure: "direct"` 注册；私有 `<defaultCwd>/.agents/skills` 整树有界预检（4096 节点/16 层、SKILL.md ≤128 KiB，内部链接/特殊文件/敏感或状态路径/超预算整目录跳过），仍传 `--skill` 目录，ephemeral 不追加，不传 `--approve`；不是跨进程原子防替换，不改变 Pi 原生发现。
+  - [x] 审批与提问闭环：交互 default 仅已识别只读免审、write/edit/bash/未知工具审批；accept-edits 另放 write/edit，auto 全放行，plan 仅只读；`memory_write` 仅单次批准。隔离任务 full→auto，非 auto 含 read 全拒；所有隔离任务拒绝提问。内部模式命令隐藏且普通 prompt/steer 明确拒绝，仅 setConfigOption 可发送；UI 透传且异常、取消、超时与迟到回复 fail-closed，不宣称 OS 沙箱。
+  - [x] Review 与用量：Pi 严格禁用工具、扩展、MCP、技能、模板、上下文及动态发现，最小 env 保留 HOME/auth.json、不注入任意 API key，stdin prompt；复用待审提案闭环，不借 agy 代跑。`/usage` 仅活跃会话累计 token／估算费用，不是 quota，与上下文占用独立；`/provider` 提示 `/model`，`/status` 标明后端。
+  - [x] 配置与验收：`AGENT_BACKEND`、`PI_BINARY`、`PI_MODEL`、`PI_THINKING`、`PI_APPROVAL_MODE`；doctor 按 profile 探测对应 CLI，离线固件（2739 项全绿）与本机 `pi 1.8.0` 实机冒烟验收通过，保留 agy 回归。MCP 配置 JSON 仅显式大脑设置、不塞密钥，原生 MCP 仍继承已清理的 Pi 环境。
 - [ ] 繁忙态流畅控制与事件流运行时守卫
   - 显式任务排队（`/queue`）：在当前会话忙碌时支持把下一条消息排入有界待执行队列（待当前 turn 完成后按序自动送出），并提供查看、删除与清空操作，与直接发消息的 `steer` 插话明确分工。
   - 旁路快问（`/btw`）：不打断当前正在运行的长任务、不污染当前会话上下文，在轻量独立短会话中快速回答临时插问。

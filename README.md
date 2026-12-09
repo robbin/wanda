@@ -4,19 +4,19 @@ English | [简体中文](./README.zh-CN.md) · [Design Philosophy](./PHILOSOPHY.
 
 A lightweight, local Personal Bot hub built to capture and compound what matters most in the agent era: your personal data assets—preferences, long-term memory, self-evolving skills, redacted and bounded searchable conversation archives (not complete raw tool logs or full attachment contents), isolated credentials, recurring schedules, and collaboration habits.
 
-Wanda does not spend energy building UI/UX or reinventing an agent loop. It sits cleanly in the middle—currently powered by the official Google Antigravity CLI (`agy acp`), with Pi Agent (`pi --mode rpc`) planned next—so your local filesystem brain stays durable, editable, and portable even as models, CLIs, and frontends evolve.
+Wanda does not spend energy building UI/UX or reinventing an agent loop. It sits cleanly in the middle—powered by the official Google Antigravity CLI (`agy acp`, default) or Pi Agent (`pi --mode rpc`), selected per profile—so your local filesystem brain stays durable, editable, and portable even as models, CLIs, and frontends evolve.
 
 ## Architecture
 
 ```text
 Agent loop (agy / pi)  <--->  Personal Bot Hub (Wanda)  <--->  UI / Entry (Telegram / Paseo)
 
-Telegram (Phone / Desktop)  <-- long polling -->  Wanda (~/.wanda)  <-- stdio ACP -->  Official agy CLI
+Telegram (Phone / Desktop)  <-- long polling -->  Wanda (~/.wanda)  <-- ACP / Pi RPC -->  agy / pi
 Paseo / other ACP hosts     <-- stdio        -->  wanda acp-proxy   <-- stdio ACP -->  Official agy CLI
 ```
 
 - Top layer (Telegram + Paseo): mobile check-ins, proactive pushes, and long threads on Telegram; focused per-task desktop sessions on Paseo—both sharing one brain.
-- Bottom layer (`agy` + upcoming `pi`): model auth, subscriptions, tool execution, MCP, and general skills stay in native local agent CLIs—zero LLM SDKs inside Wanda.
+- Bottom layer (`agy` / `pi`): model auth, subscriptions, tool execution, MCP, and general skills stay in native local agent CLIs—zero LLM SDKs inside Wanda.
 - Middle layer (Wanda): only two production dependencies (`grammy` and `zod`), no public server or reverse proxy, neatly isolated under `~/.wanda/`:
 
 ```text
@@ -45,7 +45,7 @@ Read [PHILOSOPHY.md](./PHILOSOPHY.md) for the full design philosophy, compoundin
 ### Requirements
 
 - Always-on macOS or Linux machine with Node.js >= 24 (`pnpm` is only needed for source development)
-- Signed-in official Google Antigravity CLI (`agy >= 1.5.15`)
+- Authenticated local backend: official Google Antigravity CLI (`agy >= 1.5.15`, default) or Pi Agent (`pi >= 1.8.0`)
 - Telegram account
 
 ### 1. Prepare Your Telegram Bot Token and User ID
@@ -85,12 +85,26 @@ TELEGRAM_BOT_TOKEN=123456789:AA...
 TELEGRAM_ALLOWED_USER_IDS=123456789
 ```
 
-If `agy` is installed outside standard system paths, set `AGY_BINARY` in `~/.wanda/.env` to its absolute path (output of `which agy`) so background services can locate it.
+If the selected CLI is installed outside standard system paths, set `AGY_BINARY` or `PI_BINARY` in `~/.wanda/.env` to its persistent absolute path so background services can locate it.
+
+To select Pi for this profile:
+
+```dotenv
+AGENT_BACKEND=pi
+PI_BINARY=pi
+PI_MODEL=
+PI_THINKING=
+PI_APPROVAL_MODE=default
+```
+
+Authenticate in Pi locally first. `PI_MODEL` optionally selects `provider/modelId`; `PI_THINKING` accepts `off|minimal|low|medium|high|xhigh|max` (empty uses Pi defaults). `/model` selects Pi providers/models; `/provider` explains this instead of offering Gemini fallback. `/status` identifies the backend. Pi sessions are stored under `dirname(STATE_FILE)/pi-sessions`, never mixed with agy sessions.
+
+Pi Step 2 adds a thin, dependency-free approval/MCP extension via `-e`, preserving native extensions and `builtin:mcp`. In interactive sessions, `default` lets recognized read-only tools through and asks for write/edit/bash/unknown tools; `accept-edits` also allows write/edit, `auto` allows all tools, and `plan` allows only recognized reads. Isolated Pi tasks map `full` to `auto`; every non-auto mode denies all tools, including reads. This is not an OS sandbox. See [backend reference](./docs/reference.md#local-agent-backends) and the [Step 1–2 contract](./docs/agent-backend-design.md); implementation awaits final acceptance.
 
 ### 4. Verify and Start
 
 ```sh
-# Check Node >= 24, agy >= 1.5.15, .env credentials, and directory isolation
+# Check Node >= 24, selected agy >= 1.5.15 / Pi >= 1.8.0, config and isolation
 wanda doctor
 
 # Option A: test in the foreground first
@@ -145,7 +159,7 @@ pnpm build && pnpm start    # or `pnpm dev`
 | `/sessions`, `/resume` | `[all]` / `<# or ID>` | Browse recent sessions and resume one |
 | `/cancel` | | Cancel the active turn |
 | `/cwd` | `[path \| reset]` | View, change, or reset the default working directory for future sessions |
-| `/status`, `/usage`, `/compact` | `[instructions]` | Inspect status/context, check `agy` quota windows, or compact context |
+| `/status`, `/usage`, `/compact` | `[instructions]` | Inspect backend/context, query agy quota or Pi active-session tokens/estimated cost (not quota), or compact |
 | `/topic` | `[new/rename] <name>` / `delete [force]` | Manage Telegram private-chat topics (Threaded Mode) |
 | `/send` | `<path> [\| caption]` | Fetch a local file or media (up to 50MB) without interrupting a turn |
 | `/commands` | | List native commands advertised by the active session (e.g. `/swarm`, `/plan`) |
@@ -181,6 +195,7 @@ Full environment variables, service options, and migration steps from `agy-teleg
 | [docs/usage-guide.md](./docs/usage-guide.md) | When to use raw agent CLIs vs. Wanda, plus daily asset-compounding habits |
 | [docs/reference.md](./docs/reference.md) | Complete feature specs, environment variables, ACP proxy, and service ops |
 | [TODO.md](./TODO.md) | Delivered milestones and prioritized Tier 1 / Tier 2 roadmap |
+| [docs/agent-backend-design.md](./docs/agent-backend-design.md) | agy/Pi Step 1–2 contract, approvals, MCP, review and usage |
 | [docs/multi-profile-design.md](./docs/multi-profile-design.md) | Multi-profile Step 1 layout, CLI, service isolation and acceptance contract |
 | [docs/memory-design.md](./docs/memory-design.md) | Detailed design for memory governance, history schema v2, and review flow |
 | [docs/knowledge-workspace-design.md](./docs/knowledge-workspace-design.md) | Optional knowledge workspace binding (`KNOWLEDGE_ROOT`), asset boundaries, and multi-profile domain mounting |
@@ -191,7 +206,7 @@ Full environment variables, service options, and migration steps from `agy-teleg
 - No OS sandbox: the underlying agent CLI runs with your local OS user permissions—always review permission prompts and scheduled task definitions carefully.
 - One profile, one process separates runtime state, environment variables, credential configuration and failure blast radius; processes under the same OS user are not filesystem sandboxes.
 - Offline/scheduled `/review` requires proposal-first, digest-bound approval. Interactive explicit instructions may authorize cooperative direct `memory_write`, protected by optimistic version checks, safety scanning and a consecutive-failure circuit breaker for single-user usability.
-- Automatic review is opt-in (`REVIEW_AUTO_ENABLED=false` by default). Its temporary workspace, `plan`, `--sandbox`, no MCP and denial of ACP permission requests are defense in depth, not OS-enforced write isolation.
+- Automatic review is opt-in (`REVIEW_AUTO_ENABLED=false`) and uses the selected backend. agy uses a temporary workspace, `plan`, `--sandbox`, no MCP and denied permissions. Pi disables tools, extensions, MCP, skills and context discovery, sends the prompt via stdin, and uses a minimal environment retaining `HOME` for `auth.json` without injecting arbitrary API keys. Both are defense in depth, not OS-enforced isolation.
 - Offline test suite (no external network, quota usage, or real service managers):
 
 ```sh

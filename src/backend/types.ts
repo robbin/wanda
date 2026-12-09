@@ -14,7 +14,7 @@ export const AGY_CAPABILITIES: Readonly<BackendCapabilities> = Object.freeze({
   compact: true, imageInput: true, sessionResume: true, sessionList: true, usageQuery: "quota", providerFallback: true,
 });
 export const PI_CAPABILITIES: Readonly<BackendCapabilities> = Object.freeze({
-  kind: "pi", steer: true, followUp: true, permissionApproval: false, elicitation: false,
+  kind: "pi", steer: true, followUp: true, permissionApproval: true, elicitation: true,
   compact: true, imageInput: true, sessionResume: true, sessionList: true, usageQuery: "session_stats", providerFallback: false,
 });
 export type BackendErrorKind = "overloaded" | "rate_limited" | "unknown";
@@ -53,7 +53,7 @@ export interface AgentBackend {
   readonly pid?: number; readonly connected?: boolean;
   ensureConnected(): Promise<void>;
   configureBrain?(options: BrainMcpOptions): void;
-  newSession(cwd: string, options?: AcpCallOptions & { ephemeral?: boolean }): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
+  newSession(cwd: string, options?: AcpCallOptions & { ephemeral?: boolean; approvalMode?: string }): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
   resumeSession(sessionId: string, cwd: string): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
   loadSession?(sessionId: string, cwd: string): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
   closeSession(sessionId: string, options?: AcpCallOptions): Promise<void>;

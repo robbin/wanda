@@ -1,0 +1,306 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import extension, {
+  APPROVAL_PREFIX, INTERNAL_MODE_COMMAND, APPROVAL_MODES, type ApprovalMode,
+} from "../src/backend/pi-extension.js";
+
+type API = Parameters<typeof extension>[0];
+type Handler = Parameters<API["on"]>[1];
+type ToolHandler = (event: { toolName: string; input: unknown }, ctx: {
+  hasUI: boolean; ui: { select(title: string, options: string[]): Promise<string | undefined> };
+}) => Promise<{ block: true; reason: string } | undefined>;
+type Choice = string | undefined | Error | (() => Promise<string | undefined>);
+const denied = { block: true, reason: "Denied by user." };
+const planDenied = { block: true, reason: "Blocked in plan mode (read-only)." };
+const isolatedDenied = { block: true, reason: "Denied in unattended isolated task." };
+const readTools = ["read", "grep", "find", "ls", "mcp__wanda_brain__memory_read",
+  "mcp__wanda_brain__session_search", "mcp__wanda_brain__knowledge_search"];
+const writeTools = ["write", "edit"];
+const otherTools = ["bash", "powershell", "codemode", "tool_search", "unknown", "memory_read",
+  "session_search", "knowledge_search", "mcp__other__memory_read", "mcp__wanda_brain__memory_read_extra",
+  "mcp__wanda-brain__memory_read", "Read", "read_file", "write_file", "mcp__wanda_brain__memory_write"];
+const allTools = [...readTools, ...writeTools, ...otherTools];
+
+function harness(env: Record<string, string | undefined> = {}) {
+  const handlers = new Map<string, ToolHandler | Handler>();
+  const commands = new Map<string, Parameters<API["registerCommand"]>[1]>();
+  const servers: { name: string; config: Parameters<API["registerMcpServer"]>[1] }[] = [];
+  const prompts: { title: string; options: string[] }[] = [];
+  let choice: Choice = "deny";
+  const api: API = {
+    on(event: string, handler: ToolHandler | Handler) { handlers.set(event, handler); },
+    registerCommand(name, command) { commands.set(name, command); },
+    registerMcpServer(name, config) { servers.push({ name, config }); },
+  };
+  extension(api, env);
+  return {
+    prompts, servers, commands,
+    choose(value: Choice) { choice = value; },
+    async call(toolName: string, input: unknown = {}, hasUI = true) {
+      const handler = handlers.get("tool_call") as ToolHandler;
+      assert.ok(handler);
+      return handler({ toolName, input }, { hasUI, ui: {
+        async select(title, options) {
+          prompts.push({ title, options });
+          if (choice instanceof Error) throw choice;
+          return typeof choice === "function" ? choice() : choice;
+        },
+      } });
+    },
+    async mode(value: string) {
+      const command = commands.get(INTERNAL_MODE_COMMAND);
+      assert.ok(command);
+      await command.handler(value);
+    },
+    lifecycle(event: "session_start" | "session_shutdown") { (handlers.get(event) as Handler)(); },
+  };
+}
+
+function payload(h: ReturnType<typeof harness>) {
+  const prompt = h.prompts.at(-1)!;
+  assert.ok(prompt.title.startsWith(APPROVAL_PREFIX));
+  return JSON.parse(prompt.title.slice(APPROVAL_PREFIX.length)) as { toolName: string; summary: Record<string, string> };
+}
+
+test("client exports are stable", () => {
+  const mode: ApprovalMode = "accept-edits";
+  assert.equal(mode, "accept-edits");
+  assert.equal(APPROVAL_PREFIX, "[WANDA_APPROVAL] ");
+  assert.equal(INTERNAL_MODE_COMMAND, "wanda-internal-mode");
+  assert.deepEqual(APPROVAL_MODES, ["default", "accept-edits", "auto", "plan"]);
+});
+
+for (const mode of APPROVAL_MODES) {
+  test(`approval matrix: ${mode}, exact tool names and UI/no-UI`, async () => {
+    for (const hasUI of [true, false]) for (const name of allTools) {
+      const h = harness({ WANDA_PI_APPROVAL_MODE: mode });
+      const implicit = mode === "auto" || readTools.includes(name)
+        || (mode === "accept-edits" && writeTools.includes(name));
+      assert.deepEqual(await h.call(name, { command: "ls" }, hasUI),
+        implicit ? undefined : mode === "plan" ? planDenied : denied, `${name}, hasUI=${hasUI}`);
+      assert.equal(h.prompts.length, !implicit && mode !== "plan" && hasUI ? 1 : 0, name);
+    }
+  });
+  test(`isolated matrix: ${mode} denies even read without opening UI unless auto`, async () => {
+    const h = harness({ WANDA_PI_APPROVAL_MODE: mode, WANDA_PI_ISOLATED: "1" });
+    h.choose("allow_session");
+    for (const hasUI of [true, false]) for (const name of allTools) {
+      assert.deepEqual(await h.call(name, {}, hasUI), mode === "auto" ? undefined : isolatedDenied, name);
+    }
+    assert.equal(h.prompts.length, 0);
+  });
+}
+
+test("missing/invalid env mode defaults to default; isolation requires exact 1", async () => {
+  for (const mode of [undefined, "", "AUTO", "invalid", " auto "]) {
+    const h = harness({ WANDA_PI_APPROVAL_MODE: mode });
+    assert.equal(await h.call("read"), undefined);
+    assert.deepEqual(await h.call("write"), denied);
+    assert.equal(h.prompts.length, 1);
+  }
+  for (const isolated of [undefined, "", "0", "true", "01"]) {
+    const h = harness({ WANDA_PI_ISOLATED: isolated });
+    assert.equal(await h.call("read"), undefined);
+    await h.call("bash"); assert.equal(h.prompts.length, 1);
+  }
+});
+
+test("allow_once grants only one call; all other/failed responses fail closed", async () => {
+  const h = harness();
+  h.choose("allow_once"); assert.equal(await h.call("bash"), undefined);
+  h.choose("deny"); assert.deepEqual(await h.call("bash"), denied);
+  assert.equal(h.prompts.length, 2);
+  assert.deepEqual(h.prompts[0]!.options, ["allow_once", "allow_session", "deny"]);
+  for (const choice of [undefined, "deny", "yes", "ALLOW_ONCE", "", new Error("private error text")]) {
+    h.choose(choice); assert.deepEqual(await h.call("bash"), denied);
+  }
+});
+
+test("session grants are exact tool-name scoped and factory-local", async () => {
+  const h = harness(); h.choose("allow_session");
+  assert.equal(await h.call("bash"), undefined);
+  h.choose("deny");
+  assert.equal(await h.call("bash", { command: "different operation" }), undefined);
+  assert.equal(h.prompts.length, 1);
+  for (const name of ["Bash", "bash_extra", "mcp__other__bash", "write", "mcp__wanda_brain__memory_write"]) {
+    assert.deepEqual(await h.call(name), denied);
+  }
+  assert.deepEqual(await harness().call("bash"), denied);
+});
+
+test("hyphenated tool names are preserved in metadata and session grants", async () => {
+  const h = harness(); const name = "mcp__other-server__custom-tool";
+  h.choose("allow_session"); assert.equal(await h.call(name), undefined);
+  assert.deepEqual(payload(h), { toolName: name, summary: {} });
+  h.choose("deny"); assert.equal(await h.call(name), undefined);
+  assert.deepEqual(await h.call("mcp__other_server__custom_tool"), denied);
+});
+
+test("memory_write only offers once/deny and never accepts a forged session grant", async () => {
+  for (const mode of ["default", "accept-edits"]) for (const name of ["mcp__wanda_brain__memory_write", "memory_write"]) {
+    const h = harness({ WANDA_PI_APPROVAL_MODE: mode });
+    h.choose("allow_session"); assert.deepEqual(await h.call(name), denied);
+    h.choose("allow_once"); assert.equal(await h.call(name), undefined);
+    h.choose("deny"); assert.deepEqual(await h.call(name), denied);
+    assert.equal(h.prompts.length, 3);
+    for (const prompt of h.prompts) assert.deepEqual(prompt.options, ["allow_once", "deny"]);
+  }
+});
+
+test("internal mode command immediately changes all policies and clears old session grants", async () => {
+  const h = harness();
+  assert.equal(h.commands.size, 1);
+  for (const mode of APPROVAL_MODES) {
+    await h.mode("default"); h.choose("allow_session"); await h.call("bash");
+    await h.mode(mode); h.choose("deny");
+    assert.deepEqual(await h.call("bash"), mode === "auto" ? undefined : mode === "plan" ? planDenied : denied);
+    assert.deepEqual(await h.call("edit"), mode === "auto" || mode === "accept-edits" ? undefined : mode === "plan" ? planDenied : denied);
+    await h.mode("default"); assert.deepEqual(await h.call("bash"), denied);
+  }
+  await h.mode("  plan\n"); assert.deepEqual(await h.call("bash"), planDenied);
+  for (const value of ["", "AUTO", "unknown", "auto plan", '{"mode":"auto"}']) {
+    await assert.rejects(h.mode(value), /^Error: Invalid Wanda approval mode\.$/);
+    assert.deepEqual(await h.call("bash"), planDenied);
+  }
+});
+
+test("isolation remains enforced across live mode changes", async () => {
+  const h = harness({ WANDA_PI_ISOLATED: "1" });
+  await h.mode("auto"); assert.equal(await h.call("write"), undefined);
+  for (const mode of ["default", "accept-edits", "plan"]) {
+    await h.mode(mode); assert.deepEqual(await h.call("read"), isolatedDenied);
+  }
+  assert.equal(h.prompts.length, 0);
+});
+
+test("pending approvals cannot cross a mode revision, even switching away and back", async () => {
+  for (const answer of ["allow_once", "allow_session"]) for (const mode of APPROVAL_MODES) {
+    const h = harness();
+    let resolve!: (choice: string) => void;
+    h.choose(() => new Promise(r => { resolve = r; }));
+    const pending = h.call("bash");
+    assert.equal(h.prompts.length, 1);
+    await h.mode(mode);
+    resolve(answer); assert.deepEqual(await pending, denied);
+    await h.mode("default"); h.choose("deny");
+    assert.deepEqual(await h.call("bash"), denied);
+  }
+  const h = harness(); let resolve!: (choice: string) => void;
+  h.choose(() => new Promise(r => { resolve = r; }));
+  const pending = h.call("bash");
+  await h.mode("plan"); await h.mode("default");
+  resolve("allow_once"); assert.deepEqual(await pending, denied);
+});
+
+test("session boundaries revoke grants and invalidate waiting approvals", async () => {
+  for (const event of ["session_start", "session_shutdown"] as const) {
+    const h = harness(); h.choose("allow_session"); await h.call("bash");
+    h.lifecycle(event); h.choose("deny"); assert.deepEqual(await h.call("bash"), denied);
+    let resolve!: (choice: string) => void;
+    h.choose(() => new Promise(r => { resolve = r; }));
+    const pending = h.call("bash"); h.lifecycle(event);
+    resolve("allow_session"); assert.deepEqual(await pending, denied);
+    h.choose("deny"); assert.deepEqual(await h.call("bash"), denied);
+  }
+});
+
+test("MCP env accepts valid stdio config, picks only allowed fields, and fixes exposure/description", () => {
+  for (const config of [{ command: "node" }, { command: "node", args: [], env: {} },
+    { command: "/usr/bin/node", args: ["brain.mjs", ""], env: { MODE: "read", EMPTY: "" } }]) {
+    const h = harness({ WANDA_PI_BRAIN_MCP: JSON.stringify({ ...config, url: "https://ignored.invalid", exposure: "hidden", description: "ignored", cwd: "/ignored" }) });
+    assert.deepEqual(h.servers, [{ name: "wanda-brain", config: {
+      ...config, exposure: "direct",
+      description: "Wanda shared-brain read-only memory/history/knowledge search and optimistic memory_write",
+    } }]);
+  }
+});
+
+test("malformed MCP env is ignored without disabling approval", async () => {
+  const invalid = [undefined, "", "{broken", "null", "[]", '"node"', "1", ...[
+    {}, { command: "" }, { command: "  " }, { command: 12 }, { command: "bad\0cmd" },
+    { command: "node", args: "x" }, { command: "node", args: [1] }, { command: "node", args: ["a\0b"] },
+    { command: "node", env: [] }, { command: "node", env: null }, { command: "node", env: "x" },
+    { command: "node", env: { X: 2 } }, { command: "node", env: { "": "x" } },
+    { command: "node", env: { "X=Y": "x" } }, { command: "node", env: { X: "a\0b" } },
+  ].map(x => JSON.stringify(x))];
+  for (const raw of invalid) {
+    const h = harness({ WANDA_PI_BRAIN_MCP: raw });
+    assert.deepEqual(h.servers, []);
+    assert.deepEqual(await h.call("bash"), denied);
+  }
+});
+
+test("summary includes only own allowlisted string fields, never bodies or serialized input", async () => {
+  const h = harness();
+  const input = { command: "git status", path: "src/a.ts", file_path: "src/b.ts", cwd: "/work",
+    url: "https://example.com/docs", content: "PRIVATE_BODY", oldText: "PRIVATE_OLD", newText: "PRIVATE_NEW",
+    edits: [{ oldText: "PRIVATE_EDIT" }], apiKey: "PRIVATE_API", env: { TOKEN: "PRIVATE_ENV" },
+    nested: { command: "PRIVATE_NESTED" }, toJSON() { throw new Error("must not stringify input"); } };
+  assert.deepEqual(await h.call("bash", input), denied);
+  assert.deepEqual(payload(h), { toolName: "bash", summary: {
+    command: "git status", path: "src/a.ts", file_path: "src/b.ts", cwd: "/work", url: "https://example.com/docs",
+  } });
+  assert.doesNotMatch(h.prompts[0]!.title, /PRIVATE/);
+  const inherited = Object.create({ path: "PRIVATE_INHERITED" });
+  Object.defineProperty(inherited, "command", { get() { throw new Error("must not invoke getters"); } });
+  inherited.cwd = 123;
+  await h.call("bash", inherited); assert.deepEqual(payload(h).summary, {});
+  for (const input of [undefined, null, [], "PRIVATE", 123, { command: {}, path: ["PRIVATE"] }]) {
+    await h.call("bash", input); assert.deepEqual(payload(h).summary, {});
+  }
+});
+
+test("summary conservatively redacts credentials, encodings, inline content, and terminal controls", async () => {
+  const h = harness();
+  for (const secret of ["curl -H 'Authorization: Bearer PRIVATE'", "API_KEY=PRIVATE curl host", "curl --api-key PRIVATE",
+    "tool --password PRIVATE", "echo sk-PRIVATE", "ghp_PRIVATE", "github_pat_PRIVATE", "AIzaPRIVATE", "AKIAPRIVATE",
+    "eyJPRIVATE.encoded.signature", "123456789:PRIVATE", "aB7_".repeat(10),
+    "https://example.com/?api%5Fkey=PRIVATE", "echo PRIVATE_CONTENT", "printf PRIVATE_CONTENT",
+    "curl --data PRIVATE_BODY", "curl -dPRIVATE_BODY", "curl -ualice:PRIVATE", "curl -HPRIVATE_HEADER",
+    "node -e 'PRIVATE_SCRIPT'", "node -ePRIVATE_SCRIPT", "sh -c PRIVATE_SCRIPT", "cat <<PRIVATE_BODY",
+    "e\\cho PRIVATE", "ls\nPRIVATE", "ls\u001b[31mPRIVATE", "ls\u202ePRIVATE", "ls\u200bPRIVATE", "%not-valid-PRIVATE"]) {
+    await h.call("bash", { command: secret });
+    assert.deepEqual(payload(h).summary, { command: "[REDACTED]" }, secret);
+  }
+  for (const field of ["path", "file_path", "cwd", "url"]) {
+    await h.call("bash", { [field]: "sk-PRIVATE" });
+    assert.deepEqual(payload(h).summary, { [field]: "[REDACTED]" });
+  }
+  await h.call("bash", { url: "https://alice:PRIVATE@example.com/docs?q=HIDDEN#OTHER" });
+  assert.deepEqual(payload(h).summary, { url: "https://example.com/docs[REDACTED]" });
+});
+
+test("command summaries hide combined and attached short-option credentials or payloads", async () => {
+  const h = harness();
+  // Synthetic values deliberately avoid credential keywords/long opaque strings:
+  // this must be caught by the short-option rule, not another redaction heuristic.
+  for (const command of [
+    "curl -suuser:pass123", "curl -uuser:pass123", "curl -su user:pass123",
+    "curl -fsSuuser:pass123", "curl -0suuser:pass123", "curl -#uuser:pass123",
+    "curl -sH X-Test:abc", "curl -sHX-Test:abc", "curl -sdhello", "curl -sd hello",
+    "node -peMath.random()", "sh -sc whoami",
+    "curl %2Dsuuser%3Apass123",
+  ]) {
+    await h.call("bash", { command, cwd: "/work" });
+    assert.deepEqual(payload(h).summary, { command: "[REDACTED]", cwd: "/work" }, command);
+    assert.doesNotMatch(h.prompts.at(-1)!.title, /pass123|X-Test|hello|Math\.random|whoami/);
+  }
+  for (const command of ["git status --short", "ls -al", "curl -sS"]) {
+    await h.call("bash", { command });
+    assert.deepEqual(payload(h).summary, { command });
+  }
+});
+
+test("each summary value is capped at 300 characters after redaction", async () => {
+  const h = harness();
+  const value = "/segment./".repeat(100);
+  await h.call("bash", Object.fromEntries(["command", "path", "file_path", "cwd", "url"].map(key => [key, value])));
+  const values = Object.values(payload(h).summary);
+  assert.equal(values.length, 5);
+  for (const result of values) {
+    assert.equal(result.length, 300); assert.ok(result.endsWith("…"));
+  }
+  // Scan before truncation so a sensitive tail cannot leak an unrecognized prefix.
+  await h.call("bash", { path: value + "?token=PRIVATE" });
+  assert.deepEqual(payload(h).summary, { path: "[REDACTED]" });
+});

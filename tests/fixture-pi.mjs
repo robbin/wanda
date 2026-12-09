@@ -32,7 +32,7 @@ function reply(req) {
     return response(req, { models });
   }
   if (req.type === "get_available_thinking_levels") return response(req, { levels: model.provider === "provider-b" ? ["off", "high"] : ["off", "low", "medium"] });
-  if (req.type === "get_commands") return response(req, { commands: [{ name: "good-command", description: "secret=HIDDEN help" }, { name: "model" }, { name: "../bad" }] });
+  if (req.type === "get_commands") return response(req, { commands: [{ name: "good-command", description: "secret=HIDDEN help" }, { name: "model" }, { name: "../bad" }, ...(mode === "missing-extension" ? [] : [{ name: "wanda-internal-mode" }])] });
   if (req.type === "set_model") { model = models.find(m => m.provider === req.provider && m.id === req.modelId) ?? model; return response(req, model); }
   if (req.type === "set_thinking_level") { thinking = req.level; return response(req); }
   if (req.type === "get_session_stats") {
@@ -50,11 +50,11 @@ function reply(req) {
     response(req); if (active) settled(true); return;
   }
   if (req.type === "extension_ui_response") {
-    if (req.cancelled !== true) process.exit(7);
     pendingUi.delete(req.id); if (!pendingUi.size) { delta("dialogs cancelled"); settled(); } return;
   }
   if (req.type !== "prompt") return error(req);
   const text = req.message;
+  if (text.startsWith("/wanda-internal-mode ")) return mode === "bad-mode-ack" ? response(req, { disposition: "started" }) : response(req, { disposition: "handled" });
   if (text === "reject") return error(req);
   if (text === "exit-before-ack") return process.exit(2);
   if (text === "hang-ack") return;
@@ -68,6 +68,12 @@ function reply(req) {
   active = true;
   response(req, { disposition: "started" });
   if (file) appendFileSync(file, JSON.stringify({ type: "message", message: { role: "user", content: text } }) + "\n");
+  if (text.startsWith("dialogs:")) {
+    const frames = JSON.parse(text.slice("dialogs:".length));
+    for (const frame of frames) pendingUi.add(frame.id);
+    for (const frame of frames) output({ type: "extension_ui_request", ...frame });
+    return;
+  }
   if (text === "hold") { delta("holding"); return; }
   if (text === "worker") {
     worker = spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"], { stdio: "ignore" });

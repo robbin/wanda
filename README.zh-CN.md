@@ -4,19 +4,19 @@
 
 面向本机原生 Agent CLI 的轻量 Personal Bot 中枢，专注沉淀 AI 时代真正有复利的个人数据资产：性格与偏好、长期记忆、习惯打磨出的专属技能、脱敏、有界的可检索对话归档（不保存完整工具原始日志或附件全文）、独立凭据、常规定时任务与协作偏好。
 
-Wanda 不把精力浪费在做 UI/UX 上，也不重复造 Agent loop，只守住中间这层干净的本地大脑——当前已完整支持官方 Google Antigravity CLI（`agy acp`），下一步将接入 Pi Agent（`pi --mode rpc`）。即使五年后底层模型、CLI 和客户端都换代，你的个人数据资产依然完全握在自己手里，随时可修改、可迁移。
+Wanda 不把精力浪费在做 UI/UX 上，也不重复造 Agent loop，只守住中间这层干净的本地大脑——按 profile 选择官方 Google Antigravity CLI（`agy acp`，默认）或 Pi Agent（`pi --mode rpc`）。即使五年后底层模型、CLI 和客户端都换代，你的个人数据资产依然完全握在自己手里，随时可修改、可迁移。
 
 ## 三层架构
 
 ```text
 Agent loop (agy / pi)  <--->  Personal Bot 中枢 (Wanda)  <--->  交互入口 (Telegram / Paseo)
 
-Telegram（手机 / 桌面端） <-- 长轮询 --> Wanda（~/.wanda） <-- stdio ACP --> 官方 agy CLI
+Telegram（手机 / 桌面端） <-- 长轮询 --> Wanda（~/.wanda） <-- ACP / Pi RPC --> agy / pi
 Paseo / 其他 ACP 宿主     <-- stdio  --> wanda acp-proxy   <-- stdio ACP --> 官方 agy CLI
 ```
 
 - 上层不做 UI/UX：手机端日常触达、碎片交流与长会话走 Telegram，桌面端干重活按任务开独立 session 走 Paseo，双端共享同一大脑。
-- 底层不造 Agent loop：模型适配、订阅复用、工具调用、MCP 和通用技能全部交给 `agy` 与后续的 `pi`，Wanda 零 LLM SDK 依赖。
+- 底层不造 Agent loop：模型适配、订阅复用、工具调用、MCP 和通用技能全部交给 `agy` 或 `pi`，Wanda 零 LLM SDK 依赖。
 - 中间层极致精简：无需公网服务器或反向代理，仅 `grammy` 和 `zod` 两个生产依赖，统一收口在 `~/.wanda/` 下：
 
 ```text
@@ -33,7 +33,7 @@ Paseo / 其他 ACP 宿主     <-- stdio  --> wanda acp-proxy   <-- stdio ACP -->
 
 ## 核心能力速览
 
-- 复用订阅与原生聊天体验：直接复用本机 `agy` 登录态与额度；流式进度刷新、Telegram 友好 Markdown 与表格自适应降级、自动分段、运行中插话纠偏（steer）、引用/转发上下文、相册与短消息合批、交互式审批与提问表单、自动中英双语。（[查看细则](./docs/reference.zh-CN.md#引用转发与合批)）
+- 复用订阅与原生聊天体验：复用所选本机 Agent CLI 的认证与模型调用；流式进度刷新、Telegram 友好 Markdown 与表格自适应降级、自动分段、运行中插话纠偏（steer）、引用/转发上下文、相册与短消息合批、交互式审批与提问表单、自动中英双语。（[查看细则](./docs/reference.zh-CN.md#引用转发与合批)）
 - 私聊话题与文件回传：零配置支持 Telegram 私聊 Threaded Mode 多话题隔离；支持 10MB 图片/文件入站，以及 `[[send-file: ...]]` / `/send` 安全回传 50MB 内图片、音频与文档。（[话题细则](./docs/reference.zh-CN.md#私聊话题threaded-mode) · [文件回传](./docs/reference.zh-CN.md#agent-文件回传)）
 - 长期记忆与历史检索：首轮冻结快照 `BOT.md` 与 16 KiB `MEMORY.md`、月度脱敏归档 `history/YYYY-MM.jsonl`、极薄本地 stdio MCP（`wanda-brain`）、本地 `/history` 检索，以及支持一键审批的只读增量 `/review`。（[查看细则](./docs/reference.zh-CN.md#长期记忆与本地历史检索)）
 - 技能自进化闭环：`.agents/skills/` 提案先行与摘要绑定审批、配套 `scripts/` 与 `references/` 联动、使用遥测、本地只读 `/skills audit`、回合后轻提醒及内容寻址快照回滚账本。（[查看细则](./docs/reference.zh-CN.md#技能自维护skill-manager)）
@@ -45,7 +45,7 @@ Paseo / 其他 ACP 宿主     <-- stdio  --> wanda acp-proxy   <-- stdio ACP -->
 ### 运行前提
 
 - 一台保持开机的 macOS 或 Linux 电脑，已安装 Node.js >= 24（仅源码开发需要 `pnpm`）
-- 已在终端完成登录的官方 Google Antigravity CLI（`agy >= 1.5.15`）
+- 已完成本机认证的后端：官方 Google Antigravity CLI（`agy >= 1.5.15`，默认）或 Pi Agent（`pi >= 1.8.0`）
 - 一个 Telegram 账号
 
 ### 1. 获取 Bot Token 和 User ID
@@ -85,12 +85,26 @@ TELEGRAM_BOT_TOKEN=123456789:AA...
 TELEGRAM_ALLOWED_USER_IDS=123456789
 ```
 
-如果本机 `agy` 安装在非系统默认路径，建议在 `~/.wanda/.env` 中将 `AGY_BINARY` 设为绝对路径（即 `which agy` 的输出），避免后台常驻服务找不到命令。
+如果所选 CLI 安装在非系统默认路径，在 `~/.wanda/.env` 中将 `AGY_BINARY` 或 `PI_BINARY` 设为持久的绝对路径，避免后台服务找不到命令。
+
+为当前 profile 选择 Pi：
+
+```dotenv
+AGENT_BACKEND=pi
+PI_BINARY=pi
+PI_MODEL=
+PI_THINKING=
+PI_APPROVAL_MODE=default
+```
+
+先在本机 Pi 完成认证。`PI_MODEL` 可填 `provider/modelId`；`PI_THINKING` 支持 `off|minimal|low|medium|high|xhigh|max`，留空使用 Pi 默认值。`/model` 选择 Pi provider/model；`/provider` 提供此提示，不提供 Gemini 回退；`/status` 标明后端。Pi 会话位于 `dirname(STATE_FILE)/pi-sessions`，不与 agy 会话混用。
+
+Pi Step 2 通过 `-e` 追加极薄零依赖审批/MCP 扩展，保留原扩展与 `builtin:mcp`。交互会话 `default` 对已识别只读工具免审，write/edit/bash/未知工具需审批；`accept-edits` 另放行 write/edit，`auto` 全放行，`plan` 仅放行已识别只读工具。隔离 Pi 任务的 `full` 映射 `auto`，非 auto 全部拒绝，包含读取。这不是 OS 沙箱。详见[后端参考](./docs/reference.zh-CN.md#本地-agent-后端)与 [Step 1–2 契约](./docs/agent-backend-design.md)；实现待最终验收。
 
 ### 4. 自检与启动
 
 ```sh
-# 检查 Node >= 24、agy >= 1.5.15、.env 必填项与目录隔离
+# 检查 Node >= 24、所选 agy >= 1.5.15 / Pi >= 1.8.0、配置与隔离
 wanda doctor
 
 # 方式一：先在前台试跑
@@ -145,7 +159,7 @@ pnpm build && pnpm start    # 调试可直接 pnpm dev
 | `/sessions`、`/resume` | `[all]` / `<序号或ID>` | 查看近期会话并一键恢复 |
 | `/cancel` | | 取消当前运行中的任务 |
 | `/cwd` | `[path \| reset]` | 查看、修改或重置下次新会话的默认工作目录 |
-| `/status`、`/usage`、`/compact` | `[说明]` | 查看状态与上下文占用、查询 `agy` 额度窗口或压缩上下文 |
+| `/status`、`/usage`、`/compact` | `[说明]` | 查看后端/上下文、查询 agy 配额或 Pi 活跃会话累计 token/估算费用（非配额）、压缩上下文 |
 | `/topic` | `[new/rename] <名称>` / `delete [force]` | 管理 Telegram 私聊话题（Threaded Mode） |
 | `/send` | `<path> [\| caption]` | 拉取 50MB 内本地文件或媒体，不打断运行中的任务 |
 | `/commands` | | 查看当前会话公布的原生命令（如 `/swarm`、`/plan`） |
@@ -181,6 +195,7 @@ wanda mcp
 | [docs/usage-guide.zh-CN.md](./docs/usage-guide.zh-CN.md) | 裸用 Agent CLI 与 Wanda 的使用边界及日常资产沉淀节奏 |
 | [docs/reference.zh-CN.md](./docs/reference.zh-CN.md) | 全部功能规格、环境变量表、ACP 代理与后台运维细则 |
 | [TODO.md](./TODO.md) | 已完成里程碑与第一、第二梯队演进清单 |
+| [docs/agent-backend-design.md](./docs/agent-backend-design.md) | agy/Pi Step 1–2 契约、审批、MCP、复盘与用量 |
 | [docs/multi-profile-design.md](./docs/multi-profile-design.md) | Multi-profile Step 1 目录、CLI、服务隔离与验收契约 |
 | [docs/memory-design.md](./docs/memory-design.md) | 记忆治理、历史 schema v2 与增量复盘详细设计 |
 | [docs/knowledge-workspace-design.md](./docs/knowledge-workspace-design.md) | 可选个人知识库绑定（`KNOWLEDGE_ROOT`）、资产分工与多角色子域挂载设计 |
@@ -191,7 +206,7 @@ wanda mcp
 - 非操作系统沙箱：底层 Agent CLI 以本机当前用户权限运行，点击权限审批或授权无人值守定时任务前请审慎核对。
 - 一 profile 一进程隔离运行状态、环境变量、凭据配置与故障半径；同一操作系统用户下并非文件系统沙箱。
 - 离线／定时 `/review` 严格提案先审、绑定摘要确认；交互会话内显式指令允许通过 `memory_write` 协作直写，具备乐观版本锁、安全扫描与连续失败熔断，兼顾单人使用流畅度。
-- 自动复盘默认关闭（`REVIEW_AUTO_ENABLED=false`，须主动开启）。临时工作区、`plan`、`--sandbox`、无 MCP 与拒绝 ACP 权限请求属于纵深防护，并非操作系统级强写隔离沙箱。
+- 自动复盘默认关闭（`REVIEW_AUTO_ENABLED=false`），使用所选后端。agy 采用临时工作区、`plan`、`--sandbox`、无 MCP 与拒绝审批；Pi 禁用工具、扩展、MCP、技能与上下文发现，stdin 输入提示词，最小环境保留 `HOME` 复用 `auth.json`，不注入任意 API 密钥。两者均为纵深防护，不是 OS 强隔离。
 - 全套测试完全离线运行（不联网、不消耗真实额度、不触碰真实系统服务）：
 
 ```sh

@@ -5,6 +5,10 @@ import type { AcpConfigOption, ElicitationRequest, ElicitationResult, Permission
 import { stopProcessGroup, type GroupStopOptions } from "../acp/process-group.js";
 import { captureProcessFingerprint, type ProcessFingerprint } from "../ops/process-fingerprint.js";
 import { sanitizeChildEnv } from "../config.js";
+import { buildBrainMcp, type BrainMcpOptions } from "../acp/brain-mcp.js";
+import { piExtensionPath, piPrivateSkills } from "./pi-resources.js";
+import { APPROVAL_MODES, INTERNAL_MODE_COMMAND, type ApprovalMode } from "./pi-extension.js";
+import { decodePiDialog, encodePiAnswer, type PiDialog } from "./pi-ui.js";
 import { redact } from "../logger.js";
 import { MAX_FRAME_BYTES, PiJsonlDecoder, type PiFrame } from "./pi-jsonl.js";
 import { ensurePiSessionDirectory, findPiSessionFile, listPiSessions, piSessionDirectory } from "./pi-sessions.js";
@@ -38,10 +42,10 @@ interface ProcessSession {
   child: ChildProcessWithoutNullStreams; fingerprint?: ProcessFingerprint; sessionId?: string;
   alive: boolean; closing?: Promise<void>; pending: Map<string, Pending>; writes: Promise<void>;
   state?: z.infer<typeof stateSchema>; models: z.infer<typeof modelSchema>[]; levels: string[];
-  turn?: Turn; tools: Map<string, string>;
+  turn?: Turn; tools: Map<string, string>; approvalMode: ApprovalMode; isolated: boolean;
 }
 export interface PiRpcClientOptions {
-  binary?: string; stateFile: string; model?: string; thinking?: string; env?: NodeJS.ProcessEnv;
+  binary?: string; stateFile: string; model?: string; thinking?: string; approvalMode?: string; env?: NodeJS.ProcessEnv;
   startupTimeoutMs?: number; maxSessions?: number; gracefulExitMs?: number;
   /** Injectable process seams for deterministic offline fixtures; production uses Node spawn. */
   spawn?: typeof spawn;
@@ -57,6 +61,11 @@ export class PiRpcClient implements AgentBackend {
   private restoring = new Set<string>();
   private disposed = false;
   private nextId = 1;
+  private brain?: BrainMcpOptions;
+  private uiRequests = new Map<string, { process: ProcessSession; dialog: PiDialog; timer?: ReturnType<typeof setTimeout> }>();
+  private permissions = new Set<(request: PermissionRequest) => void>();
+  private elicitations = new Set<(request: ElicitationRequest) => void>();
+  configureBrain(options: BrainMcpOptions): void { this.brain = { ...options, allowedCwdRoots: [...options.allowedCwdRoots] }; }
   private updates = new Set<(id: string, update: SessionUpdate) => void>();
   private disconnects = new Set<(reason: string, sessionId?: string) => void>();
   get connected(): boolean { return !this.disposed; }
@@ -91,14 +100,22 @@ export class PiRpcClient implements AgentBackend {
     if (!p?.alive) throw new DeliveryError(false, "backend_unavailable");
     return p;
   }
-  private launch(cwd: string, args: string[], sessionId?: string): ProcessSession {
+  private launch(cwd: string, args: string[], approvalMode: ApprovalMode, isolated: boolean, sessionId?: string): ProcessSession {
     if (this.disposed) throw new Error("client_disposed");
     if (this.processes.size >= (this.options.maxSessions ?? 32)) throw new Error("pi_pool_full");
+    const env = sanitizeChildEnv(this.options.env ?? process.env);
+    // Never inherit another bridge's private mount or unattended policy.
+    delete env.WANDA_PI_BRAIN_MCP; delete env.WANDA_PI_ISOLATED; delete env.WANDA_PI_APPROVAL_MODE;
+    env.WANDA_PI_APPROVAL_MODE = approvalMode;
+    if (isolated) env.WANDA_PI_ISOLATED = "1";
+    const brain = this.brain && buildBrainMcp(this.brain);
+    if (brain) env.WANDA_PI_BRAIN_MCP = JSON.stringify({ command: brain.command, args: brain.args,
+      env: Object.fromEntries(brain.env.map(({ name, value }) => [name, value])) });
     const child = (this.options.spawn ?? spawn)(this.options.binary ?? "pi", args, {
-      cwd, env: sanitizeChildEnv(this.options.env ?? process.env), detached: true, stdio: ["pipe", "pipe", "pipe"],
+      cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"],
     }) as ChildProcessWithoutNullStreams;
     const fingerprint = (this.options.captureFingerprint ?? captureProcessFingerprint)(child.pid);
-    const p: ProcessSession = { child, fingerprint, sessionId, alive: true, pending: new Map(), writes: Promise.resolve(), models: [], levels: [], tools: new Map() };
+    const p: ProcessSession = { child, fingerprint, sessionId, alive: true, pending: new Map(), writes: Promise.resolve(), models: [], levels: [], tools: new Map(), approvalMode, isolated };
     this.processes.add(p);
     const decoder = new PiJsonlDecoder(frame => this.receive(p, frame));
     child.stdout.on("data", (chunk: Buffer) => {
@@ -122,6 +139,7 @@ export class PiRpcClient implements AgentBackend {
     if (p.sessionId && this.sessions.get(p.sessionId) === p) this.sessions.delete(p.sessionId);
     for (const pending of p.pending.values()) { pending.cleanup(); pending.reject(new DeliveryError(pending.sent, "backend_closed")); }
     p.pending.clear();
+    this.clearUi(p, false);
     p.turn?.cleanup(); p.turn?.reject(new Error("backend_closed")); p.turn = undefined; p.tools.clear();
     p.closing = (async () => {
       const child = p.child;
@@ -213,11 +231,7 @@ export class PiRpcClient implements AgentBackend {
       catch { pending.reject(new DeliveryError(true, "invalid_protocol")); this.fail(p, "invalid_protocol"); }
       return;
     }
-    if (frame.type === "extension_ui_request") {
-      if (["select", "confirm", "input", "editor"].includes(String(frame.method)) && typeof frame.id === "string")
-        void this.write(p, { type: "extension_ui_response", id: frame.id, cancelled: true }).catch(() => this.fail(p, "backend_pipe_failed"));
-      return;
-    }
+    if (frame.type === "extension_ui_request") { this.routeUi(p, frame); return; }
     if (frame.type === "message_update") {
       const event = record(frame.assistantMessageEvent);
       if ((event.type === "text_delta" || event.type === "thinking_delta") && typeof event.delta === "string")
@@ -245,6 +259,7 @@ export class PiRpcClient implements AgentBackend {
       p.turn.retryFailure = frame.success === false ? backendErrorKind(typeof frame.finalError === "string" ? frame.finalError : "") : undefined;
     } else if (frame.type === "turn_end") this.closeTools(p);
     else if (frame.type === "agent_settled") {
+      this.clearUi(p, true);
       this.closeTools(p);
       const turn = p.turn; p.turn = undefined;
       if (!turn) return;
@@ -255,6 +270,34 @@ export class PiRpcClient implements AgentBackend {
         else turn.resolve({ stopReason: "end_turn", ...(turn.usage ? { usage: turn.usage } : {}) });
       };
       if (turn.buffered) setImmediate(() => { this.flushTurn(p, turn); finish(); }); else finish();
+    }
+  }
+  private routeUi(p: ProcessSession, frame: PiFrame): void {
+    if (["notify", "setStatus", "setWidget", "setTitle", "set_editor_text"].includes(String(frame.method))) return;
+    if (typeof frame.id !== "string" || !frame.id || frame.id.length > 200) { this.fail(p, "invalid_protocol"); return; }
+    const cancel = () => { void this.write(p, { type: "extension_ui_response", id: frame.id, cancelled: true }).catch(() => this.fail(p, "backend_pipe_failed")); };
+    // IDs are global UUIDs in Pi. Never let a malformed peer replace another session's request.
+    if (this.uiRequests.has(frame.id)) { this.fail(p, "duplicate_ui_request"); return; }
+    const dialog = p.sessionId && !p.isolated && this.sessions.get(p.sessionId) === p ? decodePiDialog(frame, p.sessionId) : undefined;
+    if (!dialog || this.uiRequests.size >= 1024 ||
+      (frame.timeout !== undefined && (typeof frame.timeout !== "number" || !Number.isFinite(frame.timeout) || frame.timeout < 0)) ||
+      (dialog.kind === "permission" ? !this.permissions.size : !this.elicitations.size)) { cancel(); return; }
+    const id = frame.id;
+    const timer = typeof frame.timeout === "number" ? setTimeout(() => {
+      if (this.uiRequests.delete(id)) cancel();
+    }, Math.min(frame.timeout, 2_147_483_647)) : undefined;
+    timer?.unref();
+    this.uiRequests.set(id, { process: p, dialog, timer });
+    try {
+      if (dialog.kind === "permission") for (const handler of this.permissions) handler(dialog.request);
+      else for (const handler of this.elicitations) handler(dialog.request);
+    } catch { if (this.uiRequests.delete(frame.id)) { clearTimeout(timer); cancel(); } }
+  }
+  private clearUi(p: ProcessSession, respond: boolean, onlyPermissions = false): void {
+    for (const [id, pending] of this.uiRequests) {
+      if (pending.process !== p || onlyPermissions && pending.dialog.kind !== "permission") continue;
+      this.uiRequests.delete(id); clearTimeout(pending.timer);
+      if (respond) void this.write(p, { type: "extension_ui_response", id, cancelled: true }).catch(() => this.fail(p, "backend_pipe_failed"));
     }
   }
   private closeTools(p: ProcessSession): void {
@@ -268,9 +311,11 @@ export class PiRpcClient implements AgentBackend {
   private config(p: ProcessSession): AcpConfigOption[] {
     return [{ id: "model", name: "Model", type: "select", currentValue: p.state?.model ? `${p.state.model.provider}/${p.state.model.id}` : "",
       options: p.models.map(m => ({ value: `${m.provider}/${m.id}`, name: `${m.name} (${m.provider})` })) },
-    { id: "thought_level", name: "Thinking level", type: "select", currentValue: p.state?.thinkingLevel ?? "off", options: p.levels.map(level => ({ value: level, name: level })) }];
+    { id: "thought_level", name: "Thinking level", type: "select", currentValue: p.state?.thinkingLevel ?? "off", options: p.levels.map(level => ({ value: level, name: level })) },
+    { id: "mode", name: "Approval mode", type: "select", currentValue: p.approvalMode,
+      options: APPROVAL_MODES.map(value => ({ value, name: value })) }];
   }
-  async newSession(cwd: string, options?: AcpCallOptions & { ephemeral?: boolean }) {
+  async newSession(cwd: string, options?: AcpCallOptions & { ephemeral?: boolean; approvalMode?: string }) {
     return this.open(cwd, undefined, options);
   }
   async resumeSession(sessionId: string, cwd: string) {
@@ -282,15 +327,19 @@ export class PiRpcClient implements AgentBackend {
       return await this.open(cwd, sessionId);
     } finally { this.restoring.delete(sessionId); }
   }
-  private async open(cwd: string, sessionId?: string, options: AcpCallOptions & { ephemeral?: boolean } = {}) {
+  private async open(cwd: string, sessionId?: string, options: AcpCallOptions & { ephemeral?: boolean; approvalMode?: string } = {}) {
     if (options.signal?.aborted) throw new Error("rpc_aborted");
     await this.ensureConnected();
     const file = sessionId ? findPiSessionFile(this.sessionDir, sessionId) : undefined;
     if (sessionId && !file) throw new Error("pi_session_not_found");
-    const args = ["--mode", "rpc", ...(options.ephemeral ? ["--no-session"] : ["--session-dir", this.sessionDir]),
+    const mode = options.approvalMode ?? this.options.approvalMode ?? (this.options.env ?? process.env).PI_APPROVAL_MODE ?? "default";
+    if (!(APPROVAL_MODES as readonly string[]).includes(mode)) throw new BackendRpcError(-32602);
+    const skills = !options.ephemeral && this.brain ? piPrivateSkills(this.brain) : undefined;
+    const args = ["--mode", "rpc", "-e", piExtensionPath(), ...(skills ? ["--skill", skills] : []),
+      ...(options.ephemeral ? ["--no-session"] : ["--session-dir", this.sessionDir]),
       ...(file ? ["--session", file] : []), ...(!file && this.options.model ? ["--model", this.options.model] : []),
       ...(!file && this.options.thinking ? ["--thinking", this.options.thinking] : [])];
-    const p = this.launch(cwd, args, sessionId);
+    const p = this.launch(cwd, args, mode as ApprovalMode, options.ephemeral === true, sessionId);
     try {
       p.state = stateSchema.parse(await this.request(p, "get_state", {}, options).promise);
       if (sessionId && p.state.sessionId !== sessionId) throw new Error("pi_session_mismatch");
@@ -300,10 +349,11 @@ export class PiRpcClient implements AgentBackend {
       p.levels = levelsSchema.parse(await this.request(p, "get_available_thinking_levels", {}, options).promise).levels;
       const commands = z.object({ commands: z.array(z.object({ name: z.string(), description: z.string().optional() })).max(4096) })
         .parse(await this.request(p, "get_commands", {}, options).promise).commands;
+      if (!commands.some(c => c.name === INTERNAL_MODE_COMMAND)) throw new Error("pi_extension_unavailable");
       if (!p.alive || this.disposed || options.signal?.aborted) throw new Error("backend_unavailable");
       this.sessions.set(p.sessionId, p);
       this.emit(p, { sessionUpdate: "available_commands_update", availableCommands: commands
-        .filter(c => /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(c.name) && !RESERVED.has(c.name.toLowerCase()))
+        .filter(c => /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(c.name) && !RESERVED.has(c.name.toLowerCase()) && c.name !== INTERNAL_MODE_COMMAND)
         .map(c => ({ name: c.name, ...(c.description ? { description: redact(c.description).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").slice(0, 120) } : {}) })) });
       return { sessionId: p.sessionId, configOptions: this.config(p) };
     } catch {
@@ -318,6 +368,14 @@ export class PiRpcClient implements AgentBackend {
   async listSessions(cwd?: string) { return listPiSessions(this.sessionDir, cwd); }
   async setConfigOption(sessionId: string, id: string, value: string, options?: AcpCallOptions): Promise<AcpConfigOption[]> {
     const p = this.get(sessionId);
+    if (id === "mode") {
+      if (!(APPROVAL_MODES as readonly string[]).includes(value)) throw new BackendRpcError(-32602);
+      const result = await this.request(p, "prompt", { message: `/${INTERNAL_MODE_COMMAND} ${value}` }, options).promise;
+      if (record(result).disposition !== "handled") { this.fail(p, "pi_extension_unavailable"); throw new BackendRpcError(-32603); }
+      p.approvalMode = value as ApprovalMode;
+      this.clearUi(p, true, true);
+      return this.config(p);
+    }
     if (id === "model") {
       const slash = value.indexOf("/");
       if (slash <= 0 || slash === value.length - 1) throw new BackendRpcError(-32602);
@@ -330,9 +388,12 @@ export class PiRpcClient implements AgentBackend {
     return this.config(p);
   }
   private content(content: string | PromptContentBlock[]): Record<string, unknown> {
-    if (typeof content === "string") return { message: content };
+    const message = typeof content === "string" ? content : content.filter(b => b.type === "text").map(b => b.text).join("\n");
+    // Only setConfigOption may execute this command and commit the matching local state.
+    if (new RegExp(`^/${INTERNAL_MODE_COMMAND}(?:\\s|$)`).test(message.trimStart())) throw new BackendRpcError(-32602);
+    if (typeof content === "string") return { message };
     const images = content.filter(b => b.type === "image").map(b => ({ type: "image", data: b.data, mimeType: b.mimeType }));
-    return { message: content.filter(b => b.type === "text").map(b => b.text).join("\n"), ...(images.length ? { images } : {}) };
+    return { message, ...(images.length ? { images } : {}) };
   }
   private startTurn(p: ProcessSession, rpcId: number, buffered: boolean, options: AcpCallOptions): Turn {
     if (p.turn) throw new Error("pi_turn_in_use");
@@ -396,13 +457,28 @@ export class PiRpcClient implements AgentBackend {
   }
   async cancel(sessionId: string): Promise<void> {
     const p = this.sessions.get(sessionId); if (!p?.alive) return;
+    this.clearUi(p, true);
     // Queue both writes now: a stalled clear_queue response must not delay abort.
     await Promise.allSettled([this.request(p, "clear_queue").promise, this.request(p, "abort").promise]);
   }
-  async respondPermission(_id: RpcId, _outcome: PermissionOutcome): Promise<void> { throw new Error("permission_unsupported"); }
-  async respondElicitation(_id: RpcId, _result: ElicitationResult): Promise<void> { throw new Error("elicitation_unsupported"); }
-  onPermissionRequest(_handler: (req: PermissionRequest) => void): () => void { return () => {}; }
-  onElicitationRequest(_handler: (req: ElicitationRequest) => void): () => void { return () => {}; }
+  async respondPermission(id: RpcId, outcome: PermissionOutcome): Promise<void> {
+    if (typeof id !== "string") return;
+    const pending = this.uiRequests.get(id);
+    if (!pending || pending.dialog.kind !== "permission") return;
+    this.uiRequests.delete(id); clearTimeout(pending.timer);
+    const result = outcome.outcome === "selected" && pending.dialog.choices.includes(outcome.optionId)
+      ? { value: outcome.optionId } : { cancelled: true };
+    await this.write(pending.process, { type: "extension_ui_response", id, ...result });
+  }
+  async respondElicitation(id: RpcId, result: ElicitationResult): Promise<void> {
+    if (typeof id !== "string") return;
+    const pending = this.uiRequests.get(id);
+    if (!pending || pending.dialog.kind !== "elicitation") return;
+    this.uiRequests.delete(id); clearTimeout(pending.timer);
+    await this.write(pending.process, { type: "extension_ui_response", id, ...encodePiAnswer(pending.dialog, result) });
+  }
+  onPermissionRequest(handler: (req: PermissionRequest) => void): () => void { this.permissions.add(handler); return () => this.permissions.delete(handler); }
+  onElicitationRequest(handler: (req: ElicitationRequest) => void): () => void { this.elicitations.add(handler); return () => this.elicitations.delete(handler); }
   onSessionUpdate(handler: (id: string, update: SessionUpdate) => void): () => void { this.updates.add(handler); return () => this.updates.delete(handler); }
   onDisconnect(handler: (reason: string, sessionId?: string) => void): () => void { this.disconnects.add(handler); return () => this.disconnects.delete(handler); }
   async forceReset(reason: string): Promise<void> {

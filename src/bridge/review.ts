@@ -3,7 +3,8 @@ import { memoryLocation, readMemoryFile, scanMemory, MAX_MEMORY_BYTES, type Memo
 import { memoryWrite, validMemoryWrite, previewMemoryWrite, type MemoryOperation } from "./memory-store.js";
 import { ReviewFiles, ReviewError, hash, reviewFail } from "./review-files.js";
 import { anchorSchema, emptyReviewState, reviewStateSchema, reviewIncrement, reviewClean, REVIEW_LIMITS, UNSAFE_DISPLAY_CONTROL_RE, type ReviewEvent } from "./review-history.js";
-import { runReviewModel } from "./review-runner.js";
+import { runPiReviewModel, runReviewModel } from "./review-runner.js";
+import type { BrainConfig } from "../config.js";
 
 export type ProposalOperation = MemoryOperation | { op: "batch"; operations: MemoryOperation[] };
 const hex = z.string().regex(/^[a-f0-9]{64}$/);
@@ -40,7 +41,9 @@ const storeSchema = z.object({ version: z.literal(1), proposals: z.array(proposa
     proposalIds: z.array(hex).max(REVIEW_LIMITS.proposals) }).strict().optional(),
 }).strict();
 type Store = z.infer<typeof storeSchema>;
-export interface ReviewOptions extends MemoryOptions { historyArchiveEnabled?: boolean; agyBinary?: string }
+export interface ReviewOptions extends MemoryOptions, Pick<BrainConfig, "agentBackend" | "piBinary" | "piModel" | "piThinking"> {
+  historyArchiveEnabled?: boolean; agyBinary?: string;
+}
 export interface ReviewModelInput { prompt: string; events: ReviewEvent[]; context: ReviewEvent[] }
 export type ReviewModel = (input: ReviewModelInput, signal: AbortSignal) => Promise<unknown>;
 export type ReviewBatchItem = { proposalId: string; digest: string };
@@ -128,7 +131,7 @@ export function reviewWarnings(operation: ProposalOperation, memory: string, sou
 }
 export class ReviewService {
   private degraded = false;
-  constructor(readonly options: ReviewOptions, private dependencies: { model?: ReviewModel; now?: () => Date; afterProposalsSaved?: () => void } = {}) {}
+  constructor(readonly options: ReviewOptions, private dependencies: { model?: ReviewModel; env?: NodeJS.ProcessEnv; now?: () => Date; afterProposalsSaved?: () => void } = {}) {}
   private now(): Date { return this.dependencies.now?.() ?? new Date(); }
   private failure(e: unknown): ReviewResult {
     const r = errorResult(e);
@@ -202,7 +205,11 @@ export class ReviewService {
       let output: unknown;
       try {
         // The production runner must finish group cleanup before resolving/rejecting.
-        output = await (this.dependencies.model ?? ((input, s) => runReviewModel(this.options.agyBinary ?? "agy", input.prompt, s)))({ prompt, events, context }, combined);
+        output = await (this.dependencies.model ?? ((input, s) => this.options.agentBackend === "pi"
+          ? runPiReviewModel(this.options.piBinary ?? "pi", input.prompt, s, {
+            env: this.dependencies.env, model: this.options.piModel, thinking: this.options.piThinking,
+          })
+          : runReviewModel(this.options.agyBinary ?? "agy", input.prompt, s, { env: this.dependencies.env })))({ prompt, events, context }, combined);
       } catch { reviewFail(timeout.aborted ? "timeout" : signal?.aborted ? "cancelled" : "model_failed"); }
       if (combined.aborted) reviewFail(timeout.aborted ? "timeout" : "cancelled");
       let candidates: z.infer<typeof candidateSchema>[];

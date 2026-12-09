@@ -23,7 +23,7 @@ test("Pi handshake, image prompt, model provider split, thinking and sanitized c
   assert.deepEqual(h.client.capabilities, PI_CAPABILITIES);
   await h.client.ensureConnected(); assert.equal(h.launches.length, 0);
   const session = await h.client.newSession(h.cwd);
-  assert.deepEqual(session.configOptions.map(o => [o.id, o.currentValue]), [["model", "provider-a/model/one"], ["thought_level", "low"]]);
+  assert.deepEqual(session.configOptions.map(o => [o.id, o.currentValue]), [["model", "provider-a/model/one"], ["thought_level", "low"], ["mode", "default"]]);
   assert.deepEqual(session.configOptions[0]!.options[0], { value: "provider-a/model/one", name: "Model One (provider-a)" });
   assert.ok(h.launches[0]!.detached); assert.ok(!h.launches[0]!.args.includes("--approve"));
   const commands = h.updates.find(e => e.update.sessionUpdate === "available_commands_update")!.update.availableCommands;
