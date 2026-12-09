@@ -22,6 +22,11 @@ export function within(path: string, root: string): boolean {
   const rel = relative(root, path);
   return rel === "" || (!rel.startsWith(".." + "/") && rel !== ".." && !isAbsolute(rel));
 }
+function validateCwdStateIsolation(raw: string, stateFile: string): void {
+  const cwd = canonicalPath(raw), states = protectedStatePaths(stateFile);
+  if (states.some(state => within(state, cwd))) throw new UiError(UiErrorCode.CwdContainsState);
+  if (isProtectedStatePath(cwd, states) || isProtectedStatePath(raw, states)) throw new UiError(UiErrorCode.CwdNotAllowed);
+}
 export function validateCwd(path: string, roots: string[], stateFile: string, home = homedir()): string {
   const cwd = canonicalPath(expandPath(path, home));
   if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new UiError(UiErrorCode.CwdNotDirectory);
@@ -79,6 +84,11 @@ const envSchema = z.object({
   KNOWLEDGE_SKILLS: z.string().trim().default(""),
   STATE_FILE: z.string().default("~/.wanda/state/state.json"),
   ALLOWED_CWD_ROOTS: z.string().default(""),
+  AGENT_BACKEND: z.enum(["agy", "pi"]).default("agy"),
+  PI_BINARY: z.string().trim().min(1).default("pi"),
+  PI_MODEL: z.string().trim().default(""),
+  PI_THINKING: z.enum(["", "off", "minimal", "low", "medium", "high", "xhigh", "max"]).default(""),
+  PI_APPROVAL_MODE: z.enum(["default", "accept-edits", "auto", "plan"]).default("default"),
   AGY_BINARY: z.string().min(1).default("agy"),
   AGY_PROCESS_PER_SESSION: z.enum(["true", "false"]).default("true"),
   GEMINI_FALLBACK_API_KEY: z.string().trim().default(""),
@@ -112,7 +122,7 @@ export function loadBrainConfig(env: NodeJS.ProcessEnv = process.env, home = hom
   const knowledgeSkills = configuredKnowledgeSkills(e.KNOWLEDGE_SKILLS, e.KNOWLEDGE_ROOT);
   const roots = e.ALLOWED_CWD_ROOTS.trim()
     ? e.ALLOWED_CWD_ROOTS.split(",").map(p => canonicalPath(expandPath(p.trim(), home))) : [canonicalPath(home)];
-  if (within(canonicalPath(stateFile), canonicalPath(defaultCwd))) throw new UiError(UiErrorCode.CwdContainsState);
+  validateCwdStateIsolation(defaultCwd, stateFile);
   if (!roots.some(root => within(canonicalPath(defaultCwd), root))) throw new Error("Default cwd is outside allowed roots");
   const knowledgeRoot = configuredKnowledgeRoot(e.KNOWLEDGE_ROOT, defaultCwd, roots, stateFile, home, options.readOnly);
   if (!options.readOnly) mkdirSync(defaultCwd, { recursive: true, mode: 0o700 });
@@ -136,6 +146,9 @@ export function sanitizeChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.P
 }
 
 export interface Config {
+  agentBackend?: "agy" | "pi"; piBinary?: string; piModel?: string;
+  piThinking?: "" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+  piApprovalMode?: "default" | "accept-edits" | "auto" | "plan";
   geminiFallbackApiKey?: string; geminiFallbackModel?: string; geminiFallbackEffort?: string;
   knowledgeRoot?: string;
   knowledgeSkills?: string[];
@@ -164,7 +177,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
   const roots = e.ALLOWED_CWD_ROOTS.trim()
     ? e.ALLOWED_CWD_ROOTS.split(",").map(p => canonicalPath(expandPath(p.trim(), home))) : [canonicalPath(home)];
   // Check isolation before any mkdir, including a state-file symlink.
-  if (within(canonicalPath(stateFile), canonicalPath(defaultCwd))) throw new UiError(UiErrorCode.CwdContainsState);
+  validateCwdStateIsolation(defaultCwd, stateFile);
   if (!roots.some(r => within(canonicalPath(defaultCwd), r))) throw new Error("默认目录不在允许范围内");
   const knowledgeRoot = configuredKnowledgeRoot(e.KNOWLEDGE_ROOT, defaultCwd, roots, stateFile, home, options.readOnly);
   if (!options.readOnly) mkdirSync(defaultCwd, { recursive: true, mode: 0o700 });
@@ -172,6 +185,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
     defaultCwd: options.readOnly && !existsSync(defaultCwd)
       ? canonicalPath(defaultCwd) : validateCwd(defaultCwd, roots, stateFile, home), stateFile,
     allowedCwdRoots: roots, agyBinary: e.AGY_BINARY,
+    agentBackend: e.AGENT_BACKEND, piBinary: e.PI_BINARY, piModel: e.PI_MODEL,
+    piThinking: e.PI_THINKING, piApprovalMode: e.PI_APPROVAL_MODE,
     geminiFallbackApiKey: e.GEMINI_FALLBACK_API_KEY || undefined,
     geminiFallbackModel: e.GEMINI_FALLBACK_MODEL, geminiFallbackEffort: e.GEMINI_FALLBACK_EFFORT,
     processPerSession: e.AGY_PROCESS_PER_SESSION === "true", cancelTimeoutMs: e.CANCEL_TIMEOUT_MS,

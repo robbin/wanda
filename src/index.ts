@@ -7,6 +7,8 @@ import { createGeminiApiTransport } from "./acp/gemini-profile.js";
 import { seedSkillManager } from "./bridge/skills.js";
 import { StdioTransport } from "./acp/transport.js";
 import { RpcAcpClient } from "./acp/client.js";
+import { PiRpcClient } from "./backend/pi-rpc-client.js";
+import { checkPiVersion } from "./backend/pi-version.js";
 import { StateStore } from "./bridge/state-store.js";
 import { CronScheduler } from "./bridge/cron.js";
 import { ReviewService } from "./bridge/review.js";
@@ -103,17 +105,18 @@ async function runBot(hooks: RuntimeHooks): Promise<void> {
   if (Number(process.versions.node.split(".")[0]) < 24) throw new Error("需要 Node.js >= 24");
   const config = loadConfig();
   registerSecret(process.env.GEMINI_API_KEY);
-  const version = await checkAgyVersion(config.agyBinary);
+  const version = config.agentBackend === "pi" ? await checkPiVersion(config.piBinary ?? "pi") : await checkAgyVersion(config.agyBinary);
   if (hooks.stopping()) return;
   seedSkillManager({ defaultCwd: config.defaultCwd, allowedRoots: config.allowedCwdRoots,
     stateFile: config.stateFile, autoSeedSkillManager: config.autoSeedSkillManager });
   const store = new StateStore(config.stateFile);
-  const client = new RpcAcpClient(() => new StdioTransport({
+  const client = config.agentBackend === "pi" ? new PiRpcClient({ binary: config.piBinary, stateFile: config.stateFile,
+    model: config.piModel, thinking: config.piThinking, startupTimeoutMs: config.startupTimeoutMs }) : new RpcAcpClient(() => new StdioTransport({
     binary: config.agyBinary,
     args: ["acp", "--disable-telemetry", ...(config.processPerSession ? ["--process-per-session"] : [])],
     cwd: config.defaultCwd,
   }), config.startupTimeoutMs);
-  const manager = new SessionManager(client, store, config, config.geminiFallbackApiKey
+  const manager = new SessionManager(client, store, config, config.agentBackend !== "pi" && config.geminiFallbackApiKey
     ? () => new RpcAcpClient(() => createGeminiApiTransport(config), config.startupTimeoutMs) : undefined);
   const review = new ReviewService({
     ...manager.memoryOptions(),
@@ -126,7 +129,7 @@ async function runBot(hooks: RuntimeHooks): Promise<void> {
   telegram.setCronScheduler(scheduler);
   const reviewAuto = new ReviewAutoScheduler(
     {
-      enabled: config.reviewAutoEnabled,
+      enabled: config.agentBackend !== "pi" && config.reviewAutoEnabled,
       intervalMinutes: config.reviewAutoIntervalMinutes,
       maxRunsPerDay: config.reviewAutoMaxRunsPerDay,
       historyArchiveEnabled: config.historyArchiveEnabled,

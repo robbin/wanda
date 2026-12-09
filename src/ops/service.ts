@@ -8,6 +8,7 @@ import { parseEnv } from "node:util";
 import { canonicalPath, loadBrainConfig, loadConfig, type Config } from "../config.js";
 import { checkBuiltinSkillManager, type BuiltinSkillManagerStatus } from "../bridge/skills.js";
 import { checkAgyVersion } from "../index.js";
+import { checkPiVersion } from "../backend/pi-version.js";
 import { validateGeminiApiProfile } from "../acp/gemini-profile.js";
 import { guardProfileDirectory, readProfileEnv, requireProfile, type ProfileLayout } from "../profiles.js";
 
@@ -439,18 +440,19 @@ export async function runService(args: string[], deps = createDependencies()): P
           else if (skillStatus.kind === "unsafe") report("WARN", "skill-manager/SKILL.md could not be safely inspected");
         }
       }
-      if (o.dryRun) output.push("Check: agy --version (deferred in doctor dry-run)");
+      const pi = c?.agentBackend === "pi", engine = pi ? "pi" : "agy", minimum = pi ? "1.8.0" : "1.5.15";
+      if (o.dryRun) output.push(pi ? "Check: pi --version (>= 1.8.0; deferred in doctor dry-run)" : "Check: agy --version (deferred in doctor dry-run)");
       else {
         try {
-          await checkAgyVersion(c?.agyBinary ?? "agy", async binary => {
+          await (pi ? checkPiVersion : checkAgyVersion)(pi ? c?.piBinary ?? "pi" : c?.agyBinary ?? "agy", async binary => {
             clean(binary);
             const executable = binary.includes("/") ? resolve(deps.repoRoot, binary) : binary;
             const result = call(executable, ["--version"]);
             if (result.code !== 0) throw new Error();
             return result.stdout;
           });
-          report("OK", "agy executable/version >= 1.5.15");
-        } catch { report("FAIL", "agy unavailable or version < 1.5.15"); }
+          report("OK", `${engine} executable/version >= ${minimum}`);
+        } catch { report("FAIL", `${engine} unavailable or version < ${minimum}`); }
       }
       report(isFile(target) ? "OK" : "WARN", "User service configuration " + (isFile(target) ? "exists" : "not installed"));
       if (o.dryRun) plan(...statusCommand);

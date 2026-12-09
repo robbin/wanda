@@ -8,49 +8,15 @@ import { configOptionSchema, elicitationSchema, permissionSchema, sessionInfoSch
   type PromptResult, type RpcId, type SessionInfo, type SessionUpdate } from "./types.js";
 export type { AcpConfigOption } from "./types.js";
 
-export type AcpErrorKind = "overloaded" | "rate_limited" | "unknown";
-export class AcpRpcError extends Error {
-  constructor(readonly code: number, readonly kind: AcpErrorKind = "unknown") {
-    super("ACP 请求失败（错误代码 " + code + "）");
-    this.name = "AcpRpcError";
-  }
-}
-function errorKind(message: string, data: unknown): AcpErrorKind {
-  // Classification only: never retain or propagate the remote body.
-  let serialized = "";
-  try { serialized = JSON.stringify(data) ?? ""; } catch { /* Unserializable data is not diagnostic output. */ }
-  const text = message + "\n" + serialized;
-  if (/\b503\b|\bUNAVAILABLE\b|no capacity available|overloaded|service unavailable/i.test(text)) return "overloaded";
-  if (/\b429\b|\bRESOURCE_EXHAUSTED\b|rate.?limit|quota exceeded|too many requests/i.test(text)) return "rate_limited";
-  return "unknown";
-}
-
+export { BackendRpcError as AcpRpcError } from "../backend/types.js";
+export type { BackendErrorKind as AcpErrorKind, AcpCallOptions } from "../backend/types.js";
+import { AGY_CAPABILITIES, BackendRpcError as AcpRpcError, backendErrorKind as errorKind,
+  type AcpCallOptions, type AgentBackend, type CompatibleAgentBackend } from "../backend/types.js";
+export interface AcpClient extends CompatibleAgentBackend {}
 export const MAX_LATE_HANDLERS = 256;
-export interface AcpCallOptions { signal?: AbortSignal; timeoutMs?: number; resetOnTimeout?: boolean; onLateResult?: (result: unknown) => void; onSent?: () => void }
-export interface AcpClient {
-  readonly pid?: number;
-  readonly connected?: boolean;
-  ensureConnected(): Promise<void>;
-  configureBrain?(options: BrainMcpOptions): void;
-  newSession(cwd: string, options?: AcpCallOptions): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
-  resumeSession(sessionId: string, cwd: string): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
-  loadSession?(sessionId: string, cwd: string): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
-  closeSession(sessionId: string, options?: AcpCallOptions): Promise<void>;
-  listSessions(cwd?: string): Promise<SessionInfo[]>;
-  setConfigOption(sessionId: string, configId: string, value: string, options?: AcpCallOptions): Promise<AcpConfigOption[]>;
-  prompt(sessionId: string, content: string | PromptContentBlock[], options?: AcpCallOptions): { rpcId: number; promise: Promise<PromptResult> };
-  cancel(sessionId: string): Promise<void>;
-  respondPermission(rpcId: RpcId, outcome: PermissionOutcome): Promise<void>;
-  onSessionUpdate(handler: (sessionId: string, update: SessionUpdate) => void): () => void;
-  onPermissionRequest(handler: (req: PermissionRequest) => void): () => void;
-  onElicitationRequest(handler: (req: ElicitationRequest) => void): () => void;
-  respondElicitation(rpcId: RpcId, result: ElicitationResult): Promise<void>;
-  onDisconnect(handler: (reason: string) => void): () => void;
-  forceReset(reason: string): Promise<void>;
-  dispose(): Promise<void>;
-}
 interface Pending { resolve: (value: unknown) => void; reject: (error: Error) => void; timer?: ReturnType<typeof setInterval>; cleanup?: () => void }
-export class RpcAcpClient implements AcpClient {
+export class RpcAcpClient implements AgentBackend {
+  readonly capabilities = AGY_CAPABILITIES;
   private transport?: OwnedTransport;
   private brainMcp?: StdioMcpServer;
   configureBrain(options: BrainMcpOptions): void { this.brainMcp = buildBrainMcp(options); }
@@ -64,7 +30,7 @@ export class RpcAcpClient implements AcpClient {
   private reservedLateSlots = 0;
   private updates = new Set<(id: string, update: SessionUpdate) => void>();
   private permissions = new Set<(req: PermissionRequest) => void>();
-  private disconnects = new Set<(reason: string) => void>();
+  private disconnects = new Set<(reason: string, sessionId?: string) => void>();
   private questions = new Set<(req: ElicitationRequest) => void>();
   private unsubscribes: Array<() => void> = [];
   get pid(): number | undefined { return this.transport?.pid; }
@@ -189,7 +155,7 @@ export class RpcAcpClient implements AcpClient {
     await this.ensureConnected();
     return this.request(method, params, { ...options, timeout: options?.timeoutMs }).promise;
   }
-  async newSession(cwd: string, options?: AcpCallOptions) { return sessionSchema.parse(await this.call("session/new", { cwd, mcpServers: this.mcpServers() }, options)); }
+  async newSession(cwd: string, options?: AcpCallOptions & { ephemeral?: boolean }) { return sessionSchema.parse(await this.call("session/new", { cwd, mcpServers: this.mcpServers() }, options)); }
   private async restoreSession(method: "session/load" | "session/resume", sessionId: string, cwd: string) {
     const result = await this.call(method, { sessionId, cwd, mcpServers: this.mcpServers() });
     // ACP restore may omit sessionId; the requested id remains authoritative.
@@ -227,7 +193,7 @@ export class RpcAcpClient implements AcpClient {
   }
   onSessionUpdate(handler: (id: string, update: SessionUpdate) => void): () => void { this.updates.add(handler); return () => this.updates.delete(handler); }
   onPermissionRequest(handler: (req: PermissionRequest) => void): () => void { this.permissions.add(handler); return () => this.permissions.delete(handler); }
-  onDisconnect(handler: (reason: string) => void): () => void { this.disconnects.add(handler); return () => this.disconnects.delete(handler); }
+  onDisconnect(handler: (reason: string, sessionId?: string) => void): () => void { this.disconnects.add(handler); return () => this.disconnects.delete(handler); }
   forceReset(reason: string): Promise<void> {
     this.lateHandlers.clear();
     const old = this.transport;

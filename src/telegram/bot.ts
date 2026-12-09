@@ -1099,6 +1099,7 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
     } finally { if (!parentFlight) inFlightSkillSends.delete(flight); }
   };
   bot.command("review", safe(async ctx => {
+    if (manager.backendKind() === "pi") { await reply(ctx, ct(ctx, "backendFeatureDeferred")); return; }
     const parts = argument(ctx).split(/\s+/).filter(Boolean), action = parts[0]?.toLowerCase() ?? "list", id = parts[1] ?? "";
     if (!(action === "list" && parts.length <= 1 || action === "run" && parts.length === 1 ||
       action === "show" && parts.length === 2 || action === "approve" && (parts.length === 2 || parts.length === 3) ||
@@ -1451,15 +1452,21 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
   bot.command("compact", safe(async ctx => {
     manager.userInput(key(ctx)); await flushInbound(key(ctx));
     const arg = argument(ctx);
-    await manager.prompt(key(ctx), "/compact" + (arg ? " " + arg : ""));
+    const result = await manager.compact(key(ctx), arg || undefined);
+    if (result) await reply(ctx, ct(ctx, "compactDone") +
+      (result.tokensBefore !== undefined || result.estimatedTokensAfter !== undefined ? "\n" + ct(ctx, "compactTokens", {
+        before: result.tokensBefore ?? "?", after: result.estimatedTokensAfter ?? "?",
+      }) : ""));
   }));
   bot.command("usage", safe(async ctx => {
+    if (manager.backendKind() === "pi") { await reply(ctx, ct(ctx, "backendFeatureDeferred")); return; }
     // Manual queries and quota probes share the same subscription-only process.
     const result = await sharedUsage();
     await reply(ctx, formatUsageResult(result, manager.locale(key(ctx))) +
       (manager.activeProvider() === "gemini_api" ? "\n\n" + ct(ctx, "providerUsageHint") : ""));
   }));
   bot.command("provider", safe(async ctx => {
+    if (!manager.backendCapabilities().providerFallback) { await reply(ctx, ct(ctx, "backendFeatureDeferred")); return; }
     const chatKey = key(ctx), arg = argument(ctx);
     if (arg) {
       const provider = parseProviderArgument(arg);
@@ -1596,12 +1603,27 @@ export function createTelegramBot(config: Pick<Config, "token" | "allowedIds"> &
         await reply(ctx, ct(ctx, "configSet", { id, value: matches[0]!.value, next: manager.snapshot(chatKey).turn ? ct(ctx, "nextTurn") : "" })); return;
       }
       const keyboard = new InlineKeyboard(), choices = new Map<string, { id: string; value: string }>();
-      option.options.forEach((o, index) => {
+      let visible = option.options, filterHint = false;
+      if (command === "model") {
+        if (arg) visible = matches;
+        else if (option.options.length > 20) {
+          const provider = option.currentValue.split("/")[0];
+          const local = option.options.filter(o => o.value.startsWith(provider + "/"));
+          visible = local.length ? local : option.options;
+          // Keep the active model discoverable even when its provider has >20 models.
+          visible = [...visible].sort((a, b) => Number(b.value === option.currentValue) - Number(a.value === option.currentValue));
+          filterHint = true;
+        }
+        filterHint ||= visible.length > 20;
+        visible = visible.slice(0, 20);
+      }
+      visible.forEach((o, index) => {
         const data = prefix + ":" + (command === "model" ? index : o.value);
         if (Buffer.byteLength(data) > 64) return;
         choices.set(data, { id, value: o.value }); keyboard.text(redact(o.name, manager.locale(chatKey)).slice(0, 100), data).row();
       });
-      const messageId = await reply(ctx, (arg ? ct(ctx, "noMatch") : "") + ct(ctx, "configCurrent", { id, value: option.currentValue }), keyboard);
+      const messageId = await reply(ctx, (arg && matches.length === 0 ? ct(ctx, "noMatch") : "") + ct(ctx, "configCurrent", { id, value: option.currentValue }) +
+        (filterHint ? "\n" + ct(ctx, "modelFilterHint") : ""), keyboard);
       if (epoch !== providerEpoch) { await removeProviderButtons(chatKey, messageId); return; }
       menus.set(chatKey, { messageId, expires: Date.now() + MENU_TTL, version: s.version, sessionId: s.state.activeSessionId, choices });
     }));

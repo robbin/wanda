@@ -7,6 +7,7 @@ export function resolveLocale(languageCode?: string, preference: LocalePreferenc
 }
 
 export enum UiErrorCode {
+  BackendChanged = "backendChanged", SteerNotDelivered = "steerNotDelivered", SteerUncertain = "steerUncertain", CompactBusy = "compactBusy",
   ProviderUnavailable = "providerUnavailable", ProviderSwitching = "providerSwitching", ProviderChanged = "providerChanged",
   CwdNotDirectory = "cwdNotDirectory", CwdNotAllowed = "cwdNotAllowed", CwdContainsState = "cwdContainsState",
   TaskRunning = "taskRunning", ResumeWhileRunning = "resumeWhileRunning", Canceling = "cancelingError",
@@ -24,6 +25,15 @@ export type CardStatus = { code: "reset" | "ended" | "cancelled" | "closed" | "s
 
 // Identical key sets are checked by TypeScript; placeholders are interpolated once, never recursively.
 const en = {
+  backendChanged: "This session belongs to a different backend. Use /sessions or /new.",
+  steerNotDelivered: "Your steering message was not delivered. Check the session before retrying.",
+  steerUncertain: "Delivery could not be confirmed. Do not resend automatically; check the conversation first.",
+  compactBusy: "A task is running. Wait for it to finish or use /cancel before /compact.",
+  compactDone: "Context compacted.",
+  compactTokens: "Tokens: {before} → {after} (estimated)",
+  modelFilterHint: "Showing up to 20 models. Use /model <keyword> to narrow the list.",
+  backendFeatureDeferred: "This feature is not available for the Pi backend yet.",
+
   providerUnavailable: "Gemini API fallback is not configured. Set GEMINI_FALLBACK_API_KEY on the host; never send a key in chat.",
   providerSwitching: "A provider switch is in progress. Please wait and try again.",
   providerChanged: "The provider or conversation has changed. Reopen /provider or send a new message.",
@@ -326,6 +336,15 @@ const en = {
 } as const;
 export type MessageKey = keyof typeof en;
 const zh: Record<MessageKey, string> = {
+  backendChanged: "该会话属于另一后端，请用 /sessions 选择或 /new 新建。",
+  steerNotDelivered: "插话消息未送达，请检查会话状态后再重试。",
+  steerUncertain: "无法确认插话是否送达。请先检查对话，不要自动重复发送。",
+  compactBusy: "任务仍在运行，请等待结束或先 /cancel，再 /compact。",
+  compactDone: "已压缩上下文。",
+  compactTokens: "Tokens：{before} → {after}（估算）",
+  modelFilterHint: "最多展示 20 个模型，请用 /model <关键词> 缩小范围。",
+  backendFeatureDeferred: "Pi 后端暂未开放此功能。",
+
   providerUnavailable: "未配置 Gemini API 回退。请在宿主机设置 GEMINI_FALLBACK_API_KEY，切勿在聊天中发送密钥。",
   providerSwitching: "正在切换前台模式，请稍候再试。",
   providerChanged: "前台模式或会话状态已改变，请重新打开 /provider 或发送新消息。",

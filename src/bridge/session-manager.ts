@@ -2,9 +2,10 @@ import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { basename } from "node:path";
 import { parentChatKey, parseChatKey } from "../telegram/topics.js";
-import { AcpRpcError, type AcpClient, type AcpConfigOption } from "../acp/client.js";
+import { AcpRpcError, type AcpConfigOption } from "../acp/client.js";
+import { AGY_CAPABILITIES, type AgentBackendKind, type CompactResult, type CompatibleAgentBackend } from "../backend/types.js";
 import { sessionSchema } from "../acp/types.js";
-import type { ContextUsage, ElicitationRequest, ElicitationResult, PermissionRequest, PromptContentBlock, SessionInfo, SessionUpdate } from "../acp/types.js";
+import type { ContextUsage, ElicitationRequest, ElicitationResult, PermissionRequest, PromptContentBlock, PromptResult, RpcId, SessionInfo, SessionUpdate } from "../acp/types.js";
 import { Watch } from "../acp/watch.js";
 import { canonicalPath, validateCwd, type Config } from "../config.js";
 import { redact, log } from "../logger.js";
@@ -187,9 +188,10 @@ export class SessionManager {
   private openingSessions = 0;
   private resumingSessions = new Map<string, string>();
   private sessionProviders = new WeakMap<SessionInfo, FrontendProvider>();
+  private sessionBackends = new WeakMap<SessionInfo, AgentBackendKind>();
   private earlyMetadata = new Map<string, Map<string, SessionUpdate>>();
   private listeners = new Set<(event: BridgeEvent) => void>();
-  private clientSubscriptions = new Map<AcpClient, Array<() => void>>();
+  private clientSubscriptions = new Map<CompatibleAgentBackend, Array<() => void>>();
   private watch: Watch;
   private recovery: Recovery;
   private asyncOutput: AsyncOutputBuffer;
@@ -200,9 +202,9 @@ export class SessionManager {
   private failedInputs = new Map<string, FailedInput>();
   private failedInputTimer?: ReturnType<typeof setInterval>;
   private nextInputRevision = 0;
-  private apiClient?: AcpClient;
-  get client(): AcpClient { return this.provider === "gemini_api" ? this.getApiClient() : this.subscriptionClient; }
-  private getApiClient(): AcpClient {
+  private apiClient?: CompatibleAgentBackend;
+  get client(): CompatibleAgentBackend { return this.provider === "gemini_api" ? this.getApiClient() : this.subscriptionClient; }
+  private getApiClient(): CompatibleAgentBackend {
     if (!this.apiClient) {
       if (!this.apiClientFactory || !this.config.geminiFallbackApiKey) throw new UiError(UiErrorCode.ProviderUnavailable);
       this.apiClient = this.apiClientFactory();
@@ -219,11 +221,13 @@ export class SessionManager {
     try { await client.dispose(); } finally { this.apiClient = undefined; }
   }
   activeProvider(): FrontendProvider { return this.provider; }
-  constructor(readonly subscriptionClient: AcpClient, private store: StateStore,
+  backendKind(): AgentBackendKind { return (this.subscriptionClient.capabilities ?? AGY_CAPABILITIES).kind; }
+  backendCapabilities() { return this.subscriptionClient.capabilities ?? AGY_CAPABILITIES; }
+  constructor(readonly subscriptionClient: CompatibleAgentBackend, private store: StateStore,
     private config: Pick<Config, "knowledgeRoot" | "knowledgeSkills" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "locale" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "skillNudgeMinTools" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort">> & RecoveryOptions & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean },
-    private apiClientFactory?: () => AcpClient) {
+    private apiClientFactory?: () => CompatibleAgentBackend) {
     this.provider = store.activeProvider();
-    if (this.provider === "gemini_api" && (!config.geminiFallbackApiKey || !apiClientFactory)) {
+    if (this.provider === "gemini_api" && (!this.backendCapabilities().providerFallback || !config.geminiFallbackApiKey || !apiClientFactory)) {
       this.provider = "subscription"; store.setActiveProvider(this.provider); log("provider_fallback_key_missing");
     }
     this.sessionInstructionsEnabled = config.sessionInstructions ?? true;
@@ -252,21 +256,26 @@ export class SessionManager {
     this.watch = new Watch({ cancelTimeoutMs: config.cancelTimeoutMs, quietNoticeMs: config.quietNoticeMs,
       stallTimeoutMs: config.stallRecoveryEnabled === true ? config.stallTimeoutMs ?? 300_000 : 0,
       onStall: id => { const match = this.findSession(id); if (match) this.recovery.stall(match[0], id); },
-      onTimeout: () => {
-        for (const [key, r] of this.runtimes) this.recovery.invalidate(key, r.state.activeSessionId, true);
-        void this.client.forceReset("cancel_timeout").catch(() => {});
+      onTimeout: id => {
+        if (this.backendKind() === "pi") {
+          this.backendDisconnected(this.client, "cancel_timeout", id);
+          void this.client.closeSession(id).catch(() => {});
+        } else {
+          for (const [key, r] of this.runtimes) this.recovery.invalidate(key, r.state.activeSessionId, true);
+          void this.client.forceReset("cancel_timeout").catch(() => {});
+        }
       },
       onQuiet: id => { const match = this.findSession(id); if (match) this.emit({ kind: "notice", chatKey: match[0],
         code: config.stallRecoveryEnabled === true ? "quietRecoveryNotice" : "quietNotice" }); },
     });
     this.watch.start();
     this.attachClient(subscriptionClient);
-    if (config.geminiFallbackApiKey) {
+    if (this.backendCapabilities().providerFallback && config.geminiFallbackApiKey) {
       this.failedInputTimer = setInterval(() => this.pruneFailedInputs(), 60_000);
       this.failedInputTimer.unref();
     }
   }
-  private attachClient(client: AcpClient): void {
+  private attachClient(client: CompatibleAgentBackend): void {
     this.clientSubscriptions.set(client, [
       client.onSessionUpdate((id, update) => {
         if (this.stopping) return;
@@ -311,29 +320,35 @@ export class SessionManager {
           void client.respondElicitation(req.rpcId, { action: "decline" }).catch(() => {});
         else this.question(req);
       }),
-      client.onDisconnect(reason => {
-        log("backend_reset");
-        if (client === this.subscriptionClient) {
-          for (const run of this.isolated.values()) run.abort("error");
-          for (const run of this.isolatedPending) run.abort("error");
-        }
-        if (client !== this.client) return;
-        this.earlyMetadata.clear();
-        for (const [chatKey, r] of this.runtimes) {
-          if (!this.stopping) this.asyncOutput.flush(chatKey);
-          this.asyncOutput.resetSession(chatKey);
-          this.recovery.invalidate(chatKey, r.state.activeSessionId, !this.stopping);
-          r.loaded = false; r.options = []; r.version++; this.clearMetadata(r);
-          this.invalidateQuestions(chatKey, { code: "reset" }, false);
-          this.invalidateApprovals(chatKey, { code: "reset" }, false);
-          r.tracker.abort();
-          if (!this.stopping) this.emit({ kind: "notice", chatKey, code: reason === "authentication_required"
-            ? "authNotice" : reason === "cancel_timeout" ? "cancelTimeoutNotice" : "resetNotice" });
-        }
-      }),
+      client.onDisconnect((reason, sessionId) => this.backendDisconnected(client, reason, sessionId)),
     ]);
   }
+  private backendDisconnected(client: CompatibleAgentBackend, reason: string, sessionId?: string): void {
+    log("backend_reset");
+    if (client === this.subscriptionClient) {
+      if (sessionId) this.isolated.get(sessionId)?.abort("error");
+      else {
+        for (const run of this.isolated.values()) run.abort("error");
+        for (const run of this.isolatedPending) run.abort("error");
+      }
+    }
+    if (client !== this.client) return;
+    if (sessionId) this.earlyMetadata.delete(sessionId); else this.earlyMetadata.clear();
+    for (const [chatKey, r] of this.runtimes) {
+      if (sessionId && r.state.activeSessionId !== sessionId) continue;
+      if (!this.stopping) this.asyncOutput.flush(chatKey);
+      this.asyncOutput.resetSession(chatKey);
+      this.recovery.invalidate(chatKey, r.state.activeSessionId, !this.stopping);
+      r.loaded = false; r.options = []; r.version++; this.clearMetadata(r);
+      this.invalidateQuestions(chatKey, { code: "reset" }, false);
+      this.invalidateApprovals(chatKey, { code: "reset" }, false);
+      r.tracker.abort();
+      if (!this.stopping) this.emit({ kind: "notice", chatKey, code: reason === "authentication_required"
+        ? "authNotice" : reason === "cancel_timeout" ? "cancelTimeoutNotice" : "resetNotice" });
+    }
+  }
   switchProvider(provider: FrontendProvider): Promise<boolean> {
+    if (!this.backendCapabilities().providerFallback) return Promise.reject(new UiError(UiErrorCode.ProviderUnavailable));
     if (this.stopping) return Promise.reject(new UiError(UiErrorCode.Stopping));
     if (this.switching) return Promise.reject(new UiError(UiErrorCode.ProviderSwitching));
     if (provider === this.provider) return Promise.resolve(false);
@@ -379,7 +394,7 @@ export class SessionManager {
     void job.finally(() => { if (this.switching === job) this.switching = undefined; }).catch(() => {});
     return job;
   }
-  private async closeProviderSession(client: AcpClient, id: string): Promise<void> {
+  private async closeProviderSession(client: CompatibleAgentBackend, id: string): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
@@ -394,7 +409,7 @@ export class SessionManager {
   }
   isRateLimitCurrent(chatKey: string, revision: number): boolean {
     const r = this.runtimes.get(chatKey);
-    return !this.stopping && !this.switching && this.provider === "subscription" && !!this.config.geminiFallbackApiKey &&
+    return this.backendCapabilities().providerFallback && !this.stopping && !this.switching && this.provider === "subscription" && !!this.config.geminiFallbackApiKey &&
       !!r && r.inputRevision === revision && r.rateLimitRevision === revision && !r.tracker.activeTurn;
   }
   canRetryLastFailed(chatKey: string): boolean {
@@ -447,7 +462,7 @@ export class SessionManager {
         this.recovery.settled(chatKey, turn, outcome);
         this.archive(chatKey, "assistant", outcome === "completed" ? "message" : "partial", extractOutboundFiles(extractSkillProposalDirectives(turnText(turn)).text).text, turn.sessionId, origin);
         this.emit({ kind: "turn-end", chatKey, turn, outcome });
-        if (origin === "interactive" && this.provider === "subscription" && this.config.geminiFallbackApiKey &&
+        if (this.backendCapabilities().providerFallback && origin === "interactive" && this.provider === "subscription" && this.config.geminiFallbackApiKey &&
           turn.failureKind === "rate_limited" && !turn.canceling && !this.stopping) {
           const input = r!.turnInput;
           if (!hadToolCalls && turn.steerCount === 0 && input?.revision === r!.inputRevision) {
@@ -607,6 +622,12 @@ export class SessionManager {
   private async ensure(r: Runtime, chatKey: string, gen: number): Promise<void> {
     this.checkGeneration(chatKey, gen);
     await this.client.ensureConnected(); this.checkGeneration(chatKey, gen);
+    if (r.state.activeSessionId && (r.state.activeSessionBackend ?? "agy") !== this.backendKind()) {
+      delete r.state.activeSessionId; delete r.state.activeSessionCwd; delete r.state.activeSessionBackend;
+      delete r.state.activeSessionProvider; delete r.state.sessionInstructionsPending;
+      r.handoffPending = undefined; r.loaded = false; r.options = []; r.version++; this.clearMetadata(r);
+      this.save(chatKey, r);
+    }
     if ((r.state.activeSessionProvider ?? "subscription") !== this.provider) {
       r.handoffPending ??= { fromProvider: r.state.activeSessionProvider ?? "subscription", previousSessionId: r.state.activeSessionId };
       delete r.state.activeSessionId; r.loaded = false;
@@ -646,6 +667,7 @@ export class SessionManager {
   private async adopt(chatKey: string, r: Runtime, session: { sessionId: string; configOptions: AcpConfigOption[] }, cwd: string, isNew: boolean, gen: number): Promise<void> {
     this.checkGeneration(chatKey, gen);
     r.state.activeSessionId = session.sessionId; r.state.activeSessionCwd = cwd; r.state.activeSessionProvider = this.provider;
+    r.state.activeSessionBackend = this.backendKind();
     if (isNew && this.sessionInstructionsEnabled) r.state.sessionInstructionsPending = true;
     r.options = session.configOptions; r.version++;
     // Keep history replay gated until the entire open operation (including preferences) completes.
@@ -677,7 +699,7 @@ export class SessionManager {
     return this.guarded(chatKey, async gen => {
       const r = this.runtime(chatKey);
       await this.ensure(r, chatKey, gen); this.checkGeneration(chatKey, gen);
-      this.startPrompt(chatKey, r, content, { archiveText, explicitSkill });
+      await this.dispatchPrompt(chatKey, r, content, { archiveText, explicitSkill });
     }, undefined);
   }
   promptSkillDraft(chatKey: string, expectedSessionId: string, prompt: string, archiveText: string): Promise<"started" | "busy" | "expired"> {
@@ -711,7 +733,7 @@ export class SessionManager {
     if (!r.tracker.activeTurn) {
       // Cache only bounded user input, never injected instructions/history or automatic continuations.
       const bytes = typeof inputContent === "string" ? Buffer.byteLength(inputContent) : Buffer.byteLength(JSON.stringify(inputContent));
-      r.turnInput = this.provider === "subscription" && !!this.config.geminiFallbackApiKey && archive &&
+      r.turnInput = this.backendCapabilities().providerFallback && this.provider === "subscription" && !!this.config.geminiFallbackApiKey && archive &&
         (options?.origin ?? "interactive") === "interactive" && bytes <= 10 * 1024 * 1024
         ? { content: inputContent, archiveText, explicitSkill: options?.explicitSkill, revision: r.inputRevision, expiresAt: Date.now() + 15 * 60_000 } : undefined;
     }
@@ -754,7 +776,7 @@ export class SessionManager {
     const releaseInstructions = () => {
       if (instructionToken && r.instructionsInFlight === instructionToken) r.instructionsInFlight = undefined;
     };
-    let request: ReturnType<AcpClient["prompt"]>;
+    let request: ReturnType<CompatibleAgentBackend["prompt"]>;
     try {
       request = this.client.prompt(sessionId, content, { onSent: () => {
         // Resuming the same session id still requires a fresh epoch. Deleted chats
@@ -770,25 +792,70 @@ export class SessionManager {
         clearPendingSkills();
       } });
     } catch (error) { releaseInstructions(); clearPendingSkills(); throw error; }
-    const { rpcId, promise } = request;
     if (archive) this.archive(chatKey, "user", "message", archiveText, undefined, origin);
+    return this.trackPrompt(chatKey, r, request, options?.explicitSkill, () => { releaseInstructions(); clearPendingSkills(); });
+  }
+  private trackPrompt(chatKey: string, r: Runtime, request: { rpcId: RpcId; promise: Promise<PromptResult> },
+    explicitSkill?: string, onFailure?: () => void): ActiveTurn {
+    const { rpcId, promise } = request;
     const turn = r.tracker.register(r.state.activeSessionId!, rpcId);
-    if (options?.explicitSkill) r.tracker.recordSkills([options.explicitSkill], true);
+    if (explicitSkill) r.tracker.recordSkills([explicitSkill], true);
     this.watch.activity(r.state.activeSessionId!, this.busy(r));
     void promise.then(result => {
       // Do not let a late response from a reset/closed turn repopulate usage.
       if (r.tracker.activeTurn === turn && result.usage !== undefined) r.lastTurnUsage = result.usage;
-      const rateLimited = r.tracker.activeTurn === turn && this.provider === "subscription" && !!this.config.geminiFallbackApiKey &&
+      const rateLimited = this.backendCapabilities().providerFallback && r.tracker.activeTurn === turn && this.provider === "subscription" && !!this.config.geminiFallbackApiKey &&
         result.stopReason === "end_turn" && isExecutorRateLimit(turnText(turn));
       if (rateLimited) turn.failureKind = "rate_limited";
       r.tracker.settle(rpcId, rateLimited, result.stopReason === "cancelled");
     }, error => {
-      releaseInstructions(); // Keep durable pending on an unacknowledged write failure.
-      clearPendingSkills(); // Also covers clients that fail before a write acknowledgement.
+      onFailure?.();
       if (r.tracker.activeTurn === turn && error instanceof AcpRpcError) turn.failureKind = error.kind;
       r.tracker.settle(rpcId, true);
     });
     return turn;
+  }
+
+  private async dispatchPrompt(chatKey: string, r: Runtime, content: string | PromptContentBlock[],
+    options?: { injectInstructions?: boolean; archive?: boolean; archiveText?: string; explicitSkill?: string }): Promise<void> {
+    const previous = r.tracker.activeTurn;
+    if (!previous || !this.client.steer) { this.startPrompt(chatKey, r, content, options); return; }
+    if (previous.canceling) throw new UiError(UiErrorCode.Canceling);
+    const gen = this.generation(chatKey), epoch = r.sessionEpoch;
+    const result = await this.client.steer(r.state.activeSessionId!, content);
+    this.checkGeneration(chatKey, gen);
+    if (result.status === "not_delivered") throw new UiError(UiErrorCode.SteerNotDelivered);
+    if (result.status === "possibly_delivered") throw new UiError(UiErrorCode.SteerUncertain);
+    if (options?.archive !== false && !(typeof content === "string" && /^\s*\//.test(content))) {
+      const images = typeof content === "string" ? 0 : content.filter(b => b.type === "image").length;
+      const text = typeof content === "string" ? content : content.filter(b => b.type === "text").map(b => b.text).join("\n");
+      this.archive(chatKey, "user", "message", options?.archiveText ??
+        [images ? `[${images} image(s)]` : "", text].filter(Boolean).join("\n"));
+    }
+    if (result.disposition === "started") {
+      if (!r.loaded || r.sessionEpoch !== epoch) throw new UiError(UiErrorCode.SteerUncertain);
+      if (result.rpcId === undefined || !result.promise) throw new UiError(UiErrorCode.SteerUncertain);
+      this.trackPrompt(chatKey, r, { rpcId: result.rpcId, promise: result.promise }, options?.explicitSkill);
+    } else if (r.tracker.activeTurn === previous) {
+      previous.steerCount++;
+      if (options?.explicitSkill) r.tracker.recordSkills([options.explicitSkill], true);
+      this.watch.activity(previous.sessionId, this.busy(r));
+      this.emit({ kind: "turn-update", chatKey, turn: previous });
+    }
+  }
+  compact(chatKey: string, instructions?: string): Promise<CompactResult | undefined> {
+    this.userInput(chatKey);
+    return this.guarded(chatKey, async gen => {
+      const r = this.runtime(chatKey);
+      await this.ensure(r, chatKey, gen); this.checkGeneration(chatKey, gen);
+      if (this.backendKind() === "pi") {
+        if (r.tracker.activeTurn) throw new UiError(UiErrorCode.CompactBusy);
+        if (!this.client.compact) throw new UiError(UiErrorCode.UnsupportedOption);
+        return this.client.compact(r.state.activeSessionId!, instructions);
+      }
+      this.startPrompt(chatKey, r, "/compact" + (instructions ? " " + instructions : ""));
+      return undefined;
+    }, undefined);
   }
   async listNativeCommands(chatKey: string): Promise<AvailableCommand[]> {
     // Read-only, including during a turn: never invalidate guarded recovery.
@@ -800,6 +867,8 @@ export class SessionManager {
   nativeCommand(chatKey: string, text: string): Promise<boolean> {
     const name = /^\/([A-Za-z][A-Za-z0-9_-]*)(?:\s|$)/.exec(text)?.[1];
     if (!name || RESERVED_COMMANDS.has(name.toLowerCase())) return Promise.resolve(false);
+    if (name.toLowerCase() === "compact" && this.backendKind() === "pi")
+      return this.compact(chatKey, text.slice(name.length + 1).trim() || undefined).then(() => true);
     this.userInput(chatKey);
     return this.guarded(chatKey, async gen => {
       const r = this.runtime(chatKey); await this.ensure(r, chatKey, gen); this.checkGeneration(chatKey, gen);
@@ -808,7 +877,7 @@ export class SessionManager {
       this.checkGeneration(chatKey, gen);
       const canonical = r.availableCommands.get(lowered)?.name ?? (lowered === "compact" ? "compact" : undefined);
       if (!canonical) return false;
-      this.startPrompt(chatKey, r, "/" + canonical + text.slice(name.length + 1), { injectInstructions: false, archive: false }); return true;
+      await this.dispatchPrompt(chatKey, r, "/" + canonical + text.slice(name.length + 1), { injectInstructions: false, archive: false }); return true;
     }, false);
   }
   outboundBaseCwd(chatKey: string): string {
@@ -829,7 +898,7 @@ export class SessionManager {
       // Keep session acquisition, file placement and prompt registration in the same control transaction.
       const path = saveUpload(this.cwd(r.state.activeSessionCwd!), name, data);
       const mime = mimeType.replace(/[\x00-\x1f]/g, "").slice(0, 100);
-      this.startPrompt(chatKey, r, documentPrompt(this.locale(chatKey), path, mime, data.byteLength, caption), {
+      await this.dispatchPrompt(chatKey, r, documentPrompt(this.locale(chatKey), path, mime, data.byteLength, caption), {
         archiveText: `[file: ${basename(name.replace(/\\/g, "/"))}]` + (caption ? "\n" + caption : ""),
       });
     }, undefined);
@@ -854,7 +923,7 @@ export class SessionManager {
         ...batch.images.map(image => ({ type: "image" as const, data: image.data.toString("base64"), mimeType: image.mimeType })),
         { type: "text", text: finalText || (batch.images.length === 1 ? t(locale, "imagePrompt") : t(locale, "imagesPrompt", { count: batch.images.length })) },
       ] : finalText;
-      this.startPrompt(chatKey, r, content, { archiveText: [batch.text,
+      await this.dispatchPrompt(chatKey, r, content, { archiveText: [batch.text,
         batch.images.length ? batch.images.length === 1 ? "[image]" : `[${batch.images.length} images]` : "",
         ...batch.documents.map(doc => `[file: ${basename(doc.name.replace(/\\/g, "/"))}]`),
       ].filter(Boolean).join("\n") });
@@ -871,7 +940,12 @@ export class SessionManager {
     this.watch.cancel(turn.sessionId); // Arm before attempting a potentially backpressured write.
     this.invalidateApprovals(chatKey, { code: "cancelled" });
     this.invalidateQuestions(chatKey, { code: "cancelled" });
-    void this.client.cancel(turn.sessionId).catch(() => { void this.client.forceReset("cancel_failed").catch(() => {}); });
+    void this.client.cancel(turn.sessionId).catch(() => {
+      if (this.backendKind() === "pi") {
+        this.backendDisconnected(this.client, "cancel_failed", turn.sessionId);
+        void this.client.closeSession(turn.sessionId).catch(() => {});
+      } else void this.client.forceReset("cancel_failed").catch(() => {});
+    });
     await r.tracker.done;
     return true;
   }
@@ -927,20 +1001,25 @@ export class SessionManager {
     }
     this.checkGeneration(chatKey, gen);
     r.loaded = false; r.options = []; r.version++;
-    delete r.state.activeSessionId; delete r.state.activeSessionCwd; delete r.state.sessionInstructionsPending;
+    delete r.state.activeSessionId; delete r.state.activeSessionCwd; delete r.state.activeSessionBackend; delete r.state.sessionInstructionsPending;
     this.save(chatKey, r);
   }
   private isSessionInUse(chatKey: string, sessionId: string): boolean {
     const resuming = this.resumingSessions.get(sessionId);
     return (resuming !== undefined && resuming !== chatKey) ||
-      [...this.runtimes].some(([key, other]) => key !== chatKey && other.state.activeSessionId === sessionId && (other.state.activeSessionProvider ?? "subscription") === this.provider) ||
-      this.store.entries().some(([key, state]) => key !== chatKey && state.activeSessionId === sessionId && (state.activeSessionProvider ?? "subscription") === this.provider);
+      [...this.runtimes].some(([key, other]) => key !== chatKey && other.state.activeSessionId === sessionId && (other.state.activeSessionBackend ?? "agy") === this.backendKind() && (other.state.activeSessionProvider ?? "subscription") === this.provider) ||
+      this.store.entries().some(([key, state]) => key !== chatKey && state.activeSessionId === sessionId && (state.activeSessionBackend ?? "agy") === this.backendKind() && (state.activeSessionProvider ?? "subscription") === this.provider);
   }
   resumeSession(chatKey: string, session: SessionInfo): Promise<void> {
     this.userInput(chatKey);
     return this.guarded(chatKey, async gen => {
       const r = this.runtime(chatKey);
       if (r.tracker.activeTurn) throw new UiError(UiErrorCode.ResumeWhileRunning);
+      const sourceBackend = this.sessionBackends.get(session);
+      if ((sourceBackend !== undefined && sourceBackend !== this.backendKind()) ||
+        (sourceBackend === undefined && this.store.entries().some(([, state]) =>
+          state.activeSessionId === session.sessionId && (state.activeSessionBackend ?? "agy") !== this.backendKind())))
+        throw new UiError(UiErrorCode.BackendChanged);
       const source = this.sessionProviders.get(session);
       if (source !== undefined && source !== this.provider) throw new UiError(UiErrorCode.ProviderChanged);
       // Old subscription callers may supply an ID directly. API/unowned cross-provider
@@ -961,8 +1040,9 @@ export class SessionManager {
     }, undefined);
   }
   private async providerSessions(cwd: string): Promise<SessionInfo[]> {
-    const provider = this.provider, sessions = await this.client.listSessions(cwd);
-    for (const session of sessions) this.sessionProviders.set(session, provider);
+    // Pi can scan all local headers cheaply; retain manager-level local-first/all selection.
+    const provider = this.provider, sessions = await this.client.listSessions(this.backendKind() === "pi" ? undefined : cwd);
+    for (const session of sessions) { this.sessionProviders.set(session, provider); this.sessionBackends.set(session, this.backendKind()); }
     return sessions;
   }
   listSessions(chatKey: string, all = false): Promise<SessionInfo[]> {
@@ -1206,7 +1286,7 @@ export class SessionManager {
         check(); cwd = this.cwd(options.cwd);
         await client.ensureConnected(); check();
         if (this.cwd(cwd) !== cwd) throw new Error("isolated_cwd_changed");
-        const session = await client.newSession(cwd, { ...rpcOptions, onLateResult: result => {
+        const session = await client.newSession(cwd, { ...rpcOptions, ephemeral: true, onLateResult: result => {
           // Cleanup only needs the id; missing/invalid optional metadata must not leak an orphan.
           const parsed = sessionSchema.pick({ sessionId: true }).safeParse(result);
           if (parsed.success) {

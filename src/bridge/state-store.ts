@@ -2,10 +2,12 @@ import { mkdirSync, chmodSync, readFileSync, writeFileSync, renameSync, lstatSyn
 import { dirname } from "node:path";
 import { z } from "zod";
 import type { Locale } from "../i18n.js";
+import type { AgentBackendKind } from "../backend/types.js";
 import { redactSecrets } from "../logger.js";
 export type FrontendProvider = "subscription" | "gemini_api";
 const providerSchema = z.enum(["subscription", "gemini_api"]);
 export interface ChatState {
+  activeSessionBackend?: AgentBackendKind;
   locale?: Locale;
   sessionInstructionsPending?: boolean;
   activeSessionId?: string; activeSessionCwd?: string; activeSessionProvider?: FrontendProvider; defaultCwd: string;
@@ -14,6 +16,7 @@ export interface ChatState {
 }
 export interface PersistedState { version: 1; activeProvider?: FrontendProvider; chats: Record<string, ChatState> }
 const chatSchema = z.object({
+  activeSessionBackend: z.enum(["agy", "pi"]).optional(),
   locale: z.enum(["zh", "en"]).optional(),
   sessionInstructionsPending: z.boolean().optional(),
   activeSessionProvider: providerSchema.optional(),
