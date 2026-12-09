@@ -36,14 +36,14 @@ Wanda 用 `-e` 追加极薄零依赖扩展（`src/backend/pi-extension.ts` → `
 
 `PI_APPROVAL_MODE` 默认 `default`，由 Wanda 扩展执行，绝不传 `--approve`。Wanda 内部向子进程传递 `WANDA_PI_APPROVAL_MODE`，ephemeral 任务另传 `WANDA_PI_ISOLATED=1`；先清除继承值及 `WANDA_PI_BRAIN_MCP`，再按会话生成，它们不是用户 dotenv 配置项。`/mode` 与已保存偏好通过 `wanda-internal-mode` 设置；此命令从原生命令发现、`/commands`、Telegram 菜单与普通命令转发中隐藏。普通 `prompt` 和 `steer` 还在发送前明确拒绝该内部命令，仅受控的 `setConfigOption` 模式设置路径可发送。
 
-已识别只读工具包括原生 `read/grep/find/ls` 及 Pi MCP 精确全名 `mcp__wanda_brain__memory_read`、`mcp__wanda_brain__session_search`、`mcp__wanda_brain__knowledge_search`。Pi 将服务名中的 `-` 归一为 `_`（`wanda-brain` → `wanda_brain`），不按后缀或裸工具名宽松匹配。`mcp__wanda_brain__memory_write` 不属只读；未知工具与看似只读的 `bash` 均不推断为安全。
+已识别免审只读/编排工具包括原生 `read/grep/find/ls`、`codemode`/`tool_search`（QuickJS 沙箱／工具发现，无直接 FS/OS/网络权限，所有嵌套 `tools.<name>()` 仍会重新进入 `tool_call` 逐项校验）及 Pi MCP 精确全名 `mcp__wanda_brain__memory_read`、`mcp__wanda_brain__session_search`、`mcp__wanda_brain__knowledge_search`（Pi 将 `wanda-brain` 的 `-` 归一为 `_`，不按后缀宽松匹配）。`mcp__wanda_brain__memory_write` 与未知工具不属只读。
 
-| 交互模式 | 已识别只读 | `write` / `edit` | `bash`、`memory_write`、未知工具 |
-| --- | --- | --- | --- |
-| `default` | 放行 | 审批 | 审批 |
-| `accept-edits` | 放行 | 放行 | 审批 |
-| `auto` | 放行 | 放行 | 放行 |
-| `plan` | 放行 | 拒绝 | 拒绝 |
+| 交互模式 | 只读与 `codemode`/`tool_search` | 普通 `write`/`edit` | 普通 `bash` | 敏感写入 / 破坏性或敏感 `bash` / `memory_write` | 未知工具 |
+| --- | --- | --- | --- | --- | --- |
+| `default` | 放行 | 放行 | 放行 | 仅单次审批 | 审批 |
+| `accept-edits` | 放行 | 放行 | 审批 | 仅单次审批 | 审批 |
+| `auto` | 放行 | 放行 | 放行 | 放行 | 放行 |
+| `plan` | 放行（嵌套变更仍拒绝） | 拒绝 | 拒绝 | 拒绝 | 拒绝 |
 
 审批卡片提供 `allow_once` 和 `deny`，适用工具另有 `allow_session`。会话授权按工具名覆盖后续不同参数，不只针对已审阅的单次调用，须审慎选择；`memory_write` 仅可单次批准。模式切换（含重选同一模式）及会话开始/关闭清除授权。扩展以 `'[WANDA_APPROVAL] ' + JSON.stringify({ toolName, summary })` 标识审批 select，summary 仅限 `command`、`path`、`file_path`、`cwd`、`url` 自有字符串字段，不调用 getter，不序列化对象或继承字段。卡片展示有界清洗脱敏摘要，不携带任意原始输入或文件正文；含糊/敏感字段可整段遮蔽，脱敏不保证识别任意密钥。
 

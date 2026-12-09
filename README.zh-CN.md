@@ -99,7 +99,7 @@ PI_APPROVAL_MODE=default
 
 先在本机 Pi 完成认证。`PI_MODEL` 可填 `provider/modelId`；`PI_THINKING` 支持 `off|minimal|low|medium|high|xhigh|max`，留空使用 Pi 默认值。`/model` 选择 Pi provider/model；`/provider` 提供此提示，不提供 Gemini 回退；`/status` 标明后端。Pi 会话位于 `dirname(STATE_FILE)/pi-sessions`，不与 agy 会话混用。
 
-Pi Step 2 通过 `-e` 追加极薄零依赖审批/MCP 扩展，保留原扩展与 `builtin:mcp`。交互会话 `default` 对已识别只读工具免审，write/edit/bash/未知工具需审批；`accept-edits` 另放行 write/edit，`auto` 全放行，`plan` 仅放行已识别只读工具。隔离 Pi 任务的 `full` 映射 `auto`，非 auto 全部拒绝，包含读取。这不是 OS 沙箱。详见[后端参考](./docs/reference.zh-CN.md#本地-agent-后端)与 [Step 1–2 契约](./docs/agent-backend-design.md)；实现待最终验收。
+Pi 通过 `-e` 追加极薄零依赖审批/MCP 扩展，保留原扩展与 `builtin:mcp`。交互会话 `default` 贴合 Pi 原生默认体验（只读工具、`codemode`/`tool_search`、普通文件编辑与非破坏性/非敏感 `bash` 直接放行；敏感路径写入、破坏性/提权/外发/凭据类 `bash`、`memory_write` 及未知工具弹审批卡片）；`accept-edits` 对全部 `bash` 弹审批，`auto` 全放行，`plan` 仅放行只读与 `codemode`/`tool_search`（嵌套写入与命令仍拦截）。隔离 Pi 任务的 `full` 映射 `auto`，非 auto 全部拒绝，包含读取。这不是 OS 沙箱。详见[后端参考](./docs/reference.zh-CN.md#本地-agent-后端)与[设计契约](./docs/agent-backend-design.md)。
 
 ### 4. 自检与启动
 

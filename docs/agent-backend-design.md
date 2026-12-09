@@ -39,14 +39,14 @@ Step 2：极薄零依赖 Pi 扩展、Wanda MCP、审批/elicitation、只读 Rev
 - 仅非 ephemeral 会话显式加载 `<defaultCwd>/.agents/skills`（即配置 `DEFAULT_CWD`，不随当前会话 cwd 漂移）。除白名单、敏感/受保护状态路径与目录链校验外，递归有界预检整棵私有技能树：最多 4096 个节点（含根目录）、深度最多 16（根为 0），每个 `SKILL.md` 必须是 ≤128 KiB 的普通文件。任何内部符号链接、文件硬链接、特殊文件、敏感/状态路径、超预算或快照复核失败，均跳过整个可选技能目录，而非仅略过问题文件；缺失同样不加载。通过后仍传 `--skill <目录>`，Cron 临时会话不追加。预检与 Pi 重新打开路径之间不是跨进程原子操作，不能防同用户恶意替换；不改变 Pi 原生发现，也不宣称隔离全部本机技能。
 - 模式通过内部扩展命令 `wanda-internal-mode` 切换；适配器映射 `/mode` 与偏好回放。内部命令从 `/commands`、Telegram 菜单和可转发原生命令列表隐藏；普通 `prompt` / `steer` 还须在发送前明确拒绝此命令，不仅靠菜单隐藏。仅受控的 `setConfigOption` 模式设置路径可发送它。
 
-交互会话的工具分类严格匹配，未知工具不按名称猜测为只读；`bash` 即使看似只读也不免审。只读集合为原生 `read/grep/find/ls` 与 Pi MCP 精确全名 `mcp__wanda_brain__memory_read`、`mcp__wanda_brain__session_search`、`mcp__wanda_brain__knowledge_search`。Pi 将服务名 `wanda-brain` 中的 `-` 归一为 `_`，得到命名空间 `wanda_brain`；不按后缀或裸工具名宽松匹配。`mcp__wanda_brain__memory_write` 不属只读。
+交互会话的免审只读集合包括原生 `read/grep/find/ls`、QuickJS 沙箱/工具发现 `codemode/tool_search`（无直接 FS/OS/网络权限，所有嵌套 `tools.<name>()` 调用仍会重新进入 `tool_call` 逐项校验）及 Pi MCP 精确全名 `mcp__wanda_brain__memory_read`、`mcp__wanda_brain__session_search`、`mcp__wanda_brain__knowledge_search`（Pi 将 `wanda-brain` 的 `-` 归一为 `_`，不按后缀宽松匹配）。`mcp__wanda_brain__memory_write` 与未知工具不属只读。
 
-| 模式 | 已识别只读工具 | `write` / `edit` | `bash`、`memory_write` 与未知工具 |
-| --- | --- | --- | --- |
-| `default` | 免审 | 审批 | 审批 |
-| `accept-edits` | 免审 | 免审 | 审批 |
-| `auto` | 放行 | 放行 | 放行 |
-| `plan` | 放行 | 拒绝 | 拒绝 |
+| 模式 | 只读与 `codemode`/`tool_search` | 普通 `write`/`edit` | 普通 `bash` | 敏感写入 / 破坏性或敏感 `bash` / `memory_write` | 未知工具 |
+| --- | --- | --- | --- | --- | --- |
+| `default` | 放行 | 放行 | 放行 | 仅单次审批 | 审批 |
+| `accept-edits` | 放行 | 放行 | 审批 | 仅单次审批 | 审批 |
+| `auto` | 放行 | 放行 | 放行 | 放行 | 放行 |
+| `plan` | 放行（嵌套变更仍拒绝） | 拒绝 | 拒绝 | 拒绝 | 拒绝 |
 
 审批卡片提供 `allow_once`、`deny`，适用工具可另选 `allow_session`；会话授权按工具名放行，覆盖该工具后续不同参数，须审慎选择。`memory_write` 仅允许单次批准，不提供会话授权。模式切换（含重选同一模式）、会话开始/关闭清除临时授权，旧审批不能注入新授权。扩展以 `'[WANDA_APPROVAL] ' + JSON.stringify({ toolName, summary })` 作为 `select` 标题标识审批；`summary` 仅接受 `command`、`path`、`file_path`、`cwd`、`url` 白名单中的自有字符串字段，不调用 getter，不序列化对象或继承字段。卡片只显示有界清洗脱敏摘要，不携带文件正文或任意原始输入；敏感/含糊字段宁可整段遮蔽，脱敏仍不是任意密钥检测保证。
 

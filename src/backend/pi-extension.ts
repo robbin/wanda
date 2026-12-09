@@ -31,13 +31,61 @@ interface PiAPI {
 
 const READ_ONLY_TOOLS = new Set([
   "read", "grep", "find", "ls",
+  // QuickJS sandbox / tool discovery: zero direct OS/FS/network access;
+  // every nested tools.<name>() call re-enters tool_call and is checked individually.
+  "codemode", "tool_search",
   "mcp__wanda_brain__memory_read",
   "mcp__wanda_brain__session_search",
   "mcp__wanda_brain__knowledge_search",
 ]);
+const WRITE_TOOLS = new Set(["write", "edit"]);
+const SHELL_TOOLS = new Set(["bash", "powershell"]);
 const MEMORY_WRITE = "mcp__wanda_brain__memory_write";
 const SUMMARY_FIELDS = ["command", "path", "file_path", "cwd", "url"] as const;
 const REDACTED = "[REDACTED]";
+
+const SENSITIVE_PATH_PATTERN = new RegExp([
+  String.raw`(?:^|/)\.env(?:\.[^/]+)?$`,
+  String.raw`(?:^|/)\.(?:ssh|aws|gnupg|kube)(?:/|$)`,
+  String.raw`(?:^|/)(?:private/)?etc(?:/|$)`,
+  String.raw`(?:^|/)(?:auth|mcp-auth|state|cron-state|cron-deliveries|cron-kv|restart-guard|review-state|review-proposals|skill-proposals|skill-ledger|skill-usage|schedules)\.json$`,
+  String.raw`(?:^|/)\.wanda/(?:state|profiles/[^/]+/state)(?:/|$)`,
+  String.raw`(?:^|/)pi-sessions(?:/|$)`,
+  String.raw`(?:^|/)\.(?:zshrc|zprofile|zshenv|bashrc|bash_profile|profile|netrc|npmrc|pypirc)$`,
+  String.raw`(?:^|/)(?:id_rsa|id_ed25519|id_ecdsa|credentials)(?:\.[^/]+)?$`,
+  String.raw`\.(?:pem|key|p12|pfx)$`,
+].join("|"), "i");
+
+const SENSITIVE_COMMAND_PATTERNS: readonly RegExp[] = [
+  /(?:^|[;&|]\s*|\s)rm\s+(?:[^\n;&|]*\s)?-(?:[a-z]*[rf]|-(?:recursive|force))\b/i,
+  /(?:^|[;&|]\s*|\s)(?:rmdir|shred|unlink|mkfs(?:\.\w+)?|dd\s+if=|truncate)\b/i,
+  /\bdiskutil\s+erase\w*\b/i,
+  /\bfind\b[^\n;&|]*\s-delete\b/i,
+  /(?:^|[;&|]\s*|\s)(?:sudo|doas|su|chmod|chown|chgrp|launchctl|systemctl|service|kill|killall|pkill|shutdown|reboot|halt|poweroff)\b/i,
+  /\bgit\s+(?:push|reset\s+--hard|clean\s+[^\n;&|]*-f|checkout\s+--(?:\s|$)|branch\s+-D|rebase|filter-branch|filter-repo)\b/i,
+  /(?:^|[;&|]\s*|\s)(?:ssh|scp|sftp|rsync|nc|ncat|netcat)\b/i,
+  /\b(?:npm|pnpm|yarn|uv)\s+publish\b/i,
+  /\bgh\s+(?:pr|issue|release|repo|gist)\s+(?:create|delete|merge|close|edit|comment)\b/i,
+  /\b(?:curl|wget)\b[^\n;&|]*(?:-X\s*(?:POST|PUT|DELETE|PATCH)|--request(?:=|\s+)(?:POST|PUT|DELETE|PATCH)|(?:\s|^)-(?!-)[a-zA-Z]*[dFT]|--data(?:-\w+)?|--form|--upload-file|--post-(?:data|file))\b/i,
+  /\|\s*(?:sh|bash|zsh|dash|ksh|eval)\b/i,
+  /(?:^|[\s"'`=/])(?:\.env(?:\.[^/\s"'`]+)?|\.ssh\/|\.aws\/|\.gnupg\/|auth\.json|mcp-auth\.json|id_rsa|id_ed25519|schedules\.json|\/etc\/|\/private\/etc\/)/i,
+  /\bsecurity\s+find-(?:generic|internet)-password\b/i,
+];
+
+function ownString(input: unknown, field: string): string | undefined {
+  if (!isRecord(input)) return undefined;
+  const descriptor = Object.getOwnPropertyDescriptor(input, field);
+  return descriptor && "value" in descriptor && typeof descriptor.value === "string" ? descriptor.value : undefined;
+}
+function isSensitiveFilePath(value: string | undefined): boolean {
+  if (!value || !value.trim()) return true; // Fail closed when target path is missing.
+  const normalized = value.trim().replace(/\\/g, "/");
+  return SENSITIVE_PATH_PATTERN.test(normalized);
+}
+function isSensitiveCommand(value: string | undefined): boolean {
+  if (!value || !value.trim()) return true; // Fail closed when command text is missing.
+  return SENSITIVE_COMMAND_PATTERNS.some(pattern => pattern.test(value));
+}
 
 function isMode(value: unknown): value is ApprovalMode {
   return typeof value === "string" && APPROVAL_MODES.some(mode => mode === value);
@@ -138,8 +186,17 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
     }
     if (mode === "auto" || READ_ONLY_TOOLS.has(event.toolName)) return;
     if (mode === "plan") return { block: true, reason: "Blocked in plan mode (read-only)." };
-    if (mode === "accept-edits" && (event.toolName === "write" || event.toolName === "edit")) return;
-    const onceOnly = event.toolName === MEMORY_WRITE || event.toolName === "memory_write";
+    let onceOnly = event.toolName === MEMORY_WRITE || event.toolName === "memory_write";
+    if (WRITE_TOOLS.has(event.toolName)) {
+      const target = ownString(event.input, "path") ?? ownString(event.input, "file_path");
+      if (!isSensitiveFilePath(target)) return;
+      onceOnly = true;
+    } else if (SHELL_TOOLS.has(event.toolName)) {
+      const command = ownString(event.input, "command");
+      const sensitive = isSensitiveCommand(command);
+      if (mode === "default" && !sensitive) return;
+      if (sensitive) onceOnly = true;
+    }
     if (!onceOnly && sessionAllowed.has(event.toolName)) return;
     if (!ctx.hasUI) return deny();
     const requestedRevision = revision;
