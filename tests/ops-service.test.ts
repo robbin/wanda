@@ -588,9 +588,9 @@ test("quiet-if-clean rejects every other service command and duplicate doctor fl
   for (const command of ["install", "uninstall", "start", "stop", "restart", "status", "logs"]) assert.throws(() => parseArgs([command, "--quiet-if-clean"]));
   assert.throws(() => parseArgs(["doctor", "--quiet-if-clean", "--quiet-if-clean"]));
 });
-test("restart and PID reuse events are safe-log allowlisted without arbitrary fields", () => {
-  for (const event of ["restart_circuit_open", "restart_guard_state_invalid", "pid_reuse_avoided"]) {
-    const text = safeLogs(JSON.stringify({ event, pid: 42, secret: token }), 1);
+test("restart, shutdown and PID reuse events are safe-log allowlisted without arbitrary fields", () => {
+  for (const event of ["restart_circuit_open", "restart_guard_state_invalid", "pid_reuse_avoided", "shutdown_failed"]) {
+    const text = safeLogs(JSON.stringify({ event, pid: 42, secret: token, error: "raw" }), 1);
     assert.deepEqual(JSON.parse(text), { event, pid: 42 });
   }
 });

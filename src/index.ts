@@ -54,27 +54,44 @@ export async function runGuardedRuntime(run: (hooks: RuntimeHooks) => Promise<vo
   });
   let cancelStable: (() => void) | undefined, cleanup: (() => Promise<void>) | undefined;
   let cleanupPromise: Promise<void> | undefined, fatalCleanup: Promise<number> | undefined;
-  let signalled = false, terminated = false, failureCode: number | undefined;
+  let signalCleanup: Promise<void> | undefined, cancelSignalWatchdog: (() => void) | undefined;
+  let signalled = false, terminated = false, shutdownFailedLogged = false, failureCode: number | undefined;
   const clean = () => cleanupPromise ??= Promise.resolve().then(() => cleanup?.());
+  const logShutdownFailure = () => {
+    if (!shutdownFailedLogged) { shutdownFailedLogged = true; log("shutdown_failed"); }
+  };
   const terminate = (code: number) => {
     if (!terminated) { terminated = true; (options.exit ?? (code => process.exit(code)))(code); }
+  };
+  const armSignalWatchdog = () => {
+    // Watchdog covers both cleanup and run() exit after a signal; must stay referenced.
+    cancelSignalWatchdog ??= schedule(() => terminate(failureCode ?? 0), 10_000, true);
+  };
+  const startSignalShutdown = () => {
+    if (!signalled || !cleanup || signalCleanup || fatalCleanup || failureCode !== undefined) return;
+    armSignalWatchdog();
+    signalCleanup = clean().catch(() => { logShutdownFailure(); });
   };
   const fatal = (): Promise<number> => {
     if (fatalCleanup) return fatalCleanup;
     // Account before cleanup: shutdown may hang or cross the stable-window deadline.
-    cancelStable?.(); log("startup_failed");
+    cancelStable?.();
+    if (!signalled) log("startup_failed");
     const code = failureCode = signalled ? 0 : guard.failure();
     (options.setExitCode ?? (code => { process.exitCode = code; }))(code);
     fatalCleanup = (async () => {
       // This watchdog MUST stay referenced; unresolved promises do not keep Node alive.
-      const cancelExit = schedule(() => terminate(code), 10_000, true);
-      try { await clean(); } catch { /* Original fatal failure already accounted. */ }
-      finally { cancelExit(); }
+      const cancelExit = cancelSignalWatchdog ? undefined : schedule(() => terminate(code), 10_000, true);
+      try { await clean(); } catch { if (signalled) logShutdownFailure(); /* Unsignalled fatal failure already accounted. */ }
+      finally { cancelExit?.(); }
       return code;
     })();
     return fatalCleanup;
   };
-  const onSignal = () => { signalled = true; cancelStable?.(); };
+  const onSignal = () => {
+    signalled = true; cancelStable?.();
+    if (failureCode === undefined) { armSignalWatchdog(); startSignalShutdown(); }
+  };
   const onFatal = () => {
     if (failureCode !== undefined) return;
     void fatal().then(terminate);
@@ -85,14 +102,23 @@ export async function runGuardedRuntime(run: (hooks: RuntimeHooks) => Promise<vo
     await run({
       stopping: () => signalled || failureCode !== undefined,
       started: () => { if (!signalled && failureCode === undefined && !cancelStable) cancelStable = schedule(() => { guard.reset(); }, RESTART_WINDOW_MS); },
-      shutdown: callback => { cleanup = callback; },
+      shutdown: callback => { cleanup = callback; if (signalled) startSignalShutdown(); },
     });
     cancelStable?.();
-    await clean();
+    if (signalled) {
+      startSignalShutdown();
+      await (signalCleanup ?? clean().catch(() => { logShutdownFailure(); }));
+      return failureCode ?? 0;
+    }
+    if (cleanup) {
+      const cancelExit = schedule(() => terminate(failureCode ?? 0), 10_000, true);
+      try { await clean(); } finally { cancelExit(); }
+    }
     return failureCode ?? 0;
   } catch { return await fatal(); }
   finally {
     cancelStable?.();
+    cancelSignalWatchdog?.();
     events.off("SIGINT", onSignal); events.off("SIGTERM", onSignal);
     events.off("uncaughtException", onFatal); events.off("unhandledRejection", onFatal);
   }
@@ -152,6 +178,25 @@ async function runBot(hooks: RuntimeHooks): Promise<void> {
       },
     },
   );
+  await runBotLifecycle({ client, manager, telegram, scheduler, reviewAuto }, hooks);
+}
+
+export interface BotLifecycleDeps {
+  client: { ensureConnected(): Promise<unknown>; readonly pid?: number };
+  manager: { dispose(): Promise<void> };
+  telegram: {
+    bot: { isRunning(): boolean; stop(): Promise<void>; start(options?: { allowed_updates?: ReadonlyArray<"message" | "callback_query"> }): Promise<void> };
+    registerCommands(): Promise<void>;
+    abortPendingOperations(): void;
+    dispose(): Promise<void>;
+  };
+  scheduler: { start(): void; stop(): Promise<void> };
+  reviewAuto: { start(): void; stop(): Promise<void> };
+}
+
+export async function runBotLifecycle(deps: BotLifecycleDeps, hooks: RuntimeHooks): Promise<void> {
+  const { client, manager, telegram, scheduler, reviewAuto } = deps;
+  const isAbortError = (error: unknown) => error instanceof Error && error.name === "AbortError";
   let stopping: Promise<void> | undefined;
   const shutdown = () => {
     stopping ??= (async () => {
@@ -164,7 +209,10 @@ async function runBot(hooks: RuntimeHooks): Promise<void> {
         try { await scheduler.stop(); }
         finally {
           try { await manager.dispose(); }
-          finally { try { await polling; } finally { await telegram.dispose(); } }
+          finally {
+            try { await polling.catch(error => { if (!isAbortError(error)) throw error; }); }
+            finally { await telegram.dispose(); }
+          }
         }
       }
       log("stopped");
@@ -172,22 +220,16 @@ async function runBot(hooks: RuntimeHooks): Promise<void> {
     return stopping;
   };
   hooks.shutdown(shutdown);
-  const onSignal = () => { void shutdown().catch(() => { log("startup_failed"); }); };
-  process.on("SIGINT", onSignal); process.on("SIGTERM", onSignal);
-  try {
-    await client.ensureConnected(); // Cold start performs handshake only, no session.
-    if (stopping) return;
-    await telegram.registerCommands();
-    if (stopping) return;
-    scheduler.start();
-    reviewAuto.start();
-    log("started", { pid: client.pid });
-    hooks.started();
-    await telegram.bot.start({ allowed_updates: ["message", "callback_query"] });
-  } finally {
-    // The supervisor records a failure before beginning bounded cleanup.
-    process.off("SIGINT", onSignal); process.off("SIGTERM", onSignal);
-  }
+  if (hooks.stopping()) return;
+  await client.ensureConnected(); // Cold start performs handshake only, no session.
+  if (hooks.stopping() || stopping) return;
+  await telegram.registerCommands();
+  if (hooks.stopping() || stopping) return;
+  scheduler.start();
+  reviewAuto.start();
+  log("started", { pid: client.pid });
+  hooks.started();
+  await telegram.bot.start({ allowed_updates: ["message", "callback_query"] });
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   void main().then(code => { process.exitCode = code; }).catch(() => { log("startup_failed"); process.exitCode = 1; });

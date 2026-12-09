@@ -262,7 +262,7 @@ export function parseDotEnv(text: string): NodeJS.ProcessEnv {
 const logEvents = new Set(["unauthorized_blocked", "outbound_file_blocked", "topic_not_found", "bot_instructions_skipped", "memory_skipped", "memory_truncated", "history_write_failed", "mcp_mount_conflict", "mcp_mount_unavailable", "skill_seed_failed", "backend_reset", "telegram_error",
   "provider_switched", "provider_fallback_key_missing",
   "restart_circuit_open", "restart_guard_state_invalid", "pid_reuse_avoided",
-  "startup_failed", "started", "stopped", "state_invalid", "stall_detected", "stall_recovery", "cron_delivery_state_invalid", "cron_delivery_failed", "cron_delivery_uncertain", "cron_delivery_resent", "cron_delivery_discarded", "cron_config_invalid", "cron_state_invalid", "cron_run_started", "cron_run_completed",
+  "startup_failed", "shutdown_failed", "started", "stopped", "state_invalid", "stall_detected", "stall_recovery", "cron_delivery_state_invalid", "cron_delivery_failed", "cron_delivery_uncertain", "cron_delivery_resent", "cron_delivery_discarded", "cron_config_invalid", "cron_state_invalid", "cron_run_started", "cron_run_completed",
   "review_run_started", "review_run_completed", "review_run_failed", "review_state_invalid",
   "review_auto_started", "review_auto_skipped_limit", "review_auto_skipped_busy",
   "skill_proposal_state_invalid", "skill_ledger_state_invalid", "skill_usage_state_invalid",
@@ -405,7 +405,12 @@ export async function runService(args: string[], deps = createDependencies()): P
       let c: Config | undefined;
       try { c = config(); report("OK", "Configuration and STATE_FILE / DEFAULT_CWD isolation"); }
       catch { report("FAIL", "Configuration or STATE_FILE / DEFAULT_CWD isolation invalid (values suppressed)"); }
-      if (parsed?.GEMINI_FALLBACK_API_KEY?.trim()) {
+      const pi = c ? c.agentBackend === "pi" : parsed?.AGENT_BACKEND === "pi";
+      if (pi) {
+        report("OK", parsed?.GEMINI_FALLBACK_API_KEY?.trim()
+          ? "Gemini API fallback: ignored on pi backend"
+          : "Gemini API fallback: not applicable on pi backend");
+      } else if (parsed?.GEMINI_FALLBACK_API_KEY?.trim()) {
         report("OK", "Gemini API fallback: configured");
         try {
           if (!c) throw new Error();
@@ -440,11 +445,12 @@ export async function runService(args: string[], deps = createDependencies()): P
           else if (skillStatus.kind === "unsafe") report("WARN", "skill-manager/SKILL.md could not be safely inspected");
         }
       }
-      const pi = c?.agentBackend === "pi", engine = pi ? "pi" : "agy", minimum = pi ? "1.8.0" : "1.5.15";
+      const engine = pi ? "pi" : "agy", minimum = pi ? "1.8.0" : "1.5.15";
+      const binary = pi ? (c?.piBinary ?? (parsed?.PI_BINARY?.trim() || "pi")) : (c?.agyBinary ?? (parsed?.AGY_BINARY || "agy"));
       if (o.dryRun) output.push(pi ? "Check: pi --version (>= 1.8.0; deferred in doctor dry-run)" : "Check: agy --version (deferred in doctor dry-run)");
       else {
         try {
-          await (pi ? checkPiVersion : checkAgyVersion)(pi ? c?.piBinary ?? "pi" : c?.agyBinary ?? "agy", async binary => {
+          await (pi ? checkPiVersion : checkAgyVersion)(binary, async binary => {
             clean(binary);
             const executable = binary.includes("/") ? resolve(deps.repoRoot, binary) : binary;
             const result = call(executable, ["--version"]);

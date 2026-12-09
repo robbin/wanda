@@ -2,7 +2,7 @@ import { localizeRedactions, type Locale } from "./i18n.js";
 
 // Closed schema: never accept arbitrary error strings, RPC bodies or stderr.
 export type LogEvent = "unauthorized_blocked" | "outbound_file_blocked" | "topic_not_found" | "bot_instructions_skipped" | "memory_skipped" | "memory_truncated" | "history_write_failed" | "mcp_mount_conflict" | "mcp_mount_unavailable" | "skill_seed_failed" | "backend_reset" | "telegram_error" |
-  "startup_failed" | "started" | "stopped" | "state_invalid" | "stall_detected" | "stall_recovery" |
+  "startup_failed" | "shutdown_failed" | "started" | "stopped" | "state_invalid" | "stall_detected" | "stall_recovery" |
   "provider_switched" | "provider_fallback_key_missing" |
   "restart_circuit_open" | "restart_guard_state_invalid" | "pid_reuse_avoided" |
   "review_run_started" | "review_run_completed" | "review_run_failed" | "review_state_invalid" |
@@ -17,7 +17,7 @@ export function setLogStream(stream: "stdout" | "stderr"): void { logStream = st
 
 export function log(event: LogEvent, fields: { pid?: number; count?: number; attempt?: number } = {}): void {
   const line = JSON.stringify({ time: new Date().toISOString(), event,
-    ...(event === "startup_failed" ? { hint: "请检查 .env、Node.js >=24 与 agy >=1.5.15；认证失败请在宿主机终端运行 agy 或 agy acp --login。" } : {}),
+    ...(event === "startup_failed" ? { hint: "请检查 .env、Node.js >=24 与所选后端（agy >=1.5.15 或 pi >=1.8.0）；认证失败请在宿主机终端完成对应 CLI 登录。" } : {}),
     ...(typeof fields.pid === "number" ? { pid: fields.pid } : {}),
     ...(typeof fields.attempt === "number" ? { attempt: fields.attempt } : {}),
     ...(typeof fields.count === "number" ? { count: fields.count } : {}) });

@@ -4,6 +4,9 @@ import { getEventListeners } from "node:events";
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { MAX_OUTPUT_QUEUE_PER_CHAT, MAX_PENDING_DELIVERIES } from "../src/telegram/bot.js";
+import { createSkillsUi } from "../src/telegram/skills-ui.js";
+import type { TelegramUiHost } from "../src/telegram/ui-host.js";
+import type { Update } from "grammy/types";
 import { bridgeAbortSignal, type AbortSignalLike } from "../src/telegram/formatter.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
 import { TurnTracker } from "../src/bridge/turn-tracker.js";
@@ -234,3 +237,90 @@ for (const stop of ["bot.stop", "shutdown"] as const)
     const count = h.calls.length; h.ui.abortPendingOperations(); await h.ui.dispose(50);
     await sleep(10); assert.equal(h.calls.length, count);
   });
+
+test("approval callback invokes manager.approve synchronously once routed and never after abortPendingOperations", async t => {
+  const sendProbe = (h: ReturnType<typeof mockTelegram>, onRead?: (count: number) => void) => {
+    let reads = 0;
+    const update = {
+      update_id: 9000,
+      callback_query: {
+        id: "cb-probe", chat_instance: "test",
+        from: { id: 1, is_bot: false, first_name: "test", language_code: "en" },
+        get data() {
+          reads++;
+          onRead?.(reads);
+          return "p:deadbeef:0";
+        },
+        message: { message_id: 1, date: 0, chat: { id: 1, type: "private" }, text: "approval" },
+      },
+    } as unknown as Update;
+    return { promise: h.ui.bot.handleUpdate(update), reads: () => reads };
+  };
+  // Positive control: without cancellation, approve is called once and callback is acknowledged.
+  const control = mockTelegram(t);
+  let controlApproveCalls = 0;
+  t.mock.method(control.manager, "approve", async () => { controlApproveCalls++; return true; });
+  const baseline = sendProbe(control);
+  await baseline.promise;
+  assert.equal(controlApproveCalls, 1);
+  assert.ok(control.calls.some(c => c.method === "answerCallbackQuery"));
+  const totalReads = baseline.reads();
+  assert.ok(totalReads >= 2);
+  // Deterministic barrier at every callback_query.data read, including handler entry right before domain routers.
+  for (let targetRead = 1; targetRead <= totalReads; targetRead++) {
+    const h = mockTelegram(t);
+    let aborted = false, approvedAfterAbort = false, approveCalls = 0;
+    t.mock.method(h.manager, "approve", async () => {
+      approveCalls++;
+      if (aborted) approvedAfterAbort = true;
+      return true;
+    });
+    let abortScheduled = Promise.resolve();
+    const probe = sendProbe(h, count => {
+      if (count === targetRead) {
+        abortScheduled = new Promise<void>(resolve => queueMicrotask(() => {
+          aborted = true;
+          h.ui.abortPendingOperations();
+          resolve();
+        }));
+      }
+    });
+    await Promise.all([probe.promise, abortScheduled]);
+    assert.equal(approvedAfterAbort, false, `approve ran after abort triggered at data read #${targetRead}/${totalReads}`);
+    if (targetRead === totalReads) {
+      // The final read occurs inside callback_query:data right before domain dispatch; synchronous routing
+      // reaches manager.approve on the same turn, before the queued microtask aborts.
+      assert.equal(approveCalls, 1, "expected synchronous dispatch on the final data read");
+    }
+  }
+});
+
+test("rejected skill-nudge deliveries do not execute or retain pending delivery work or flights when queue is full", async t => {
+  const host = {
+    shutdownSignal: new AbortController().signal,
+    isTopicDeleted: () => false,
+    getFinalJob: () => undefined,
+    deliver: () => false,
+  } as unknown as TelegramUiHost;
+  const skillsUi = createSkillsUi(host, {
+    skillProposals: { list: () => ({ kind: "ok", proposals: [] }), show: () => ({ kind: "error", error: "missing", message: "" }), approve: () => ({ kind: "error", error: "missing", message: "" }), reject: () => ({ kind: "error", error: "missing", message: "" }) },
+  });
+  for (let i = 0; i < 200; i++) {
+    skillsUi.handleNudgeEvent({ kind: "skill-nudge", chatKey: "1", sessionId: "s1", reason: "complex_workflow", completedTools: 6, failedTools: 0 });
+  }
+  assert.equal(skillsUi.inFlightCount(), 0);
+  t.mock.method(console, "log", () => {});
+  const h = mockTelegram(t, {}, "normal", { api: method => method === "sendMessage" ? new Promise(() => {}) : undefined });
+  for (let i = 0; i < MAX_PENDING_DELIVERIES; i++) {
+    h.manager["emit"]({ kind: "notice", chatKey: "1:" + (10 + i % 16), code: "stallAborted" });
+  }
+  await until(() => h.ui.outputQueueStats().deliveries === MAX_PENDING_DELIVERIES);
+  const snapshotSpy = t.mock.method(h.manager, "snapshot");
+  for (let i = 0; i < 200; i++) {
+    h.manager["emit"]({ kind: "skill-nudge", chatKey: "1", sessionId: "s1", reason: "complex_workflow", completedTools: 6, failedTools: 0 });
+  }
+  assert.equal(snapshotSpy.mock.callCount(), 0);
+  assert.equal(h.ui.outputQueueStats().deliveries, MAX_PENDING_DELIVERIES);
+  await h.ui.dispose(50);
+  assert.equal(h.ui.outputQueueStats().deliveries, 0);
+});
