@@ -55,6 +55,8 @@ export interface GeminiWeeklyQuotaInspection {
   status: "exhausted" | "available" | "unknown";
   remaining?: number; reset?: string; fiveHour?: GeminiQuotaSummary;
 }
+/** agy displays weekly remaining rounded to whole percents; <0.5% renders as 0% and rejects requests. */
+export const GEMINI_WEEKLY_EXHAUSTED_EPSILON = 0.005;
 /** IDs take precedence; never confuse third-party or short-window quota with Gemini weekly. */
 export function inspectGeminiWeeklyQuota(result: UsageResult): GeminiWeeklyQuotaInspection {
   if (result.kind !== "success") return { status: "unknown" };
@@ -66,8 +68,8 @@ export function inspectGeminiWeeklyQuota(result: UsageResult): GeminiWeeklyQuota
     return legacy.length === 1 ? legacy[0] : undefined;
   };
   const weekly = find("gemini-weekly", "weekly"), fiveHour = find("gemini-5h", "5h");
-  const status = weekly?.disabled || (weekly?.remaining !== undefined && Number.isFinite(weekly.remaining) && weekly.remaining <= 0)
-    ? "exhausted" : weekly?.remaining !== undefined && Number.isFinite(weekly.remaining) && weekly.remaining > 0
+  const status = weekly?.disabled || (weekly?.remaining !== undefined && Number.isFinite(weekly.remaining) && weekly.remaining < GEMINI_WEEKLY_EXHAUSTED_EPSILON)
+    ? "exhausted" : weekly?.remaining !== undefined && Number.isFinite(weekly.remaining) && weekly.remaining >= GEMINI_WEEKLY_EXHAUSTED_EPSILON
       ? "available" : "unknown";
   return { status, ...(weekly ? { remaining: weekly.remaining, reset: weekly.reset } : {}),
     ...(fiveHour ? { fiveHour: { remaining: fiveHour.remaining, reset: fiveHour.reset, disabled: fiveHour.disabled } } : {}) };

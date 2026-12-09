@@ -29,7 +29,7 @@ export function backendErrorKind(message: string, data?: unknown): BackendErrorK
   try { serialized = JSON.stringify(data) ?? ""; } catch { /* Classification only. */ }
   const text = message + "\n" + serialized;
   if (/\b503\b|\bUNAVAILABLE\b|no capacity available|overloaded|service unavailable/i.test(text)) return "overloaded";
-  if (/\b429\b|\bRESOURCE_EXHAUSTED\b|rate.?limit|quota exceeded|too many requests/i.test(text)) return "rate_limited";
+  if (/\b429\b|\bRESOURCE_EXHAUSTED\b|rate.?limit|quota (?:exceeded|reached)|too many requests/i.test(text)) return "rate_limited";
   return "unknown";
 }
 export interface AcpCallOptions {

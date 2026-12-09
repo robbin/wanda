@@ -153,7 +153,11 @@ function scheduledTaskReferences(options: IsolatedTaskOptions): string {
     sections.join("\n\n") + "\n[End Scheduled Task Reference Data]" : "");
 }
 export function isExecutorRateLimit(text: string): boolean {
-  return /agent executor error[\s\S]*?(?:\b429\b|RESOURCE_EXHAUSTED|quota exceeded|rate[ _-]?limit|weekly limit)/i.test(text);
+  const trimmed = text.trim();
+  if (/agent executor error[\s\S]*?(?:\b429\b|RESOURCE_EXHAUSTED|quota (?:exceeded|reached)|rate[ _-]?limit|weekly limit)/i.test(trimmed)) return true;
+  // agy also emits a standalone warning line on end_turn (e.g. "⚠ Individual quota reached. ... Resets in ...").
+  return trimmed.length <= 400 && !trimmed.includes("\n") &&
+    /^(?:⚠|⚠️)\s*(?:(?:individual|weekly|daily|usage|model|account|subscription)\s+)?(?:quota|weekly limit|rate[ _-]?limit)\s+(?:reached|exceeded)\b/i.test(trimmed);
 }
 class StaleChatOperation extends Error {}
 export class SessionManager {
@@ -1329,6 +1333,9 @@ export class SessionManager {
         if (this.cwd(cwd) !== cwd) throw new Error("isolated_cwd_changed");
         const result = await client.prompt(sessionId, instructions + "\n\n" + context + "\n\n" + options.prompt, rpcOptions).promise;
         if (result.stopReason === "cancelled") abort("cancelled");
+        else if (result.stopReason === "end_turn" && isExecutorRateLimit(run.text)) {
+          status = "error"; errorKind = "rate_limited";
+        }
       } catch (error) { failed(error); } // Also contain late failures after interruption wins the race; never expose their bodies.
     };
     options.signal?.addEventListener("abort", externalAbort, { once: true });

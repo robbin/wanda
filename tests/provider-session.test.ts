@@ -259,6 +259,17 @@ test("background acquisition and an active cron do not block provider switching 
   assert.equal((await run).errorKind, "rate_limited"); assert.equal(h.rateEvents().length, 0);
 });
 
+test("isolated background task classifies standalone end_turn quota warnings as rate_limited without frontend prompt", async t => {
+  const h = fixture(t);
+  const run = h.manager.runIsolatedTask({ id: "daily", name: "Daily", prompt: "background", cwd: h.cwd, mode: "full", source: "scheduled", timeoutSeconds: 30 });
+  await until(() => h.subscription.requests.length === 1);
+  h.subscription.chunk(h.subscription.last.sessionId, "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 81h15m12s.\n");
+  h.subscription.last.resolve({ stopReason: "end_turn" });
+  const result = await run;
+  assert.equal(result.status, "error"); assert.equal(result.errorKind, "rate_limited");
+  assert.equal(h.rateEvents().length, 0);
+});
+
 test("handoff remains pending until its own onSent; steer and stale acknowledgements cannot consume it", async t => {
   const h = fixture(t, { sessionInstructions: true });
   await h.manager.prompt("1", "prior question"); await h.finish(h.subscription, "prior answer");
@@ -294,13 +305,21 @@ test("retry atomically switches once, preserves images, excludes failed archive 
   await h.manager.prompt("1", "next"); assert.equal(text(h.api().last.content), "next"); await h.finish(h.api());
 });
 
-for (const kind of ["rpc429", "text429", "resource", "weekly", "rpc503", "text503", "ordinary"] as const) test("rate-limit classification: " + kind, async t => {
+for (const kind of ["rpc429", "text429", "resource", "weekly", "individualQuota", "rpc503", "text503", "ordinary", "quotedQuota", "multilineQuota"] as const) test("rate-limit classification: " + kind, async t => {
   const h = fixture(t); await h.manager.prompt("1", "request");
-  const rpc = kind.startsWith("rpc"), limited = ["rpc429", "text429", "resource", "weekly"].includes(kind);
+  const rpc = kind.startsWith("rpc"), limited = ["rpc429", "text429", "resource", "weekly", "individualQuota"].includes(kind);
   if (rpc) h.subscription.last.reject(new AcpRpcError(kind === "rpc429" ? 429 : 503, kind === "rpc429" ? "rate_limited" : "overloaded"));
   else {
-    const body = { text429: "⚠ agent executor error: 429 quota exceeded", resource: "⚠ agent executor error: RESOURCE_EXHAUSTED", weekly: "⚠ agent executor error: weekly limit reached",
-      text503: "⚠ agent executor error: 503 overloaded", ordinary: "HTTP 429 and rate limit are topics we can discuss." };
+    const body = {
+      text429: "⚠ agent executor error: 429 quota exceeded",
+      resource: "⚠ agent executor error: RESOURCE_EXHAUSTED",
+      weekly: "⚠ agent executor error: weekly limit reached",
+      individualQuota: "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 81h15m12s.\n",
+      text503: "⚠ agent executor error: 503 overloaded",
+      ordinary: "HTTP 429 and rate limit are topics we can discuss.",
+      quotedQuota: "When agy prints ⚠ Individual quota reached, you can switch to API.",
+      multilineQuota: "⚠ Individual quota reached.\nThis is a multi-line explanation, not a bare executor warning.",
+    };
     h.subscription.chunk(h.subscription.last.sessionId, body[kind as keyof typeof body]); h.subscription.last.resolve({ stopReason: "end_turn" });
   }
   await flush(); assert.equal(h.rateEvents().length, limited ? 1 : 0); assert.equal(h.manager.canRetryLastFailed("1"), limited);

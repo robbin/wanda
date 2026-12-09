@@ -11,6 +11,9 @@ function result(remaining?: number, disabled = false): UsageResult {
 
 test("Gemini weekly three-way inspection distinguishes weekly, short windows and third-party quotas", () => {
   assert.equal(inspectGeminiWeeklyQuota(result(0)).status, "exhausted");
+  assert.equal(inspectGeminiWeeklyQuota(result(0.004087483510375023)).status, "exhausted");
+  assert.equal(inspectGeminiWeeklyQuota(result(0.0049)).status, "exhausted");
+  assert.equal(inspectGeminiWeeklyQuota(result(0.005)).status, "available");
   assert.equal(inspectGeminiWeeklyQuota(result(-0.1)).status, "exhausted");
   assert.equal(inspectGeminiWeeklyQuota(result(0.4, true)).status, "exhausted");
   assert.equal(inspectGeminiWeeklyQuota(result(undefined, true)).status, "exhausted");

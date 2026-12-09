@@ -23,7 +23,7 @@ test("stall configuration defaults, boundaries, booleans and strict integer vali
 });
 const categories: Array<[AcpErrorKind, string[]]> = [
   ["overloaded", ["503", "UNAVAILABLE", "no capacity available", "Overloaded", "service unavailable", "503 429"]],
-  ["rate_limited", ["429", "RESOURCE_EXHAUSTED", "rate limit", "rate-limit", "ratelimit", "quota exceeded", "too many requests"]],
+  ["rate_limited", ["429", "RESOURCE_EXHAUSTED", "rate limit", "rate-limit", "ratelimit", "quota exceeded", "quota reached", "too many requests"]],
   ["unknown", ["other failure", "15030", "14290", "UNAVAILABLE_EXTRA", "RESOURCE_EXHAUSTED_EXTRA"]],
 ];
 test("RPC classification scans message and serialized data without retaining bodies, URLs or credentials", async t => {
