@@ -62,11 +62,13 @@ test("both config paths default MCP on, reject invalid switch, accept explicit o
   const full = { ...h.env, TELEGRAM_BOT_TOKEN: "synthetic", TELEGRAM_ALLOWED_USER_IDS: "1" };
   assert.equal(loadConfig(full).mcpEnabled, true); assert.equal(loadConfig({ ...full, WANDA_MCP_ENABLED: "false" }).mcpEnabled, false);
 });
-test("Telegram manager configures client new/load/resume with the same minimal descriptor; no extra new replay", async t => {
-  const h = managerSetup(t);
+for (const knowledgeWorkspace of [false, true]) test(`Telegram mounts identical minimal new/load/resume descriptors (knowledge=${knowledgeWorkspace})`, async t => {
+  const h = managerSetup(t, { knowledgeWorkspace });
   await h.manager.newSession("1");
   const first = h.sent.find(f => "method" in f && f.method === "session/new")! as any;
   assert.equal(first.params.mcpServers.length, 1); assert.equal(first.params.mcpServers[0].name, "wanda-brain");
+  const knowledge = first.params.mcpServers[0].env.filter((e: { name: string }) => e.name === "KNOWLEDGE_ROOT");
+  assert.deepEqual(knowledge, knowledgeWorkspace ? [{ name: "KNOWLEDGE_ROOT", value: h.config.knowledgeRoot }] : []);
   await h.client.loadSession("historic", h.cwd); await h.client.resumeSession("historic", h.cwd);
   const restores = h.sent.filter(f => "method" in f && ["session/load", "session/resume"].includes(f.method ?? "")) as any[];
   assert.equal(restores.length, 2); for (const frame of restores) assert.deepEqual(frame.params.mcpServers, first.params.mcpServers);

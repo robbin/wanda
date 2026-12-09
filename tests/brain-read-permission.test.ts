@@ -47,8 +47,8 @@ function approvalFor(h: ReturnType<typeof setup>, rpcId: string): PendingApprova
   return undefined;
 }
 
-test("wanda-brain read-only tools (memory_read and session_search) auto-approve with allow_once without emitting approval cards", async t => {
-  const h = setup(t);
+test("wanda-brain three read-only tools auto-approve with allow_once without emitting approval cards", async t => {
+  const h = setup(t, { knowledgeWorkspace: true });
   await h.manager.prompt("1", "hold");
   await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
   const sessionId = h.manager.snapshot("1").state.activeSessionId!;
@@ -74,6 +74,12 @@ test("wanda-brain read-only tools (memory_read and session_search) auto-approve 
   await until(() => replyFor(h, "perm-search-1"));
   assert.deepEqual(replyFor(h, "perm-search-1")!.result, { outcome: { outcome: "selected", optionId: "once" } });
   assert.equal(approvalFor(h, "perm-search-1"), undefined);
+
+  await sendPermission(h, sessionId, "perm-knowledge", mcpToolCall("wanda-brain", "knowledge_search", { query: "notes" }), [
+    { optionId: "always", name: "Always", kind: "allow_always" }, ...DEFAULT_OPTIONS,
+  ]);
+  await until(() => replyFor(h, "perm-knowledge"));
+  assert.deepEqual(replyFor(h, "perm-knowledge")!.result, { outcome: { outcome: "selected", optionId: "allow" } });
 
   // Read-only tool without optional agy `args` extension (canonical rawInput + name/kind/title only)
   const withoutArgs = mcpToolCall("wanda-brain", "memory_read", {});
@@ -108,12 +114,16 @@ test("wanda-brain memory_write always requires Telegram approval card", async t 
 });
 
 test("other MCP server same-name tools and abnormal/mismatched toolCall fields fail closed to approval cards", async t => {
-  const h = setup(t);
+  const h = setup(t, { knowledgeWorkspace: true });
   await h.manager.prompt("1", "hold");
   await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
   const sessionId = h.manager.snapshot("1").state.activeSessionId!;
 
   const cases: Array<[string, Record<string, unknown>]> = [
+    ["other-knowledge", mcpToolCall("other-mcp", "knowledge_search", { query: "x" })],
+    ["knowledge-title", { ...mcpToolCall("wanda-brain", "knowledge_search"), title: "MCP Tool memory_read" }],
+    ["knowledge-raw", { ...mcpToolCall("wanda-brain", "knowledge_search"), rawInput: null }],
+    ["knowledge-args", { ...mcpToolCall("wanda-brain", "knowledge_search", { query: "x" }), args: { ServerName: "wanda-brain", ToolName: "knowledge_search", Arguments: { query: "different" } } }],
     ["other-server-read", mcpToolCall("other-mcp", "memory_read", {})],
     ["other-server-search", mcpToolCall("other-mcp", "session_search", { query: "x" })],
     ["case-spoof-server", mcpToolCall("Wanda-Brain", "memory_read", {})],
@@ -144,8 +154,8 @@ test("other MCP server same-name tools and abnormal/mismatched toolCall fields f
   await h.manager.cancel("1");
 });
 
-test("missing or ambiguous allow_once option fails closed to approval card and never picks allow_always", async t => {
-  const h = setup(t);
+for (const tool of ["memory_read", "knowledge_search"]) test(`${tool}: missing or ambiguous allow_once fails closed, never allow_always`, async t => {
+  const h = setup(t, { knowledgeWorkspace: true });
   await h.manager.prompt("1", "hold");
   await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
   const sessionId = h.manager.snapshot("1").state.activeSessionId!;
@@ -170,7 +180,7 @@ test("missing or ambiguous allow_once option fails closed to approval card and n
 
   for (const [label, options] of optionCases) {
     const rpcId = "perm-opt-" + label;
-    await sendPermission(h, sessionId, rpcId, mcpToolCall("wanda-brain", "memory_read", {}), options);
+    await sendPermission(h, sessionId, rpcId, mcpToolCall("wanda-brain", tool, {}), options);
     await until(() => approvalFor(h, rpcId));
     assert.equal(replyFor(h, rpcId), undefined, `option case ${label} must not auto-approve`);
     const card = approvalFor(h, rpcId)!;
@@ -202,6 +212,17 @@ test("config switches disable auto-approval when wanda-brain MCP or history arch
   await disabledHistory.manager.cancel("1");
 });
 
+for (const config of [{ knowledgeWorkspace: false }, { knowledgeWorkspace: true, mcpEnabled: false }]) test(`knowledge permission fails closed with config ${JSON.stringify(config)}`, async t => {
+  const h = setup(t, config);
+  await h.manager.prompt("1", "hold");
+  await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
+  const sessionId = h.manager.snapshot("1").state.activeSessionId!;
+  await sendPermission(h, sessionId, "perm-unavailable-knowledge", mcpToolCall("wanda-brain", "knowledge_search", { query: "test" }));
+  await until(() => approvalFor(h, "perm-unavailable-knowledge"));
+  assert.equal(replyFor(h, "perm-unavailable-knowledge"), undefined);
+  await h.manager.cancel("1");
+});
+
 test("foreign session read-only wanda-brain permission still cancels instead of auto-approving", async t => {
   const h = setup(t);
   await h.manager.prompt("1", "hold");
@@ -214,7 +235,7 @@ test("foreign session read-only wanda-brain permission still cancels instead of 
   await h.manager.cancel("1");
 });
 
-test("acp-proxy keeps wanda-brain memory_read permission requests transparent without silent approval", t => {
+for (const tool of ["memory_read", "knowledge_search"]) test(`acp-proxy keeps ${tool} permissions transparent without silent approval`, t => {
   const h = setup(t);
   const proxy = new AcpProxy({
     defaultCwd: h.cwd,
@@ -232,7 +253,7 @@ test("acp-proxy keeps wanda-brain memory_read permission requests transparent wi
     method: "session/request_permission",
     params: {
       sessionId: "s1",
-      toolCall: mcpToolCall("wanda-brain", "memory_read", {}),
+      toolCall: mcpToolCall("wanda-brain", tool, {}),
       options: DEFAULT_OPTIONS,
     },
   }) + "\n";

@@ -5,7 +5,7 @@ import type { BrainConfig } from "../config.js";
 import { log } from "../logger.js";
 
 export type BrainMcpOptions = Pick<BrainConfig, "defaultCwd" | "stateFile" | "allowedCwdRoots"> &
-  Partial<Pick<BrainConfig, "mcpEnabled" | "historyArchiveEnabled">>;
+  Partial<Pick<BrainConfig, "mcpEnabled" | "historyArchiveEnabled" | "knowledgeRoot">>;
 export interface StdioMcpServer { name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }
 export function buildBrainMcp(config: BrainMcpOptions): StdioMcpServer | undefined {
   if (config.mcpEnabled === false) return;
@@ -21,6 +21,7 @@ export function buildBrainMcp(config: BrainMcpOptions): StdioMcpServer | undefin
       { name: "DEFAULT_CWD", value: config.defaultCwd }, { name: "ALLOWED_CWD_ROOTS", value: config.allowedCwdRoots.join(",") },
       { name: "STATE_FILE", value: config.stateFile }, { name: "HISTORY_ARCHIVE_ENABLED", value: String(config.historyArchiveEnabled !== false) },
       { name: "WANDA_MCP_ENABLED", value: "true" },
+      ...(config.knowledgeRoot ? [{ name: "KNOWLEDGE_ROOT", value: config.knowledgeRoot }] : []),
     ] };
   } catch { log("mcp_mount_unavailable"); return; }
 }

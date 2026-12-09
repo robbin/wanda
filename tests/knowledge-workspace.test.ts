@@ -219,6 +219,7 @@ test("cross-cwd indexes cover only non-native roots with shared count/byte budge
   for (const channel of ["telegram", "acp"] as const) {
     const native = buildSessionInstructions({ ...h.options, sessionCwd: h.knowledgeRoot, channel }).text;
     assert.ok(native.includes(bot)); assert.ok(!native.includes(knowledge)); assert.match(native, /Knowledge:/);
+    assert.match(native, /Prefer knowledge_search to locate notes, then read files\./);
     assert.ok(native.includes(h.defaultCwd)); assert.match(native, /BOT.md, MEMORY.md, history\/, schedules.json remain/);
     const other = buildSessionInstructions({ ...h.options, sessionCwd: h.project, channel }).text;
     assert.ok(other.includes(bot)); assert.ok(other.includes(knowledge)); assert.match(other, /research \[knowledge\]/);

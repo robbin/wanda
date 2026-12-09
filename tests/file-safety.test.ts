@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { dirname, resolve } from "node:path";
 import { temp } from "./helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
-import { protectedStatePaths, readFdBounded } from "../src/bridge/file-safety.js";
+import { BinaryFileError, protectedStatePaths, readFdBounded } from "../src/bridge/file-safety.js";
 import { prepareOutboundFile, MAX_OUTBOUND_FILE_BYTES } from "../src/bridge/outbound-files.js";
 import { loadCustomBotInstructions, MAX_BOT_INSTRUCTIONS_BYTES } from "../src/bridge/instructions.js";
 import { loadLongTermMemory } from "../src/bridge/memory.js";
@@ -87,6 +87,20 @@ test("bounded reader handles short reads, empty input and exact limit", t => {
   }
   fs.writeFileSync(path, ""); const fd = fs.openSync(path, "r");
   try { assert.equal(readFdBounded(fd, 0).length, 0); } finally { fs.closeSync(fd); }
+});
+test("bounded reader optionally stops at the first NUL-containing chunk and reports actual bytes", t => {
+  const h = fixture(t), path = resolve(h.cwd, "binary");
+  for (const nulAt of [0, 64 * 1024 + 17]) {
+    const data = Buffer.alloc(256 * 1024, 120); data[nulAt] = 0; fs.writeFileSync(path, data);
+    const fd = fs.openSync(path, "r"), consumed = nulAt === 0 ? 64 * 1024 : 128 * 1024;
+    try {
+      assert.throws(() => readFdBounded(fd, data.length, { rejectBinary: true }),
+        (error: unknown) => error instanceof BinaryFileError && error.bytesRead === consumed);
+      assert.equal(readFdBounded(fd, data.length).length, data.length - consumed);
+    } finally { fs.closeSync(fd); }
+    const ordinary = fs.openSync(path, "r");
+    try { assert.deepEqual(readFdBounded(ordinary, data.length), data); } finally { fs.closeSync(ordinary); }
+  }
 });
 for (const component of ["cwd", "uploads", "ancestor"] as const) for (const phase of ["open", "fstat"] as const)
   test(`upload refuses ${component} replacement at ${phase}, never writes or cleans through changed parents`, t => {

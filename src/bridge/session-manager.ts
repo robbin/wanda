@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { basename } from "node:path";
 import { parentChatKey, parseChatKey } from "../telegram/topics.js";
 import { AcpRpcError, type AcpClient, type AcpConfigOption } from "../acp/client.js";
@@ -68,11 +69,11 @@ const RESERVED_COMMANDS = new Set([
   "help", "new", "cancel", "cwd", "status", "model", "effort", "mode", "sessions", "resume", "usage", "send", "commands", "topic", "memory", "history", "skills", "cron", "review",
 ]);
 const BRAIN_MCP_SERVER_NAME = "wanda-brain";
-const BRAIN_READ_ONLY_TOOLS = new Set(["memory_read", "session_search"]);
+const BRAIN_READ_ONLY_TOOLS = new Set(["memory_read", "session_search", "knowledge_search"]);
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
-function matchReadOnlyBrainTool(toolCall: PermissionRequest["toolCall"]): "memory_read" | "session_search" | undefined {
+function matchReadOnlyBrainTool(toolCall: PermissionRequest["toolCall"]): "memory_read" | "session_search" | "knowledge_search" | undefined {
   const { name, kind, title, rawInput, args } = toolCall as Record<string, unknown>;
   if (name !== "call_mcp_tool" || kind !== "execute" || !isRecord(rawInput)) return undefined;
   const { ServerName, ToolName, Arguments } = rawInput;
@@ -82,8 +83,9 @@ function matchReadOnlyBrainTool(toolCall: PermissionRequest["toolCall"]): "memor
   if (args !== undefined) {
     if (!isRecord(args) || args.ServerName !== BRAIN_MCP_SERVER_NAME || args.ToolName !== ToolName) return undefined;
     if (args.Arguments !== undefined && !isRecord(args.Arguments)) return undefined;
+    if (!isDeepStrictEqual(args.Arguments, Arguments)) return undefined;
   }
-  return ToolName as "memory_read" | "session_search";
+  return ToolName as "memory_read" | "session_search" | "knowledge_search";
 }
 interface Runtime {
   state: ChatState; loaded: boolean; options: AcpConfigOption[]; version: number; tracker: TurnTracker;
@@ -891,6 +893,7 @@ export class SessionManager {
     const toolName = matchReadOnlyBrainTool(req.toolCall);
     if (!toolName) return undefined;
     if (toolName === "session_search" && this.config.historyArchiveEnabled === false) return undefined;
+    if (toolName === "knowledge_search" && !this.config.knowledgeRoot) return undefined;
     // Only ever select a single unambiguous allow_once option; never fall back to allow_always.
     const allowOnce = req.options.filter(o => o.kind === "allow_once");
     return allowOnce.length === 1 ? allowOnce[0] : undefined;

@@ -20,8 +20,11 @@ export function isProtectedStatePath(path: string, states: string[]): boolean {
 export class FileReadLimitError extends Error {
   constructor() { super("file_read_limit"); }
 }
+export class BinaryFileError extends Error {
+  constructor(readonly bytesRead: number) { super("binary_file"); }
+}
 // Never trust fstat.size: a file can grow in place after it was checked.
-export function readFdBounded(fd: number, limit: number): Buffer {
+export function readFdBounded(fd: number, limit: number, options: { rejectBinary?: boolean } = {}): Buffer {
   if (!Number.isSafeInteger(limit) || limit < 0) throw new FileReadLimitError();
   const chunks: Buffer[] = [];
   let length = 0;
@@ -31,6 +34,7 @@ export function readFdBounded(fd: number, limit: number): Buffer {
     if (!count) return Buffer.concat(chunks, length);
     length += count;
     if (length > limit) throw new FileReadLimitError();
+    if (options.rejectBinary && chunk.subarray(0, count).includes(0)) throw new BinaryFileError(length);
     chunks.push(chunk.subarray(0, count));
   }
 }

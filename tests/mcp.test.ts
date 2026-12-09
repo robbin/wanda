@@ -1,13 +1,14 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, existsSync } from "node:fs";
+import { accessSync, constants, mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { McpSession, runMcp, MAX_MCP_FRAME_BYTES, MCP_VERSIONS } from "../src/mcp/server.js";
 import { BRAIN_ENV_KEYS } from "../src/mcp/environment.js";
 import { buildBrainMcp } from "../src/acp/brain-mcp.js";
+import { KNOWLEDGE_RG_PATHS } from "../src/bridge/knowledge-search.js";
 
 type Frame = Record<string, any>;
 const wire = (frame: Frame) => JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n";
@@ -75,21 +76,33 @@ test("MCP enforces frame limits even across chunks and rejects failed output wit
   const broken = new Writable({ write(_c, _e, done) { done(new Error("closed")); } });
   await assert.rejects(runMcp(Readable.from([wire({ id: 1, method: "ping" })]), broken), /closed/);
 });
-test("mounted entry uses absolute trusted executable/entry, cleans inherited env, outputs only protocol and exits on EOF", t => {
-  const h = setup(t), server = buildBrainMcp({ defaultCwd: h.cwd, allowedCwdRoots: [h.root], stateFile: h.options.stateFile })!;
+for (const configured of [false, true]) test(`mounted entry cleans env, no PATH knowledge search, protocol-only EOF (knowledge=${configured})`, t => {
+  const h = setup(t), knowledgeRoot = configured ? resolve(h.root, "knowledge") : undefined;
+  if (knowledgeRoot) { mkdirSync(knowledgeRoot); writeFileSync(resolve(knowledgeRoot, "needle.md"), "# Offline note\nbody password=DO_NOT_RETAIN"); }
+  const server = buildBrainMcp({ defaultCwd: h.cwd, allowedCwdRoots: [h.root], stateFile: h.options.stateFile, knowledgeRoot })!;
+  const expectedKeys = BRAIN_ENV_KEYS.filter(k => configured || k !== "KNOWLEDGE_ROOT").sort();
   assert.equal(server.command, realpathSync(process.execPath)); assert.ok(server.args.at(-1)!.startsWith("/"));
-  assert.deepEqual(server.env.map(e => e.name).sort(), [...BRAIN_ENV_KEYS].sort());
-  const env = { ...process.env, ...Object.fromEntries(server.env.map(e => [e.name, e.value])), HOME: h.root,
+  assert.deepEqual(server.env.map(e => e.name).sort(), expectedKeys);
+  const env = { ...process.env, KNOWLEDGE_ROOT: undefined, ...Object.fromEntries(server.env.map(e => [e.name, e.value])), HOME: h.root,
     TELEGRAM_BOT_TOKEN: "DO_NOT_RETAIN", UNRELATED_SECRET: "DO_NOT_RETAIN", WANDA_ENV_FILE: resolve(h.root, "missing.env") };
-  const frames = [initialize(), initialized, { id: 2, method: "tools/call", params: { name: "session_search", arguments: { query: "needle" } } }];
+  const frames = [initialize(), initialized, { id: 2, method: "tools/call", params: { name: "session_search", arguments: { query: "needle" } } },
+    { id: 3, method: "tools/list" }, { id: 4, method: "tools/call", params: { name: "knowledge_search", arguments: { query: "needle body" } } }];
   const output = execFileSync(server.command, server.args, { env, cwd: h.root, input: frames.map(wire).join(""), encoding: "utf8", timeout: 10_000 });
-  const replies = output.trim().split("\n").map(s => JSON.parse(s)); assert.equal(replies.length, 2);
+  const replies = output.trim().split("\n").map(s => JSON.parse(s)); assert.equal(replies.length, 4);
+  const tools = replies[2]!.result.tools;
+  assert.equal(tools.length, configured ? 4 : 3); assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < 3500);
+  const knowledge = JSON.parse(replies[3]!.result.content[0].text);
+  if (configured) {
+    assert.equal(knowledge.kind, "ok"); assert.equal(knowledge.results[0].path, "needle.md");
+    assert.equal(knowledge.engine, KNOWLEDGE_RG_PATHS.some(path => { try { accessSync(path, constants.X_OK); return true; } catch { return false; } }) ? "rg" : "node");
+  } else assert.equal(knowledge.error, "unavailable");
   assert.equal(JSON.parse(replies[1]!.result.content[0].text).messages.length, 1); assert.doesNotMatch(output, /DO_NOT_RETAIN/);
   assert.equal(existsSync(resolve(h.root, ".wanda")), false); assert.equal(existsSync(h.options.stateFile), false);
   // An exit hook reports names only after entry cleanup. Probe code never prints environment values.
   const probe = "process.on('exit',()=>process.stdout.write(JSON.stringify({keys:Object.keys(process.env).sort()})+'\\n'))";
   const withProbe = execFileSync(server.command, ["--import", "data:text/javascript," + encodeURIComponent(probe), ...server.args], { env, cwd: h.root, input: "", encoding: "utf8", timeout: 10_000 });
-  assert.deepEqual(JSON.parse(withProbe).keys, [...BRAIN_ENV_KEYS].sort());
+  assert.deepEqual(JSON.parse(withProbe).keys, expectedKeys);
+  assert.equal(JSON.parse(withProbe).keys.includes("PATH"), false);
 });
 test("wanda mcp CLI never loads dotenv/default home; missing config still initializes and exits cleanly", t => {
   const h = setup(t); writeFileSync(resolve(h.root, ".env"), Object.entries(h.env).map(([k, v]) => `${k}=${v}`).join("\n") + "\nTELEGRAM_BOT_TOKEN=DO_NOT_RETAIN\n");
