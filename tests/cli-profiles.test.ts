@@ -454,6 +454,21 @@ test("--profile=name overrides the environment and rejects empty or duplicate mi
   assert.equal(invalid.code, 1); assert.match(invalid.text, /Invalid or reserved profile name/); assert.deepEqual(h.calls, []);
 });
 
+test("init and profile create write concise core .env templates instead of copying verbose .env.example", async t => {
+  const h = fixture(t);
+  fs.writeFileSync(resolve(h.app, ".env.example"), "# verbose\nTELEGRAM_BOT_TOKEN=\nALBUM_DEBOUNCE_MS=800\nSTALL_RECOVERY_ENABLED=false\n");
+  assert.equal((await h.cli(["init", "-y"])).code, 0);
+  assert.equal((await h.cli(["profile", "create", "writing", "-y"])).code, 0);
+  for (const file of [h.layout("default").envFile, h.layout("writing").envFile]) {
+    const content = fs.readFileSync(file, "utf8");
+    assert.ok(content.includes("TELEGRAM_BOT_TOKEN="));
+    assert.ok(content.includes("DEFAULT_CWD="));
+    assert.ok(content.includes("STATE_FILE="));
+    assert.ok(!content.includes("ALBUM_DEBOUNCE_MS"));
+    assert.ok(!content.includes("STALL_RECOVERY_ENABLED"));
+  }
+});
+
 test("failed update never restarts any profile", async t => {
   const h = fixture(t); h.configure("writing"); h.install("writing", true);
   const result = await h.cli(["update"], { executeInstaller: () => 23 });

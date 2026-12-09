@@ -68,6 +68,7 @@ export interface Dependencies {
   profile?: ProfileLayout;
   fs: Pick<typeof fs, "readdirSync" | "existsSync" | "readFileSync" | "statSync" | "realpathSync" | "mkdirSync" | "writeFileSync" | "chmodSync" | "rmSync" | "lstatSync" | "openSync" | "closeSync" | "fstatSync" | "fsyncSync" | "fchmodSync" | "renameSync" | "unlinkSync">;
   run: Runner;
+  sleep?: (ms: number) => Promise<void>;
   checkSkillManager?: (options: { defaultCwd: string; allowedRoots: string[]; stateFile: string }) => BuiltinSkillManagerStatus;
 }
 // Create/check one component at a time; never traverse a symlink parent, even during mkdir.
@@ -280,6 +281,10 @@ function statusSummary(platform: string, result: CommandResult): string {
   const active = /\bActive:\s+(active|inactive|failed|activating|deactivating|reloading)\b/.exec(result.stdout)?.[1];
   return `State=${active ?? "unknown"}`;
 }
+function launchdHasRunningPid(stdout: string): boolean {
+  const match = /"?PID"?\s*=\s*(\d+)\s*;?(?:\s|$)/.exec(stdout);
+  return !!match && Number(match[1]) > 0;
+}
 export interface ServiceResult { exitCode: number; output: string }
 export async function runService(args: string[], deps = createDependencies()): Promise<ServiceResult> {
   const output: string[] = [];
@@ -435,8 +440,29 @@ export async function runService(args: string[], deps = createDependencies()): P
       }
       if (mac) {
         plan("launchctl", ["bootout", service], true);
-        plan("launchctl", ["bootstrap", domain, target]);
-        plan("launchctl", ["kickstart", "-k", service]);
+        if (o.dryRun) {
+          plan("launchctl", ["bootstrap", domain, target]);
+          plan("launchctl", ["kickstart", service]);
+        } else {
+          // bootout can finish asynchronously on macOS; retry bootstrap briefly on transient unload races.
+          const wait = deps.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
+          let bootstrapped = false;
+          for (const delay of [0, 300, 600, 1000]) {
+            if (delay > 0) await wait(delay);
+            noSecrets(["launchctl", "bootstrap", domain, target]);
+            if (call("launchctl", ["bootstrap", domain, target]).code === 0) { bootstrapped = true; break; }
+          }
+          if (!bootstrapped) fail("Service command failed; check the user service manager/session (raw output suppressed).");
+          // RunAtLoad=true already starts the freshly bootstrapped service; use non-killing kickstart
+          // only to ensure startup, and tolerate a transient race when launchd already reports a live PID.
+          noSecrets(["launchctl", "kickstart", service]);
+          if (call("launchctl", ["kickstart", service]).code !== 0) {
+            const probe = call("launchctl", ["list", label]);
+            if (probe.code !== 0 || !launchdHasRunningPid(probe.stdout)) {
+              fail("Service command failed; check the user service manager/session (raw output suppressed).");
+            }
+          }
+        }
       } else {
         plan("systemctl", ["--user", "daemon-reload"]);
         plan("systemctl", ["--user", "enable", "--now", unit]);

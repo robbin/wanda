@@ -327,7 +327,7 @@ description: Guides creation, review and maintenance of Bot-specific reusable wo
     assert.ok(content.includes("--env-file=")); assert.doesNotMatch(content, /fnm_multishells|\/tmp\/transient/);
     assert.equal(fs.existsSync(resolve(h.home, ".wanda/workspace")), false);
     assert.deepEqual(h.serviceCalls(), platform === "darwin" ? [
-      ["launchctl", "bootout", "gui/501/" + h.label], ["launchctl", "bootstrap", "gui/501", h.target], ["launchctl", "kickstart", "-k", "gui/501/" + h.label],
+      ["launchctl", "bootout", "gui/501/" + h.label], ["launchctl", "bootstrap", "gui/501", h.target], ["launchctl", "kickstart", "gui/501/" + h.label],
     ] : [["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", "--now", "wanda.service"]]);
     assert.equal(fs.readFileSync(h.envFile, "utf8"), h.envText);
   });
@@ -475,6 +475,35 @@ test("service failures return 1 with no raw text; bootout absence is tolerated; 
   assert.equal(result.exitCode, 1);
   const linux = fixture(t, "linux"); linux.replies.set("journalctl", { code: 1, stdout: otherSecret });
   assert.equal((await linux.call("logs")).exitCode, 1);
+});
+test("macOS install retries transient bootstrap race and accepts kickstart race when service already has a live PID", async t => {
+  const h = fixture(t, "darwin");
+  const sleeps: number[] = [];
+  let bootstraps = 0;
+  const original = h.deps.run;
+  h.deps.sleep = async ms => { sleeps.push(ms); };
+  h.deps.run = (binary, args, env) => {
+    if (binary === "launchctl" && args[0] === "bootstrap" && ++bootstraps < 3) return { code: 5, stdout: token };
+    if (binary === "launchctl" && args[0] === "kickstart") return { code: 37, stdout: token };
+    if (binary === "launchctl" && args[0] === "list") return { code: 0, stdout: '"PID" = 4242;\n"LastExitStatus" = 0;' };
+    return original(binary, args, env);
+  };
+  const ok = await h.call("install");
+  assert.equal(ok.exitCode, 0, ok.output);
+  assert.equal(bootstraps, 3);
+  assert.deepEqual(sleeps, [300, 600]);
+  // If kickstart fails and launchd reports no live PID, install must still fail closed.
+  const h2 = fixture(t, "darwin");
+  h2.deps.sleep = async () => {};
+  const original2 = h2.deps.run;
+  h2.deps.run = (binary, args, env) => {
+    if (binary === "launchctl" && args[0] === "kickstart") return { code: 37, stdout: token };
+    if (binary === "launchctl" && args[0] === "list") return { code: 0, stdout: '"LastExitStatus" = 1;' };
+    return original2(binary, args, env);
+  };
+  const failed = await h2.call("install");
+  assert.equal(failed.exitCode, 1);
+  assert.ok(!failed.output.includes(token));
 });
 test("dotenv-only credentials are scrubbed from structured numeric fields and never persisted in dry-runs", async t => {
   const h = fixture(t);

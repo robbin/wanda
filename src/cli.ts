@@ -23,6 +23,7 @@ BOT_LOCALE=auto
 DEFAULT_CWD=~/.wanda/workspace
 STATE_FILE=~/.wanda/state/state.json
 AGY_BINARY=agy
+# Optional: KNOWLEDGE_ROOT=  (see .env.example or docs/reference.md for all options)
 `;
 
 export interface CliContext {
@@ -232,8 +233,7 @@ async function runInit(args: string[], ctx: CliContext): Promise<number> {
     return 0;
   }
 
-  const examplePath = resolve(ctx.appRoot, ".env.example");
-  let content = fs.existsSync(examplePath) ? fs.readFileSync(examplePath, "utf8") : DEFAULT_ENV_TEMPLATE;
+  let content = DEFAULT_ENV_TEMPLATE;
   if (ctx.profile || wandaHome !== resolve(ctx.home, ".wanda")) {
     content = setEnvValue(content, "DEFAULT_CWD", quoteEnvPath(workspace));
     content = setEnvValue(content, "STATE_FILE", quoteEnvPath(resolve(stateDir, "state.json")));
@@ -288,8 +288,7 @@ async function askProfile(ctx: CliContext, question: string, secret = false): Pr
   try { return await rl.question(""); } finally { rl.close(); sink.end(); ctx.stderr(""); }
 }
 function profileTemplate(ctx: CliContext, profile: ProfileLayout): string {
-  const example = resolve(ctx.appRoot, ".env.example");
-  let text = fs.existsSync(example) ? fs.readFileSync(example, "utf8") : DEFAULT_ENV_TEMPLATE;
+  let text = DEFAULT_ENV_TEMPLATE;
   const home = resolveWandaHome(ctx.env, ctx.home);
   const short = (path: string) => home === resolve(ctx.home, ".wanda") ? "~/.wanda/" + path.slice(home.length + 1) : path;
   text = setEnvValue(text, "DEFAULT_CWD", quoteEnvPath(short(profile.workspace)));
