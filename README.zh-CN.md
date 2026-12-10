@@ -159,7 +159,7 @@ pnpm build && pnpm start    # 调试可直接 pnpm dev
 | `/sessions`、`/resume` | `[all]` / `<序号或ID>` | 查看近期会话并一键恢复 |
 | `/cancel` | | 取消当前任务；排队任务保留并暂停 |
 | `/queue` | `<消息> / list / del <n> / clear / resume` | 显式内存队列（最多 10 条）；空闲时直接开始 |
-| `/btw` | `<问题>` | 独立只读快问（120 秒），仅 BOT.md + MEMORY.md，不写历史 |
+| `/btw` | `<问题>` | 独立只读快问（120 秒），带 BOT.md + MEMORY.md 与当前会话近期只读参考，不写历史 |
 | `/bg` | `<任务> / list / cancel <id 或 all>` | 独立后台任务，专属审批/取消卡片，完成后自动回传产物 |
 | `/cwd` | `[path \| reset]` | 查看、修改或重置下次新会话的默认工作目录 |
 | `/status`、`/usage`、`/compact` | `[--skip-flush] [说明]` | 查看后端/上下文、查询 agy 配额或 Pi 活跃会话累计 token/估算费用（非配额）、压缩上下文 |

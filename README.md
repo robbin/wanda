@@ -159,7 +159,7 @@ pnpm build && pnpm start    # or `pnpm dev`
 | `/sessions`, `/resume` | `[all]` / `<# or ID>` | Browse recent sessions and resume one |
 | `/cancel` | | Cancel the active turn; queued tasks are retained and paused |
 | `/queue` | `<message> / list / del <n> / clear / resume` | Explicit in-memory queue (10 max); idle messages start immediately |
-| `/btw` | `<question>` | Independent read-only quick ask (120s), BOT.md + MEMORY.md only, no history archive |
+| `/btw` | `<question>` | Independent read-only quick ask (120s), BOT.md + MEMORY.md + bounded recent main-session reference, no history archive |
 | `/bg` | `<task> / list / cancel <id or all>` | Independent background task with its own approval/cancel cards and artifact delivery |
 | `/cwd` | `[path \| reset]` | View, change, or reset the default working directory for future sessions |
 | `/status`, `/usage`, `/compact` | `[--skip-flush] [instructions]` | Inspect backend/context, query agy quota or Pi active-session tokens/estimated cost (not quota), or compact |

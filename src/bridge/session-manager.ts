@@ -12,7 +12,7 @@ import { Watch } from "../acp/watch.js";
 import { canonicalPath, validateCwd, type Config } from "../config.js";
 import { redact, redactSecrets, redactStreamingSecrets, log } from "../logger.js";
 import { StateStore, type ChatState, type FrontendProvider } from "./state-store.js";
-import { buildHandoff } from "./handoff.js";
+import { buildHandoff, buildSideContext } from "./handoff.js";
 import { MAX_TURN_TEXT_CHARS, TurnTracker, turnText, type ActiveTurn, type TurnOutcome } from "./turn-tracker.js";
 import { parseQuestionForm, questionTextTarget, type PendingQuestion } from "./questions.js";
 import { t, UiError, UiErrorCode, documentPrompt, resolveLocale, type Locale, type CardStatus, type NoticeCode } from "../i18n.js";
@@ -1513,7 +1513,7 @@ export class SessionManager {
     const runs = [...this.sideRuns.values()].filter(run => run.kind === kind);
     if (runs.length >= (kind === "btw" ? 4 : 6) || runs.filter(run => run.info.chatKey === chatKey).length >= (kind === "btw" ? 2 : 3))
       throw new UiError(UiErrorCode.SideTaskLimitReached);
-    const state = this.runtime(chatKey).state, cwd = this.cwd(this.outboundBaseCwd(chatKey)), client = this.client;
+    const r = this.runtime(chatKey), state = r.state, cwd = this.cwd(this.outboundBaseCwd(chatKey)), client = this.client;
     const gen = this.generation(chatKey);
     let id: string; do { id = randomBytes(2).toString("hex"); } while (this.sideRuns.has(id));
     const info: BackgroundTaskInfo = { id, chatKey, cwd, startedAt: Date.now(), promptPreview: redactSecrets(prompt).replace(/\s+/g, " ").slice(0, 80) };
@@ -1523,6 +1523,12 @@ export class SessionManager {
     const mode = kind === "btw" ? "plan" : ["full", "auto", "accept-edits", "default", "plan"].includes(state.preferredMode ?? "") ? state.preferredMode as IsolatedTaskOptions["mode"] : "default";
     const model = this.provider === "gemini_api" ? state.apiPreferredModel ?? this.config.geminiFallbackModel : state.preferredModel;
     const effort = this.provider === "gemini_api" ? state.apiPreferredEffort ?? this.config.geminiFallbackEffort : state.preferredEffort;
+    const sideSessionId = this.ownsSession(r) ? state.activeSessionId : undefined;
+    const activeAssistantText = r.tracker.activeTurn ? turnText(r.tracker.activeTurn) : undefined;
+    const sideContext = kind === "btw" && (sideSessionId || activeAssistantText)
+      ? buildSideContext({ ...this.memoryOptions(), historyArchiveEnabled: this.config.historyArchiveEnabled }, {
+        chatKey, sessionId: sideSessionId, activeAssistantText,
+      }) : undefined;
     const archive = (role: "user" | "assistant", text: string, result?: IsolatedTaskResult) => appendHistory({ ...this.memoryOptions(), historyArchiveEnabled: this.config.historyArchiveEnabled ?? true }, {
       role, kind: result && result.status !== "ok" ? "partial" : "message", origin: "background", text, chatKey,
       threadId: parseChatKey(chatKey).threadId, cwd, sessionId: info.sessionId,
@@ -1530,7 +1536,7 @@ export class SessionManager {
     if (kind === "bg") archive("user", `[bg #${id}] ${prompt}`);
     run.done = this.runEphemeralSession({ id, name: id, prompt, cwd, mode, model, effort,
       source: "manual", timeoutSeconds: kind === "btw" ? 120 : this.config.bgTimeoutSeconds ?? 1200,
-      signal: run.controller.signal }, client, { kind, info }).then(result => {
+      signal: run.controller.signal }, client, { kind, info, context: sideContext }).then(result => {
       if (!this.stopping && this.generation(chatKey) === gen && kind === "bg") {
         archive("assistant", `[bg #${id}] ${result.status}${result.errorKind ? " (" + result.errorKind + ")" : ""}\n` + extractOutboundFiles(result.text).text, result);
         this.emit({ kind: "bg-done", chatKey, task: { ...info }, result });
@@ -1563,7 +1569,7 @@ export class SessionManager {
     return this.runEphemeralSession(options, this.subscriptionClient);
   }
   private runEphemeralSession(options: IsolatedTaskOptions, client: CompatibleAgentBackend,
-    side?: { kind: "btw" | "bg"; info: BackgroundTaskInfo }): Promise<IsolatedTaskResult> {
+    side?: { kind: "btw" | "bg"; info: BackgroundTaskInfo; context?: string }): Promise<IsolatedTaskResult> {
     const started = Date.now();
     let status: IsolatedTaskResult["status"] = "ok", sessionId: string | undefined, cwd = options.cwd;
     let errorKind: IsolatedTaskResult["errorKind"], errorCode: number | undefined;
@@ -1651,7 +1657,8 @@ export class SessionManager {
         }
         const instructions = buildSessionInstructions({ ...this.memoryOptions(), sessionCwd: cwd, contextOnly: side?.kind === "btw" }).text;
         const context = side ? (side.kind === "btw" ?
-          "[Side-Channel Quick Ask] Give a direct, concise answer. This is a standalone read-only session: do not modify files, execute commands, start long tasks or retrieve main-chat history. No interactive approvals are available." :
+          "[Side-Channel Quick Ask] Give a direct, concise answer. This is a standalone read-only session: do not modify files, execute commands, or start long tasks. No interactive approvals are available. Use any attached main-chat reference context only to understand the user's question; this reply will not be added back to the main session." +
+            (side.context ? "\n\n" + side.context : "") :
           `[Background Task #${side.info.id}] Work independently on the user task. Interactive tool approvals are available. Report final results and requested artifacts with send-file directives.`) : "[Scheduled Task Context]\n" + JSON.stringify({ id: options.id, name: options.name, source: options.source,
           time: (options.now ?? new Date()).toISOString() }) + "\nThis is an unattended isolated task. No user is available for interactive questions. Do not wait for input." +
           (options.heartbeat ? " If there is no anomaly or change requiring attention, reply with ONLY [[NO_NOTIFY]] and no file directives." : "") +
