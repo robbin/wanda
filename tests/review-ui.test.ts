@@ -581,10 +581,10 @@ for (const locale of ["en", "zh"] as const) for (const decision of ["reject"] as
     // A single-decision prefix cannot reinterpret a batch token.
     await h.callback(c.approve.replace("rv:ba:", "rv:a:"), c.messageId, 1, undefined, 10);
     assert.ok(ok(f.review.list()).proposals!.every(p => p.status === "pending"));
-    const approve = t.mock.method(f.review, "approveBatch"), reject = t.mock.method(f.review, "rejectBatch");
+    const approve = t.mock.method(f.review, "approve"), reject = t.mock.method(f.review, "rejectBatch");
     await Promise.all([h.callback(c[decision], c.messageId, 1, "first", 10), h.callback(c.approve, c.messageId, 1, "other", 10)]);
     await h.callback(c[decision], c.messageId, 1, "replay", 10);
-    assert.equal(approve.mock.callCount() + reject.mock.callCount(), 1);
+    assert.equal(approve.mock.callCount(), 0); assert.equal(reject.mock.callCount(), 1);
     assert.ok(ok(f.review.list(true)).proposals!.every(p => p.status === "rejected"));
     assert.equal(existsSync(resolve(f.brain, "MEMORY.md")), false);
     const receipts = sends(h).filter(c => c.payload.text === text(locale, "reviewBatchRejected", { count: 3 }));
@@ -630,9 +630,9 @@ for (const mode of ["queued", "running"] as const) test(`batch callbacks do not 
 for (const locale of ["zh", "en"] as const) test(`list cannot approve batches; detail handles conflict and uncertain write: ${locale}`, async t => {
   const f = await mobileBatch(t), h = mockTelegram(t, { review: f.review }, "normal", { locale });
   await h.message("/review list"); const batch = batchCard(h);
-  const approveBatch = t.mock.method(f.review, "approveBatch");
+  const approve = t.mock.method(f.review, "approve");
   await h.callback(batch.approve, batch.messageId);
-  assert.equal(approveBatch.mock.callCount(), 0);
+  assert.equal(approve.mock.callCount(), 0);
   await h.callback(viewButton(h).callback_data, h.lastId()); const c = card(h);
   writeFileSync(resolve(f.brain, "MEMORY.md"), "external");
   await h.callback(c.approve, c.messageId);

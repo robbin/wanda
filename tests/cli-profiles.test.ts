@@ -671,3 +671,39 @@ test("custom state probe refuses unknown locks and never creates an absent exter
   assert.equal((await h.cli(["profile", "remove", "writing", "--force", "--yes"])).code, 0);
   assert.equal(fs.existsSync(dirname(external)), false);
 });
+
+
+const brainCommands = [
+  { args: ["history", "sessions"], error: "History configuration/read failed (details omitted)." },
+  { args: ["memory", "read"], error: "Memory configuration/read/write failed (details omitted)." },
+  { args: ["review", "list"], error: "Review configuration/read/write failed (details omitted)." },
+  { args: ["skills", "proposals"], error: "Skills configuration/read/write failed (details omitted)." },
+  { args: ["skills", "audit"], error: "Skills configuration/read/write failed (details omitted)." },
+];
+for (const command of brainCommands) test(`shared brain config routing remains read-only: ${command.args.join(" ")}`, async t => {
+  const h = fixture(t), defaultProfile = h.configure("default"), named = h.configure("writing");
+  fs.writeFileSync(resolve(h.app, ".env"), "DEFAULT_CWD=/wrong\nSTATE_FILE=/wrong/state.json\n");
+  const env: NodeJS.ProcessEnv = Object.freeze({ UNRELATED_OPTION: "preserved" });
+  for (const prefix of [[], ["-p", "default"], ["-p", "writing"]]) {
+    const result = await h.cli([...prefix, ...command.args, "--json"], { env });
+    assert.equal(result.code, 0, result.text); assert.doesNotThrow(() => JSON.parse(result.text));
+  }
+  assert.deepEqual(env, { UNRELATED_OPTION: "preserved" });
+  for (const profile of [defaultProfile, named]) assert.deepEqual(fs.readdirSync(dirname(profile.stateFile)), []);
+  const explicit = resolve(h.root, "selected.env"), wrong = resolve(h.root, "wrong.env");
+  fs.writeFileSync(explicit, `DEFAULT_CWD=${named.workspace}\nSTATE_FILE=${named.stateFile}\nAUTO_SEED_SKILL_MANAGER=false\n`);
+  fs.writeFileSync(wrong, "DEFAULT_CWD=/wrong\nSTATE_FILE=/wrong/state.json\n");
+  const selectedEnv: NodeJS.ProcessEnv = Object.freeze({ WANDA_ENV_FILE: wrong });
+  assert.equal((await h.cli([...command.args, "--json"], { env: selectedEnv })).code, 1);
+  const selected = await h.cli([...command.args, "--json", "--env-file", explicit], { env: selectedEnv });
+  assert.equal(selected.code, 0, selected.text); assert.deepEqual(selectedEnv, { WANDA_ENV_FILE: wrong });
+  const missing = await h.cli([...command.args, "--json", "--env-file", resolve(h.root, "missing.env")]);
+  assert.equal(missing.code, 1); assert.equal(missing.text, command.error);
+  // Existing environment values still win over dotenv entries; neither caller nor file is mutated.
+  const overrides: NodeJS.ProcessEnv = Object.freeze({ DEFAULT_CWD: named.workspace, STATE_FILE: named.stateFile,
+    ALLOWED_CWD_ROOTS: h.home, AUTO_SEED_SKILL_MANAGER: "false" });
+  const before = { ...overrides };
+  const overridden = await h.cli([...command.args, "--json", "--env-file", wrong], { env: overrides });
+  assert.equal(overridden.code, 0, overridden.text); assert.deepEqual(overrides, before);
+  for (const profile of [defaultProfile, named]) assert.deepEqual(fs.readdirSync(dirname(profile.stateFile)), []);
+});

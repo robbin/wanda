@@ -516,10 +516,10 @@ export class CronScheduler {
     const kvState: Pick<CronJobState, "lastKvError" | "lastKvErrorAt"> = {};
     if (execStatus === "ok" || execStatus === "silent") {
       const patches = [...(preflightPatch ? [preflightPatch] : []), ...(result.kvPatches ?? [])];
-      const committed = this.kv.applyPatches(job.id, patches);
-      if (!committed.ok) { kvError = committed.reason; log("cron_kv_commit_failed"); }
-      // A run that did not update KV is not evidence that the failed cursor commit recovered.
-      if (!committed.ok || patches.length) {
+      // No updates means no commit/read and no new warning; retain any earlier failure marker.
+      if (patches.length > 0) {
+        const committed = this.kv.applyPatches(job.id, patches);
+        if (!committed.ok) { kvError = committed.reason; log("cron_kv_commit_failed"); }
         kvState.lastKvError = kvError; kvState.lastKvErrorAt = kvError ? this.now().toISOString() : undefined;
       }
       // Script-only health is not evidence that the backend's quota has recovered.
@@ -562,7 +562,7 @@ export class CronScheduler {
       if (controller.signal.aborted) this.setDeliveryState(job.id, runId, { lastStatus: "cancelled" });
       log("cron_run_silent"); return;
     }
-    const record = { ...createPendingDelivery(job, result, runId, run.source, this.now().getTime()), kvError };
+    const record = { ...createPendingDelivery(job, result, runId, run.source, this.now().getTime()), ...(kvError ? { kvError } : {}) };
     await this.attemptDelivery(job, result, record, controller, run.source, run.sourceChatKey);
     const status = this.state.get(job.id).lastStatus;
     log(status === "ok" ? "cron_run_completed" : status === "timeout" ? "cron_run_timeout" : status === "cancelled" ? "cron_run_cancelled" : "cron_run_failed");

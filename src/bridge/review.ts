@@ -48,7 +48,7 @@ export interface ReviewModelInput { prompt: string; events: ReviewEvent[]; conte
 export type ReviewModel = (input: ReviewModelInput, signal: AbortSignal) => Promise<unknown>;
 export type ReviewBatchItem = { proposalId: string; digest: string };
 export type ReviewResult = { kind: "error"; error: string; message: string; readOnly?: boolean;
-  failedIndex?: number; failedProposalId?: string; batchError?: string } | {
+  failedIndex?: number; failedProposalId?: string } | {
   kind: "ok"; proposals?: ReviewProposal[]; proposal?: ReviewProposal; consumed?: number; noNew?: boolean;
   dryRun?: boolean; recovered?: boolean; budgetReached?: boolean; readOnly?: boolean;
 };
@@ -253,11 +253,9 @@ export class ReviewService {
   }
   approve(id: string, digest: string): ReviewResult { return this.decide(id, digest, true); }
   reject(id: string, digest?: string): ReviewResult { return this.decide(id, digest, false); }
-  approveBatch(items: ReviewBatchItem[], expectedBatchDigest: string): ReviewResult { return this.decideBatch(items, expectedBatchDigest, true); }
-  rejectBatch(items: ReviewBatchItem[], expectedBatchDigest: string): ReviewResult { return this.decideBatch(items, expectedBatchDigest, false); }
-  private decideBatch(items: ReviewBatchItem[], expectedBatchDigest: string, approve: boolean): ReviewResult {
-    let active: ReturnType<ReviewService["open"]> | undefined, written = false;
-    let failedIndex: number | undefined, failedProposalId: string | undefined, batchError: string | undefined;
+  rejectBatch(items: ReviewBatchItem[], expectedBatchDigest: string): ReviewResult {
+    let active: ReturnType<ReviewService["open"]> | undefined;
+    let failedIndex: number | undefined, failedProposalId: string | undefined;
     try {
       const isHex = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/i.test(value);
       if (!Array.isArray(items) || items.length < 1 || items.length > 20 ||
@@ -277,45 +275,11 @@ export class ReviewService {
         return p;
       });
       failedIndex = undefined; failedProposalId = undefined;
-      if (approve) {
-        const baseHash = proposals[0]!.baseMemoryHash;
-        const operations: MemoryOperation[] = [];
-        for (const [index, p] of proposals.entries()) {
-          failedIndex = index; failedProposalId = p.proposalId;
-          if (p.baseMemoryHash !== baseHash) reviewFail("conflict");
-        }
-        for (const [index, p] of proposals.entries()) {
-          failedIndex = index; failedProposalId = p.proposalId;
-          operations.push(...(p.operation.op === "batch" ? p.operation.operations : [p.operation]));
-          if (operations.length > 32) reviewFail("batch_limit");
-        }
-        failedIndex = undefined; failedProposalId = undefined;
-        let raw;
-        try { raw = readMemoryFile(memoryLocation(this.options)); } catch { reviewFail("memory_unavailable"); }
-        if (raw.version !== baseHash) reviewFail("conflict");
-        let text = raw.text;
-        for (const [index, p] of proposals.entries()) {
-          failedIndex = index; failedProposalId = p.proposalId;
-          const preview = previewMemoryWrite(text, { ...p.operation, expectedVersion: baseHash });
-          if (preview.kind === "error") { batchError = preview.error; reviewFail(preview.error); }
-          text = preview.text;
-        }
-        failedIndex = undefined; failedProposalId = undefined;
-        lock.verify();
-        // Exactly one cooperative, version-checked atomic replacement, never N individual writes.
-        const result = memoryWrite(this.options, { expectedVersion: baseHash, op: "batch", operations });
-        if (result.kind === "error") {
-          batchError = result.error;
-          reviewFail(result.error === "conflict" ? "conflict" : result.error === "lock_timeout" ? "busy" : "memory_unavailable");
-        }
-        written = true;
-      }
-      for (const p of proposals) p.status = approve ? "approved" : "rejected";
+      for (const p of proposals) p.status = "rejected";
       lock.verify(); files.save("review-proposals.json", store);
       return { kind: "ok", proposals };
     } catch (e) {
-      return { ...this.failure(written ? new ReviewError("approval_uncertain") : e),
-        ...(failedIndex === undefined ? {} : { failedIndex, failedProposalId }), ...(batchError ? { batchError } : {}) };
+      return { ...this.failure(e), ...(failedIndex === undefined ? {} : { failedIndex, failedProposalId }) };
     } finally { active?.lock.release(); }
   }
   private decide(id: string, digest: string | undefined, approve: boolean): ReviewResult {

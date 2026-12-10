@@ -135,6 +135,15 @@ function loadEnvIntoProcess(envFile: string, target: NodeJS.ProcessEnv, profile?
   }
 }
 
+function loadCliBrainConfig(ctx: CliContext, explicitEnvFile?: string) {
+  const env = { ...ctx.env };
+  const file = resolveEnvFile(explicitEnvFile, ctx.appRoot, env, ctx.home, ctx.cwd);
+  if (explicitEnvFile && !fs.existsSync(file)) throw new Error();
+  loadEnvIntoProcess(file, env, ctx.profile); // CLI only; never mutate the caller environment.
+  const config = loadBrainConfig(env, ctx.home, { readOnly: true });
+  return { env, config, options: { ...config, allowedRoots: config.allowedCwdRoots } };
+}
+
 function setEnvValue(template: string, key: string, value: string): string {
   const line = `${key}=${value}`;
   const pattern = new RegExp(`^${key}=.*$`, "m");
@@ -643,13 +652,9 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
     try { parsed = parseHistoryArgs(args); }
     catch { ctx.stderr(HISTORY_USAGE); return 1; }
     try {
-      const env = { ...ctx.env };
-      const file = resolveEnvFile(parsed.envFile, ctx.appRoot, env, ctx.home, ctx.cwd);
-      if (parsed.envFile && !fs.existsSync(file)) throw new Error();
-      loadEnvIntoProcess(file, env, ctx.profile); // CLI only; never mutate the caller environment.
-      const config = loadBrainConfig(env, ctx.home, { readOnly: true });
+      const { options } = loadCliBrainConfig(ctx, parsed.envFile);
       const { queryHistory } = await import("./bridge/history-query.js");
-      const result = queryHistory({ ...config, allowedRoots: config.allowedCwdRoots }, parsed.input);
+      const result = queryHistory(options, parsed.input);
       ctx.stdout(parsed.json ? JSON.stringify(result) : formatHistoryResult(result));
       return result.kind === "error" ? 1 : 0;
     } catch { ctx.stderr("History configuration/read failed (details omitted)."); return 1; }
@@ -662,13 +667,8 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
     try { parsed = parseMemoryArgs(args); }
     catch { ctx.stderr(MEMORY_USAGE); return 1; }
     try {
-      const env = { ...ctx.env };
-      const file = resolveEnvFile(parsed.envFile, ctx.appRoot, env, ctx.home, ctx.cwd);
-      if (parsed.envFile && !fs.existsSync(file)) throw new Error();
-      loadEnvIntoProcess(file, env, ctx.profile);
-      const config = loadBrainConfig(env, ctx.home, { readOnly: true });
+      const { options } = loadCliBrainConfig(ctx, parsed.envFile);
       const { memoryRead, memoryWrite } = await import("./bridge/memory-store.js");
-      const options = { ...config, allowedRoots: config.allowedCwdRoots };
       const result = parsed.action === "read" ? memoryRead(options) : memoryWrite(options, parsed.input);
       ctx.stdout(parsed.json ? JSON.stringify(result) : formatMemoryResult(result));
       return result.kind === "error" ? 1 : 0;
@@ -681,13 +681,9 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
     let parsed;
     try { parsed = parseReviewArgs(args); } catch { ctx.stderr(REVIEW_USAGE); return 1; }
     try {
-      const env = { ...ctx.env };
-      const file = resolveEnvFile(parsed.envFile, ctx.appRoot, env, ctx.home, ctx.cwd);
-      if (parsed.envFile && !fs.existsSync(file)) throw new Error();
-      loadEnvIntoProcess(file, env, ctx.profile);
-      const config = loadBrainConfig(env, ctx.home, { readOnly: true });
+      const { env, options } = loadCliBrainConfig(ctx, parsed.envFile);
       const { ReviewService } = await import("./bridge/review.js");
-      const service = new ReviewService({ ...config, allowedRoots: config.allowedCwdRoots }, { env });
+      const service = new ReviewService(options, { env });
       const result = await executeReviewArgs(service, parsed);
       ctx.stdout(parsed.json ? JSON.stringify(result) : formatReviewResult(result));
       return result.kind === "error" ? 1 : 0;
@@ -700,19 +696,15 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
     let parsed;
     try { parsed = parseSkillsArgs(args); } catch { ctx.stderr(SKILLS_USAGE); return 1; }
     try {
-      const env = { ...ctx.env };
-      const file = resolveEnvFile(parsed.envFile, ctx.appRoot, env, ctx.home, ctx.cwd);
-      if (parsed.envFile && !fs.existsSync(file)) throw new Error();
-      loadEnvIntoProcess(file, env, ctx.profile);
-      const config = loadBrainConfig(env, ctx.home, { readOnly: true });
+      const { env, options } = loadCliBrainConfig(ctx, parsed.envFile);
       if (parsed.action === "audit") {
         const { auditBotSkills, formatSkillAuditReport } = await import("./bridge/skill-audit.js");
-        const report = auditBotSkills({ ...config, allowedRoots: config.allowedCwdRoots }, parsed);
+        const report = auditBotSkills(options, parsed);
         ctx.stdout(parsed.json ? JSON.stringify(report) : formatSkillAuditReport(report, env.BOT_LOCALE === "zh" ? "zh" : "en", parsed));
         return 0;
       }
       const { SkillProposalService } = await import("./bridge/skill-proposals.js");
-      const service = new SkillProposalService({ ...config, allowedRoots: config.allowedCwdRoots });
+      const service = new SkillProposalService(options);
       const result = executeSkillsArgs(service, parsed);
       ctx.stdout(parsed.json ? JSON.stringify(result) : formatSkillsCliResult(result));
       return result.kind === "error" ? 1 : 0;

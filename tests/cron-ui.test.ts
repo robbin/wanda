@@ -648,3 +648,27 @@ for (const locale of ["en", "zh"] as const) for (const status of ["ok", "silent"
     await h.message("/cron"); assert.ok(!last(h).includes(warning));
     assert.equal(new CronStateStore(h.stateFile).get("daily").lastKvError, undefined);
   });
+
+
+for (const locale of ["en", "zh"] as const) test(`corrupt KV never produces commit warnings for a task with no KV patches: ${locale}`, async t => {
+  const h = mockTelegram(t, {}, "normal", { locale, languageCode: locale }); config(h, [job(h)]);
+  const kv = new CronKvStore(h.stateFile); assert.equal(kv.applyPatch("daily", { set: { old: 1 } }), true);
+  writeFileSync(kv.file, "{broken"); const logs: string[] = [];
+  t.mock.method(console, "log", (line: string) => logs.push(line));
+  const scheduler = new CronScheduler({ ...h.config, allowedIds: new Set([1]), cronEnabled: true, cronMaxConcurrency: 1 },
+    { runIsolatedTask: async () => result(h, { text: "ordinary report" }) }, h.ui.deliverScheduledResult);
+  t.after(() => scheduler.stop()); h.ui.setCronScheduler(scheduler);
+  const commit = t.mock.method(scheduler["kv"], "applyPatches"), pending = t.mock.method(scheduler["deliveries"], "set");
+  assert.equal(scheduler.triggerJob("daily"), "started"); await until(() => !scheduler.listJobs().jobs[0]!.running);
+  assert.equal(commit.mock.callCount(), 0, "no empty KV transaction or extra refresh");
+  assert.ok(pending.mock.callCount() > 0);
+  for (const call of pending.mock.calls) assert.equal(Object.hasOwn(call.arguments[0], "kvError"), false);
+  assert.equal(logs.filter(line => JSON.parse(line).event === "cron_kv_commit_failed").length, 0);
+  const state = new CronStateStore(h.stateFile).get("daily");
+  assert.equal(state.lastKvError, undefined); assert.equal(state.lastKvErrorAt, undefined);
+  assert.match(last(h), /ordinary report/);
+  const warning = text(locale, "cronKvCommitFailed", { reason: text(locale, "cronKvErrorStateInvalid") });
+  assert.ok(!last(h).includes(warning));
+  await h.message("/cron"); assert.ok(!last(h).includes(warning));
+  assert.equal(readFileSync(kv.file, "utf8"), "{broken");
+});
