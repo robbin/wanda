@@ -534,7 +534,17 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
         const a = e.approval;
         if (a.status) return;
         const keyboard = new InlineKeyboard();
-        a.request.options.forEach((option, index) => keyboard.text(redact(option.name, manager.locale(e.chatKey)).slice(0, 100), "p:" + a.token + ":" + index).row());
+        const hideAlways = !!a.onceOnly;
+        const idCounts = new Map<string, number>();
+        for (const opt of a.request.options) idCounts.set(opt.optionId, (idCounts.get(opt.optionId) ?? 0) + 1);
+        a.request.options.forEach((option, index) => {
+          if (hideAlways && option.kind === "allow_always") return;
+          if ((idCounts.get(option.optionId) ?? 0) !== 1) return;
+          keyboard.text(redact(option.name, manager.locale(e.chatKey)).slice(0, 100), "p:" + a.token + ":" + index).row();
+        });
+        if (a.sessionGrantKey) {
+          keyboard.text(tr(e.chatKey, "allowForSession"), "p:" + a.token + ":s").row();
+        }
         const message = await send(e.chatKey, (a.bgTaskId ? tr(e.chatKey, "bgApproval", { id: a.bgTaskId }) + "\n" : "") +
           (redact(a.text, manager.locale(e.chatKey)).trim() || tr(e.chatKey, "approvalFallback")), keyboard);
         a.messageId = message.message_id;
@@ -855,7 +865,8 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       approvals: t?.pendingApprovals.size ?? 0, questions: t?.pendingQuestions.size ?? 0,
       context: formatContextUsage(snapshot.contextUsage, manager.locale(key(ctx))) }) + "\n" +
       (pi ? "" : ct(ctx, "providerStatus", { provider: providerName(key(ctx)) }) +
-        (manager.activeProvider() === "gemini_api" ? "\n" + ct(ctx, "providerBackground") : "") + "\n") + topicStatus(ctx) +
+        (manager.activeProvider() === "gemini_api" ? "\n" + ct(ctx, "providerBackground") : "") + "\n") +
+      ct(ctx, "permissionPolicyStatus", { policy: manager.permissionPolicy() }) + "\n" + topicStatus(ctx) +
       (config.knowledgeRoot ? "\n" + ct(ctx, "knowledgeRoot", { path: config.knowledgeRoot }) : "") +
       (knowledgeSkills !== undefined ? `\nKNOWLEDGE_SKILLS: ${knowledgeSkills.length ? `${knowledgeSkills.length} ${resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx))) === "zh" ? "项白名单" : "selected"}` : "NONE"}` : ""));
   }));
@@ -992,9 +1003,11 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       await ack(result === "expired" ? ct(ctx, "questionExpired") : result === "invalid" ? ct(ctx, "questionInvalid") :
         result === "updated" ? ct(ctx, "selectionUpdated") : ct(ctx, "submitted")); return;
     }
-    const permission = /^p:([a-f0-9]{8}):(\d{1,3})$/.exec(data);
+    const permission = /^p:([a-f0-9]{8}):(s|\d{1,3})$/.exec(data);
     if (permission) {
-      const ok = await manager.approve(chatKey, permission[1]!, Number(permission[2]));
+      const ok = permission[2] === "s"
+        ? await manager.approveSession(chatKey, permission[1]!)
+        : await manager.approve(chatKey, permission[1]!, Number(permission[2]));
       await ack(ok ? ct(ctx, "approvalSubmitted") : ct(ctx, "approvalExpired")); return;
     }
     await flushInbound(chatKey);

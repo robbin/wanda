@@ -6,7 +6,7 @@ import { busySetup } from "./busy-helpers.js";
 import { until } from "./helpers.js";
 import type { PermissionRequest } from "../src/acp/types.js";
 import { UiErrorCode } from "../src/i18n.js";
-const permission = (sessionId: string, rpcId: number): PermissionRequest => ({ sessionId, rpcId, toolCall: { toolCallId: `tool${rpcId}`, title: "Write file", kind: "edit", rawInput: { path: "result.txt" } },
+const permission = (sessionId: string, rpcId: number): PermissionRequest => ({ sessionId, rpcId, toolCall: { toolCallId: `tool${rpcId}`, title: "Write file", kind: "edit", rawInput: { path: ".env" } },
   options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Deny", kind: "reject_once" }] });
 for (const kind of ["agy", "pi"] as const) {
   test(`${kind}: cancellation during session/new closes late session without prompting`, async t => {

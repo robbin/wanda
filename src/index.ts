@@ -137,7 +137,7 @@ async function runBot(hooks: RuntimeHooks): Promise<void> {
     stateFile: config.stateFile, autoSeedSkillManager: config.autoSeedSkillManager });
   const store = new StateStore(config.stateFile);
   const client = config.agentBackend === "pi" ? new PiRpcClient({ binary: config.piBinary, stateFile: config.stateFile,
-    model: config.piModel, thinking: config.piThinking, approvalMode: config.piApprovalMode, startupTimeoutMs: config.startupTimeoutMs }) : new RpcAcpClient(() => new StdioTransport({
+    model: config.piModel, thinking: config.piThinking, approvalMode: config.piApprovalMode, permissionPolicy: config.permissionPolicy, startupTimeoutMs: config.startupTimeoutMs }) : new RpcAcpClient(() => new StdioTransport({
     binary: config.agyBinary,
     args: ["acp", "--disable-telemetry", ...(config.processPerSession ? ["--process-per-session"] : [])],
     cwd: config.defaultCwd,

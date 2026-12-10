@@ -19,7 +19,7 @@ export class UiError extends Error {
   constructor(readonly code: UiErrorCode) { super(code); this.name = "UiError"; }
 }
 export type AttachmentErrorCode = "attachmentTooLarge" | "attachmentDownloadFailed";
-export type NoticeCode = "queueCleared" | "toolLoopAborted" | "compactFlushing" | "compactAborted" | "quietNotice" | "quietRecoveryNotice" | "authNotice" | "cancelTimeoutNotice" | "resetNotice" | "answerLength" |
+export type NoticeCode = "queueCleared" | "toolLoopAborted" | "permissionCircuitBreak" | "bgPermissionCircuitBreak" | "compactFlushing" | "compactAborted" | "quietNotice" | "quietRecoveryNotice" | "authNotice" | "cancelTimeoutNotice" | "resetNotice" | "answerLength" |
   "stallCancelOnly" | "stallExhausted" | "stallRecovering" | "stallContinuing" | "stallAborted";
 export type CardStatus = { code: "reset" | "ended" | "cancelled" | "closed" | "submitted" | "textSubmitted" | "questionCancelled" }
   | { code: "selected"; value: string };
@@ -54,6 +54,10 @@ const en = {
   queueView: "View queue", queueDelete: "Remove #{n}", queueResume: "Continue next", queueClear: "Clear queue",
   queueUsage: "/queue <message> | list | del <n> | clear | resume",
   toolLoopAborted: "🛑 Automatically stopped: {tool} was called with identical arguments {count} times.",
+  permissionCircuitBreak: "🛑 Stopped this turn after {count} consecutive permission denials. Send a message to tell me how to proceed.",
+  bgPermissionCircuitBreak: "🛑 Background task #{id} stopped after {count} consecutive permission denials.",
+  allowForSession: "Allow similar for session",
+  permissionPolicyStatus: "Permission policy: {policy} (guardrail, not an OS sandbox)",
   compactFlushing: "Saving any unsaved durable memory, then compacting context…",
   compactAborted: "Compaction stopped because the memory flush did not complete.",
   cronToolLoop: "🛑 {name}: automatically stopped due to repeated identical tool calls.",
@@ -413,6 +417,10 @@ const zh: Record<MessageKey, string> = {
   queueView: "查看队列", queueDelete: "删除 #{n}", queueResume: "继续下一条", queueClear: "清空队列",
   queueUsage: "/queue <消息> | list | del <n> | clear | resume",
   toolLoopAborted: "🛑 已自动中止：工具 {tool} 连续 {count} 次使用相同参数调用。",
+  permissionCircuitBreak: "🛑 本会话已连续拒绝 {count} 次权限请求，已中止本轮执行，请直接发消息告诉我下一步。",
+  bgPermissionCircuitBreak: "🛑 后台任务 #{id} 已连续拒绝 {count} 次权限请求，已中止执行。",
+  allowForSession: "本会话放行同类",
+  permissionPolicyStatus: "权限策略：{policy}（减负护栏，非系统沙箱）",
   compactFlushing: "正在整理未落盘记忆，随后压缩上下文…",
   compactAborted: "记忆整理未完成，已中止整个压缩流程。",
   cronToolLoop: "🛑 {name}：因重复工具调用死循环已自动中止。",

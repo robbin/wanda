@@ -93,45 +93,79 @@ test("wanda-brain three read-only tools auto-approve with allow_once without emi
   await h.manager.cancel("1");
 });
 
-test("wanda-brain memory_write always requires Telegram approval card", async t => {
-  const h = setup(t);
-  await h.manager.prompt("1", "hold");
-  await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
-  const sessionId = h.manager.snapshot("1").state.activeSessionId!;
+test("wanda-brain memory_write requires approval in strict mode and auto-approves in relaxed mode", async t => {
+  const strict = setup(t, { permissionPolicy: "strict" });
+  await strict.manager.prompt("1", "hold");
+  await until(() => strict.manager.snapshot("1").turn?.currentSegmentText);
+  const strictSession = strict.manager.snapshot("1").state.activeSessionId!;
 
   await sendPermission(
-    h,
-    sessionId,
-    "perm-write-1",
+    strict,
+    strictSession,
+    "perm-write-strict",
     mcpToolCall("wanda-brain", "memory_write", { expectedVersion: "missing", op: "add", text: "note" }),
   );
-  await until(() => approvalFor(h, "perm-write-1"));
-  assert.equal(replyFor(h, "perm-write-1"), undefined);
-  const card = approvalFor(h, "perm-write-1")!;
-  assert.equal(await h.manager.approve("1", card.token, 0), true);
-  assert.deepEqual(replyFor(h, "perm-write-1")!.result, { outcome: { outcome: "selected", optionId: "allow" } });
-  await h.manager.cancel("1");
+  await until(() => approvalFor(strict, "perm-write-strict"));
+  assert.equal(replyFor(strict, "perm-write-strict"), undefined);
+  const card = approvalFor(strict, "perm-write-strict")!;
+  assert.equal(card.onceOnly, true);
+  assert.equal(card.sessionGrantKey, undefined);
+  assert.equal(await strict.manager.approve("1", card.token, 0), true);
+  assert.deepEqual(replyFor(strict, "perm-write-strict")!.result, { outcome: { outcome: "selected", optionId: "allow" } });
+  await strict.manager.cancel("1");
+
+  const relaxed = setup(t, { permissionPolicy: "relaxed" });
+  await relaxed.manager.prompt("1", "hold");
+  await until(() => relaxed.manager.snapshot("1").turn?.currentSegmentText);
+  const relaxedSession = relaxed.manager.snapshot("1").state.activeSessionId!;
+  await sendPermission(
+    relaxed,
+    relaxedSession,
+    "perm-write-relaxed",
+    mcpToolCall("wanda-brain", "memory_write", { expectedVersion: "missing", op: "add", text: "note" }),
+  );
+  await until(() => replyFor(relaxed, "perm-write-relaxed"));
+  assert.deepEqual(replyFor(relaxed, "perm-write-relaxed")!.result, { outcome: { outcome: "selected", optionId: "allow" } });
+  assert.equal(approvalFor(relaxed, "perm-write-relaxed"), undefined);
+  await relaxed.manager.cancel("1");
 });
 
-test("other MCP server same-name tools and abnormal/mismatched toolCall fields fail closed to approval cards", async t => {
-  const h = setup(t, { knowledgeWorkspace: true });
+test("strict mode gates other MCP servers and both policies fail closed on malformed/spoofed toolCall fields", async t => {
+  const strict = setup(t, { knowledgeWorkspace: true, permissionPolicy: "strict" });
+  await strict.manager.prompt("1", "hold");
+  await until(() => strict.manager.snapshot("1").turn?.currentSegmentText);
+  const strictSession = strict.manager.snapshot("1").state.activeSessionId!;
+
+  const strictOtherCases: Array<[string, Record<string, unknown>]> = [
+    ["other-knowledge", mcpToolCall("other-mcp", "knowledge_search", { query: "x" })],
+    ["other-server-read", mcpToolCall("other-mcp", "memory_read", {})],
+    ["other-server-search", mcpToolCall("other-mcp", "session_search", { query: "x" })],
+    ["case-spoof-server", mcpToolCall("Wanda-Brain", "memory_read", {})],
+  ];
+  for (const [label, toolCall] of strictOtherCases) {
+    const rpcId = "perm-strict-" + label;
+    await sendPermission(strict, strictSession, rpcId, toolCall);
+    await until(() => approvalFor(strict, rpcId));
+    assert.equal(replyFor(strict, rpcId), undefined, `strict case ${label} must not auto-approve`);
+    const card = approvalFor(strict, rpcId)!;
+    assert.equal(await strict.manager.approve("1", card.token, 0), true);
+  }
+  await strict.manager.cancel("1");
+
+  const h = setup(t, { knowledgeWorkspace: true, permissionPolicy: "relaxed" });
   await h.manager.prompt("1", "hold");
   await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
   const sessionId = h.manager.snapshot("1").state.activeSessionId!;
 
   const cases: Array<[string, Record<string, unknown>]> = [
-    ["other-knowledge", mcpToolCall("other-mcp", "knowledge_search", { query: "x" })],
     ["knowledge-title", { ...mcpToolCall("wanda-brain", "knowledge_search"), title: "MCP Tool memory_read" }],
     ["knowledge-raw", { ...mcpToolCall("wanda-brain", "knowledge_search"), rawInput: null }],
     ["knowledge-args", { ...mcpToolCall("wanda-brain", "knowledge_search", { query: "x" }), args: { ServerName: "wanda-brain", ToolName: "knowledge_search", Arguments: { query: "different" } } }],
-    ["other-server-read", mcpToolCall("other-mcp", "memory_read", {})],
-    ["other-server-search", mcpToolCall("other-mcp", "session_search", { query: "x" })],
-    ["case-spoof-server", mcpToolCall("Wanda-Brain", "memory_read", {})],
     ["whitespace-spoof-tool", { ...mcpToolCall("wanda-brain", "memory_read", {}), title: "MCP Tool memory_read ", rawInput: { ServerName: "wanda-brain", ToolName: "memory_read ", Arguments: {} }, args: { ServerName: "wanda-brain", ToolName: "memory_read ", Arguments: {} } }],
     ["wrong-tool-name", { ...mcpToolCall("wanda-brain", "memory_read", {}), name: "run_command" }],
     ["missing-tool-name", (() => { const c = mcpToolCall("wanda-brain", "memory_read", {}); delete (c as Record<string, unknown>).name; return c; })()],
     ["wrong-kind", { ...mcpToolCall("wanda-brain", "memory_read", {}), kind: "edit" }],
-    ["missing-kind", (() => { const c = mcpToolCall("wanda-brain", "memory_read", {}); delete (c as Record<string, unknown>).kind; return c; })()],
+    ["missing-kind", (() => { const c = mcpToolCall("wanda-brain", "memory_read", {}), k = c as Record<string, unknown>; delete k.kind; return k; })()],
     ["mismatched-title", { ...mcpToolCall("wanda-brain", "memory_read", {}), title: "MCP Tool memory_write" }],
     ["missing-title", (() => { const c = mcpToolCall("wanda-brain", "memory_read", {}); delete (c as Record<string, unknown>).title; return c; })()],
     ["null-raw-input", { ...mcpToolCall("wanda-brain", "memory_read", {}), rawInput: null }],
@@ -149,7 +183,7 @@ test("other MCP server same-name tools and abnormal/mismatched toolCall fields f
     await until(() => approvalFor(h, rpcId));
     assert.equal(replyFor(h, rpcId), undefined, `case ${label} must not auto-approve`);
     const card = approvalFor(h, rpcId)!;
-    assert.equal(await h.manager.approve("1", card.token, 1), true);
+    assert.equal(await h.manager.approve("1", card.token, 0), true);
   }
   await h.manager.cancel("1");
 });

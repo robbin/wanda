@@ -8,6 +8,7 @@ import { sanitizeChildEnv } from "../config.js";
 import { buildBrainMcp, type BrainMcpOptions } from "../acp/brain-mcp.js";
 import { piExtensionPath, piPrivateSkills } from "./pi-resources.js";
 import { APPROVAL_MODES, INTERNAL_MODE_COMMAND, type ApprovalMode } from "./pi-extension.js";
+import { isPermissionPolicy, type PermissionPolicy } from "./permission-policy.js";
 import { decodePiDialog, encodePiAnswer, type PiDialog } from "./pi-ui.js";
 import { redact } from "../logger.js";
 import { MAX_FRAME_BYTES, PiJsonlDecoder, type PiFrame } from "./pi-jsonl.js";
@@ -88,7 +89,7 @@ interface ProcessSession {
   turn?: Turn; tools: Map<string, { name: string; title: string }>; approvalMode: ApprovalMode; isolated: boolean;
 }
 export interface PiRpcClientOptions {
-  binary?: string; stateFile: string; model?: string; thinking?: string; approvalMode?: string; env?: NodeJS.ProcessEnv;
+  binary?: string; stateFile: string; model?: string; thinking?: string; approvalMode?: string; permissionPolicy?: PermissionPolicy; env?: NodeJS.ProcessEnv;
   startupTimeoutMs?: number; maxSessions?: number; gracefulExitMs?: number;
   /** Injectable process seams for deterministic offline fixtures; production uses Node spawn. */
   spawn?: typeof spawn;
@@ -148,8 +149,10 @@ export class PiRpcClient implements AgentBackend {
     if (this.processes.size >= (this.options.maxSessions ?? 32)) throw new Error("pi_pool_full");
     const env = sanitizeChildEnv(this.options.env ?? process.env);
     // Never inherit another bridge's private mount or unattended policy.
-    delete env.WANDA_PI_BRAIN_MCP; delete env.WANDA_PI_ISOLATED; delete env.WANDA_PI_APPROVAL_MODE;
+    delete env.WANDA_PI_BRAIN_MCP; delete env.WANDA_PI_ISOLATED; delete env.WANDA_PI_APPROVAL_MODE; delete env.WANDA_PI_PERMISSION_POLICY;
     env.WANDA_PI_APPROVAL_MODE = approvalMode;
+    const rawPolicy = this.options.permissionPolicy ?? (this.options.env ?? process.env).PERMISSION_POLICY;
+    env.WANDA_PI_PERMISSION_POLICY = isPermissionPolicy(rawPolicy) ? rawPolicy : "relaxed";
     if (isolated) env.WANDA_PI_ISOLATED = "1";
     const brain = this.brain && buildBrainMcp(this.brain);
     if (brain) env.WANDA_PI_BRAIN_MCP = JSON.stringify({ command: brain.command, args: brain.args,

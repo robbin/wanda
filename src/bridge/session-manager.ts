@@ -6,6 +6,7 @@ import { basename } from "node:path";
 import { parentChatKey, parseChatKey } from "../telegram/topics.js";
 import { AcpRpcError, type AcpConfigOption } from "../acp/client.js";
 import { AGY_CAPABILITIES, type AgentBackendKind, type CompactResult, type CompatibleAgentBackend, type SessionUsageStats } from "../backend/types.js";
+import { classifyAcpPermissionToolCall, CONSECUTIVE_DENY_LIMIT, type PermissionPolicy } from "../backend/permission-policy.js";
 import { sessionSchema } from "../acp/types.js";
 import type { ContextUsage, ElicitationRequest, ElicitationResult, PermissionRequest, PromptContentBlock, PromptResult, RpcId, SessionInfo, SessionUpdate } from "../acp/types.js";
 import { Watch } from "../acp/watch.js";
@@ -43,10 +44,11 @@ export interface IsolatedTaskResult {
   errorKind?: "overloaded" | "rate_limited" | "timeout" | "preflight" | "unknown" | "tool_loop";
   errorCode?: number; kvPatches?: CronKvPatch[];
 }
-interface IsolatedRun { active: boolean; client: CompatibleAgentBackend; chatKey?: string; bgTaskId?: string; readOnly?: boolean; guard: ToolLoopGuard; hint(action: ToolLoopAction): void; autoApprovePermissions: boolean; text: string; maxOutputChars: number; textTruncated: boolean; abort(status: "cancelled" | "error", kind?: IsolatedTaskResult["errorKind"]): void }
+interface IsolatedRun { active: boolean; client: CompatibleAgentBackend; chatKey?: string; bgTaskId?: string; readOnly?: boolean; approvalMode?: string; consecutivePermissionDenies: number; guard: ToolLoopGuard; hint(action: ToolLoopAction): void; autoApprovePermissions: boolean; text: string; maxOutputChars: number; textTruncated: boolean; abort(status: "cancelled" | "error", kind?: IsolatedTaskResult["errorKind"]): void }
 export interface PendingApproval {
   token: string; request: PermissionRequest; sessionId: string; chatId: string; messageId?: number;
-  text: string; status?: CardStatus; bgTaskId?: string;
+  text: string; status?: CardStatus; bgTaskId?: string; onceOnly?: boolean; sessionGrantKey?: string;
+  modeRevision?: number; sessionEpoch?: number; turnId?: string; inputRevision?: number;
 }
 export type BridgeEvent =
   | { kind: "bg-done"; chatKey: string; task: BackgroundTaskInfo; result: IsolatedTaskResult }
@@ -120,6 +122,7 @@ interface Runtime {
   instructionsInFlight?: symbol; // Write reservation only; never persisted in ChatState.
   contextUsage?: ContextUsage; contextWarnTier: 0 | 1 | 2; lastTurnUsage?: unknown; availableCommands: Map<string, AvailableCommand>;
   commandsReady: boolean; commandsWaiters: Set<() => void>;
+  sessionAllowedPermissions: Set<string>; consecutivePermissionDenies: number; modeRevision: number;
 }
 function recentUniqueSessions(sessions: SessionInfo[]): SessionInfo[] {
   const timestamp = (s: SessionInfo) => { const n = Date.parse(s.updatedAt ?? ""); return Number.isFinite(n) ? n : 0; };
@@ -250,8 +253,9 @@ export class SessionManager {
   activeProvider(): FrontendProvider { return this.provider; }
   backendKind(): AgentBackendKind { return (this.subscriptionClient.capabilities ?? AGY_CAPABILITIES).kind; }
   backendCapabilities() { return this.subscriptionClient.capabilities ?? AGY_CAPABILITIES; }
+  permissionPolicy(): PermissionPolicy { return this.config.permissionPolicy ?? "relaxed"; }
   constructor(readonly subscriptionClient: CompatibleAgentBackend, private store: StateStore,
-    private config: Pick<Config, "knowledgeRoot" | "knowledgeSkills" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "locale" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "skillNudgeMinTools" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds">> & RecoveryOptions & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number },
+    private config: Pick<Config, "knowledgeRoot" | "knowledgeSkills" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "locale" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "skillNudgeMinTools" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "permissionPolicy">> & RecoveryOptions & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number },
     private apiClientFactory?: () => CompatibleAgentBackend) {
     this.now = config.now ?? Date.now;
     this.lastIdleTick = this.now();
@@ -567,7 +571,7 @@ export class SessionManager {
           Object.assign(state, parent[field] !== undefined ? { [field]: parent[field] } : {});
         }
       }
-      r = { state, taskQueue: [], queuePaused: false, guard: new ToolLoopGuard(), archiveTurn: true, idleMs: 0, inputRevision: ++this.nextInputRevision, loaded: false, options: [], version: 0, sessionEpoch: 0, archiveOrigin: "interactive", contextWarnTier: 0, availableCommands: new Map(), commandsReady: false, commandsWaiters: new Set(), tracker: new TurnTracker((turn, start) => {
+      r = { state, taskQueue: [], queuePaused: false, guard: new ToolLoopGuard(), archiveTurn: true, idleMs: 0, inputRevision: ++this.nextInputRevision, loaded: false, options: [], version: 0, sessionEpoch: 0, archiveOrigin: "interactive", contextWarnTier: 0, availableCommands: new Map(), commandsReady: false, commandsWaiters: new Set(), sessionAllowedPermissions: new Set(), consecutivePermissionDenies: 0, modeRevision: 0, tracker: new TurnTracker((turn, start) => {
         if (start) { r!.guard = new ToolLoopGuard(); this.watch.track(turn.sessionId); }
         this.emit({ kind: start ? "turn-start" : "turn-update", chatKey, turn });
       }, (turn, outcome) => {
@@ -658,7 +662,7 @@ export class SessionManager {
   // Invalidate synchronously, before queued controls, downloads or other awaits.
   userInput(chatKey: string): void {
     const r = this.runtimes.get(chatKey);
-    if (r) { r.compactFlushPending = undefined; r.idleMs = 0; r.inputRevision = ++this.nextInputRevision; }
+    if (r) { r.compactFlushPending = undefined; r.idleMs = 0; r.inputRevision = ++this.nextInputRevision; r.consecutivePermissionDenies = 0; }
     this.failedInputs.delete(chatKey);
     this.recovery.invalidate(chatKey, r?.state.activeSessionId);
   }
@@ -670,6 +674,9 @@ export class SessionManager {
     r.instructionsInFlight = undefined;
     r.contextWarnTier = 0; r.contextUsage = undefined; r.lastTurnUsage = undefined; r.availableCommands = new Map();
     r.commandsReady = false;
+    r.sessionAllowedPermissions.clear();
+    r.consecutivePermissionDenies = 0;
+    r.modeRevision++;
     for (const done of [...r.commandsWaiters]) done();
   }
   private waitForCommands(r: Runtime, timeoutMs = 500): Promise<void> {
@@ -1336,7 +1343,13 @@ export class SessionManager {
       } else if (id === "thought_level") {
         if (this.provider === "gemini_api") r.state.apiPreferredEffort = value; else r.state.preferredEffort = value;
       }
-      else if (id === "mode") r.state.preferredMode = value;
+      else if (id === "mode") {
+        r.state.preferredMode = value;
+        r.modeRevision++;
+        r.sessionAllowedPermissions.clear();
+        r.consecutivePermissionDenies = 0;
+        this.invalidateApprovals(chatKey, { code: "cancelled" });
+      }
       this.save(chatKey, r);
     }, undefined);
   }
@@ -1432,15 +1445,20 @@ export class SessionManager {
       this.emit({ kind: "question-end", chatKey, question: q });
     }
   }
+  private singleAllowOnceOption(req: PermissionRequest): PermissionRequest["options"][number] | undefined {
+    // Only ever select a single unambiguous allow_once option whose optionId is unique across all options.
+    const allowOnce = req.options.filter(o => o.kind === "allow_once");
+    if (allowOnce.length !== 1) return undefined;
+    const candidate = allowOnce[0]!;
+    return req.options.filter(o => o.optionId === candidate.optionId).length === 1 ? candidate : undefined;
+  }
   private autoApproveReadOnlyBrainOption(req: PermissionRequest): PermissionRequest["options"][number] | undefined {
     if (this.config.mcpEnabled === false) return undefined;
     const toolName = matchReadOnlyBrainTool(req.toolCall);
     if (!toolName) return undefined;
     if (toolName === "session_search" && this.config.historyArchiveEnabled === false) return undefined;
     if (toolName === "knowledge_search" && !this.config.knowledgeRoot) return undefined;
-    // Only ever select a single unambiguous allow_once option; never fall back to allow_always.
-    const allowOnce = req.options.filter(o => o.kind === "allow_once");
-    return allowOnce.length === 1 ? allowOnce[0] : undefined;
+    return this.singleAllowOnceOption(req);
   }
   private permission(req: PermissionRequest, client = this.client): void {
     const isolated = this.isolatedRun(client, req.sessionId);
@@ -1462,6 +1480,28 @@ export class SessionManager {
       void client.respondPermission(req.rpcId, { outcome: "selected", optionId: autoApproveOption.optionId }).catch(() => {});
       return;
     }
+    let onceOnly = false;
+    let sessionGrantKey: string | undefined;
+    if (this.backendKind() === "agy") {
+      const classification = classifyAcpPermissionToolCall(req.toolCall as Record<string, unknown>);
+      const currentMode = isolated?.bgTaskId ? isolated.approvalMode : (r?.options.find(o => o.id === "mode")?.currentValue ?? r?.state.preferredMode);
+      const inPlanMode = currentMode === "plan";
+      const allowOnce = this.singleAllowOnceOption(req);
+      const relaxedAllowed = this.permissionPolicy() === "relaxed" && !classification.sensitive && classification.relaxedAutoApprove
+        && (classification.reason !== "brain_memory_write" || this.config.mcpEnabled !== false)
+        && (!inPlanMode || classification.readOnlySafe);
+      const sessionAllowed = !isolated?.bgTaskId && !!r && !inPlanMode && !classification.sensitive
+        && !!classification.sessionKey && r.sessionAllowedPermissions.has(classification.sessionKey);
+      if (allowOnce && (relaxedAllowed || sessionAllowed)) {
+        if (r) this.watch.activity(req.sessionId, this.busy(r));
+        void client.respondPermission(req.rpcId, { outcome: "selected", optionId: allowOnce.optionId }).catch(() => {});
+        return;
+      }
+      onceOnly = classification.sensitive || classification.reason === "brain_memory_write";
+      if (!isolated?.bgTaskId && !inPlanMode && !onceOnly && classification.sessionKey && allowOnce) {
+        sessionGrantKey = classification.sessionKey;
+      }
+    }
     if (isolated?.bgTaskId) {
       const pending = [...this.approvals.values()].filter(a => a.bgTaskId === isolated.bgTaskId);
       if (pending.some(a => a.request.rpcId === req.rpcId)) return;
@@ -1475,6 +1515,8 @@ export class SessionManager {
       .filter(([key, value]) => ["command", "commandline", "cmd", "path", "file_path", "filepath", "cwd", "url"].includes(key.toLowerCase()) && typeof value === "string")
       .map(([key, value]) => key + ": " + redact(String(value))).join("\n") : "";
     const approval: PendingApproval = { token, request: req, sessionId: req.sessionId, chatId: chatKey, bgTaskId: isolated?.bgTaskId,
+      onceOnly, sessionGrantKey,
+      ...(r ? { modeRevision: r.modeRevision, sessionEpoch: r.sessionEpoch, turnId: r.tracker.activeTurn?.turnId, inputRevision: r.inputRevision } : {}),
       text: (redact(req.toolCall.title ?? req.toolCall.kind ?? "") + "\n" + summary).slice(0, 500) };
     this.approvals.set(token, approval);
     if (r) { r.tracker.activeTurn!.pendingApprovals.add(token); this.watch.setBusy(req.sessionId, true); }
@@ -1484,15 +1526,80 @@ export class SessionManager {
     const approval = this.approvals.get(token);
     const option = approval?.request.options[index];
     if (!approval || approval.chatId !== chatKey || !Number.isInteger(index) || !option) return false;
+    if (approval.onceOnly && option.kind === "allow_always") return false;
+    // Reject ambiguous optionIds shared across multiple options (e.g. colliding allow_once + allow_always).
+    if (approval.request.options.filter(o => o.optionId === option.optionId).length !== 1) return false;
     const isolated = approval.bgTaskId ? this.isolatedRun(this.client, approval.sessionId) : undefined;
     if (approval.bgTaskId && (!isolated?.active || isolated.bgTaskId !== approval.bgTaskId)) return false;
+    const r = !approval.bgTaskId ? this.runtime(chatKey) : undefined;
+    if (r && ((approval.modeRevision !== undefined && approval.modeRevision !== r.modeRevision)
+      || (approval.sessionEpoch !== undefined && approval.sessionEpoch !== r.sessionEpoch))) return false;
     if (!approval.bgTaskId) this.resetIdle(chatKey);
     this.approvals.delete(token); // Delete before first await: duplicate callbacks cannot reenter.
-    if (!approval.bgTaskId) this.runtime(chatKey).tracker.activeTurn?.pendingApprovals.delete(token);
+    if (r) r.tracker.activeTurn?.pendingApprovals.delete(token);
     approval.status = { code: "selected", value: redact(option.name).slice(0, 100) };
-    if (!approval.bgTaskId) { const r = this.runtime(chatKey); this.watch.activity(approval.sessionId, this.busy(r)); }
+    if (r) this.watch.activity(approval.sessionId, this.busy(r));
+    let triggerCircuitBreak = false;
+    let triggerBgCircuitBreak = false;
+    if (this.backendKind() === "agy") {
+      const rejected = option.kind === "reject_once" || option.kind === "reject_always";
+      if (r) {
+        if (!rejected) r.consecutivePermissionDenies = 0;
+        else {
+          r.consecutivePermissionDenies++;
+          if (r.consecutivePermissionDenies >= CONSECUTIVE_DENY_LIMIT) {
+            r.consecutivePermissionDenies = 0;
+            triggerCircuitBreak = true;
+          }
+        }
+      } else if (isolated && approval.bgTaskId) {
+        if (!rejected) isolated.consecutivePermissionDenies = 0;
+        else {
+          isolated.consecutivePermissionDenies++;
+          if (isolated.consecutivePermissionDenies >= CONSECUTIVE_DENY_LIMIT) {
+            isolated.consecutivePermissionDenies = 0;
+            triggerBgCircuitBreak = true;
+          }
+        }
+      }
+    }
     this.emit({ kind: "approval-end", chatKey, approval });
     await (isolated?.client ?? this.client).respondPermission(approval.request.rpcId, { outcome: "selected", optionId: option.optionId });
+    if (triggerCircuitBreak && r) {
+      const turn = r.tracker.activeTurn;
+      if (turn && !turn.canceling && turn.sessionId === approval.sessionId
+        && turn.turnId === approval.turnId && r.inputRevision === approval.inputRevision
+        && r.sessionEpoch === approval.sessionEpoch && r.modeRevision === approval.modeRevision) {
+        this.recovery.invalidate(chatKey, turn.sessionId, true);
+        this.pauseQueue(chatKey, r);
+        void this.cancelRuntime(chatKey, r).catch(() => {});
+        this.emit({ kind: "notice", chatKey, code: "permissionCircuitBreak", values: { count: CONSECUTIVE_DENY_LIMIT } });
+      }
+    }
+    if (triggerBgCircuitBreak && isolated?.active && approval.bgTaskId) {
+      this.cancelBackgroundTask(chatKey, approval.bgTaskId);
+      this.emit({ kind: "notice", chatKey, code: "bgPermissionCircuitBreak", values: { id: approval.bgTaskId, count: CONSECUTIVE_DENY_LIMIT } });
+    }
+    return true;
+  }
+  async approveSession(chatKey: string, token: string): Promise<boolean> {
+    const approval = this.approvals.get(token);
+    if (!approval || approval.chatId !== chatKey || approval.bgTaskId || !approval.sessionGrantKey) return false;
+    const r = this.runtime(chatKey);
+    if (approval.modeRevision !== r.modeRevision || approval.sessionEpoch !== r.sessionEpoch) return false;
+    const option = this.singleAllowOnceOption(approval.request);
+    if (!option) return false;
+    this.resetIdle(chatKey);
+    this.approvals.delete(token); // Delete before first await: duplicate callbacks cannot reenter.
+    r.tracker.activeTurn?.pendingApprovals.delete(token);
+    if (r.state.activeSessionId === approval.sessionId) {
+      r.sessionAllowedPermissions.add(approval.sessionGrantKey);
+    }
+    r.consecutivePermissionDenies = 0;
+    approval.status = { code: "selected", value: redact(option.name + " (session)").slice(0, 100) };
+    this.watch.activity(approval.sessionId, this.busy(r));
+    this.emit({ kind: "approval-end", chatKey, approval });
+    await this.client.respondPermission(approval.request.rpcId, { outcome: "selected", optionId: option.optionId });
     return true;
   }
   private invalidateApprovals(chatKey: string, status: CardStatus, respond = true, bgTaskId?: string): void {
@@ -1590,7 +1697,7 @@ export class SessionManager {
     const rpcOptions = { signal: rpcController.signal, resetOnTimeout: false };
     const approvalMode = options.mode === "full" ? "auto" : options.mode;
     const run: IsolatedRun = { active: true, client, chatKey: side?.info.chatKey, bgTaskId: side?.kind === "bg" ? side.info.id : undefined,
-      readOnly: side?.kind === "btw", guard: new ToolLoopGuard(), hint: action => {
+      readOnly: side?.kind === "btw", approvalMode, consecutivePermissionDenies: 0, guard: new ToolLoopGuard(), hint: action => {
       if (!sessionId || !run.active) return;
       try {
         if (client.steer) void client.steer(sessionId, toolLoopHint(action), rpcOptions).then(result => {

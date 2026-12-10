@@ -237,7 +237,7 @@ if (mode.startsWith("usage-")) {
             Cmd: "pwd", FILE_PATH: "/workspace/file.py", FilePath: "/workspace/other.txt", CWD: "/workspace",
             URL: "https://example.invalid/private?token=SHOULD_NOT_APPEAR",
             Token: "SHOULD_NOT_APPEAR", Nested: { command: "SHOULD_NOT_APPEAR" }, command: "echo " + "x".repeat(600),
-          } : { command: "echo ok", token: "secret" } },
+          } : { command: "rm -rf /tmp/fixture", token: "secret" } },
           options: [{ optionId: "allow-once", name: "Allow", kind: "allow_once" }, { optionId: "deny-once", name: "Deny", kind: "reject_once" }],
         } }); return;
       }

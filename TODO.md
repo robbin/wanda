@@ -10,10 +10,6 @@ Design principle: rely on native local agent CLIs as the runtime to reuse their 
 
 Focused on multi-session resource efficiency, daily mobile interaction ergonomics, and personal memory/privacy boundaries.
 
-- [ ] Permission approval relief (tiered policy, rule-based allowlists & circuit breaker; read-only auto-allow for `wanda-brain` already delivered)
-  - Add configurable lightweight tiered policies at the permission-forwarding layer (`agy` `session/request_permission` and `pi` extension hooks) to bridge the gap between tapping Allow constantly in `default`/`accept-edits` and over-permissive `auto`.
-  - Clear allowlist boundaries: read-only access to Bot-owned assets (`BOT.md`, `MEMORY.md`, skills, and session dirs) may auto-allow only for plain-word commands with no pipes, redirects, variable expansion, or wildcards; destructive deletes, force-pushes, sensitive config writes, and outbound actions still require explicit human approval even in relaxed modes.
-  - Support session-scoped temporary approval for similar safe operations plus a consecutive-denial circuit breaker (after 3 consecutive denials in a session, attach a hard-stop instruction in the tool result asking the model to pause and consult the user without busting prompt cache); remain transparent about boundaries rather than pretending to be an OS sandbox.
 - [ ] Mobile micro-interaction polish
   - Quick failure-recovery buttons: on upstream 503/429 or unexpected aborts, clearly distinguish user-initiated `/cancel` from upstream silent aborts; keep no silent auto-replay, and provide context-bound, one-shot, expiring "Resend" and "Switch model & retry" buttons with an explicit possible-duplicate warning whenever file writes or command executions were already observed in the turn.
   - Workspace directory bookmarks: configure frequently used directory bookmarks so `/cwd` offers inline buttons instead of typing long paths on mobile.

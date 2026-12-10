@@ -151,3 +151,7 @@
   - [x] 压缩前记忆落盘提醒（Memory Flush）：自动恢复续接提示追加极薄落盘提醒；`/compact` 在 `agy` 与 `pi` 双后端执行前均自动先跑一轮极薄一次性前置提示（不归档、锁外等待同时禁止休眠，支持 `/compact --skip-flush`／`--no-flush` 跳过，全新会话自动跳过），若前置轮被取消、失败或循环中止则阻断后续压缩。
   - [x] 显式任务排队（`/queue`）：单聊天 10 条纯内存有界队列（支持 `list`/`del`/`clear`/`resume` 及内联按钮，只读查看不唤醒会话，空闲态直发）；正常回合完成后按 FIFO 自动出队，遇 `/cancel`、报错、断连或死循环中止保留队列并暂停（弹「继续下一条／清空队列」按钮，删空时自动取消暂停），`/new`、`/resume`、删话题或切 provider 时清空。
   - [x] 旁路快问（`/btw`）与轻量后台任务（`/bg`）：提炼共用临时会话执行器，跟随当前前台 provider、保留 Cron 原策略与有界并发上限且不干扰主回合与恢复链；`/btw` 为 120s 独立只读短会话（带 `BOT.md`、`MEMORY.md` 及当前会话近期轮次与进行中输出的有界 4 KiB 脱敏只读参考，不写入 `history/`），`/bg`（`BG_TIMEOUT_SECONDS=1200`）继承聊天权限模式并支持带 `[后台任务 #id]` 标识的独立审批与取消卡片，以 `origin: "background"` 归档并在完成后把脱敏结果和经校验的 `[[send-file: ...]]` 产物推回原聊天／话题。
+- [x] 权限审批减负（双端共享策略、精简高危红线、会话临时放行与连续拒绝熔断）
+  - [x] 抽离零依赖共享策略模块（`src/backend/permission-policy.ts`），新增 `PERMISSION_POLICY`（默认 `relaxed` 宽松，可选 `strict` 严格），在 `agy` 权限转发层与 `pi` 扩展拦截钩子保持一致行为，日常仍通过 `/mode` 切换（`default`／`accept-edits`／`auto`／`plan`）。
+  - [x] 便利优先与高危红线口径：`relaxed` 下常规读写、普通命令（含全部 `git` 与日常开发命令及管道/通配符）、`wanda-brain` 读写及外部 MCP 自动以单次 `allow_once` 放行；破坏性删除、凭据读写（`.env*`/`.ssh/`/密钥/`auth.json`/钥匙串）、Bot 核心与状态文件直写（`BOT.md`/`MEMORY.md`/`state/`/`schedules.json`）、系统提权与管道盲跑脚本（`| sh`/`| bash`）以及畸形/伪造 MCP 仍强制单次人工确认并隐藏 `allow_always`；`plan` 模式下绝不自动放行写与执行。
+  - [x] 会话级临时放行与连续拒绝熔断器：`agy` 审批卡片对非红线操作提供「本会话放行同类」按钮（内存态随 `/new`、切 `/mode` 或重启失效，且红线仍强制拦截）；同一会话连续 3 次被拒触发熔断（`pi` 在工具返回附硬停指令，`agy` 拒绝后中止本轮并推送提示，均不破坏 Prompt Cache）；`/status` 与文档透明标明其为防误操作护栏而非 OS 沙箱。

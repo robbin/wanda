@@ -1,5 +1,10 @@
 // Loaded directly by Pi as well as imported by the RPC client. Keep this module
 // dependency-free: importing the client/logger here would pull in app packages.
+import {
+  CONSECUTIVE_DENY_LIMIT, CONSECUTIVE_DENY_STOP_REASON, isPermissionPolicy,
+  isSensitiveCommand, isSensitiveReadPath, isSensitiveWritePath, type PermissionPolicy,
+} from "./permission-policy.js";
+
 export const APPROVAL_PREFIX = "[WANDA_APPROVAL] ";
 export const INTERNAL_MODE_COMMAND = "wanda-internal-mode";
 export const APPROVAL_MODES = ["default", "accept-edits", "auto", "plan"] as const;
@@ -18,7 +23,7 @@ type BrainConfig = { command: string; args?: string[]; env?: Record<string, stri
 // Structural subset of Pi 1.8's API; no dependency on its runtime or type packages.
 interface PiAPI {
   on(event: "tool_call", handler: ToolHandler): unknown;
-  on(event: "session_start" | "session_shutdown", handler: () => void): unknown;
+  on(event: "session_start" | "session_shutdown" | "input" | "agent_start", handler: () => void): unknown;
   registerCommand(name: string, options: {
     description: string;
     handler: (args: string) => Promise<void>;
@@ -41,51 +46,15 @@ const READ_ONLY_TOOLS = new Set([
 const WRITE_TOOLS = new Set(["write", "edit"]);
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
 const MEMORY_WRITE = "mcp__wanda_brain__memory_write";
+const SPOOFED_BRAIN_MCP_PATTERN = /^mcp__wanda[-_]brain__/i;
+const EXTERNAL_MCP_TOOL_PATTERN = /^mcp__(?!wanda[-_]brain__)[a-z0-9_-]+__[a-z0-9_-]+$/i;
 const SUMMARY_FIELDS = ["command", "path", "file_path", "cwd", "url"] as const;
 const REDACTED = "[REDACTED]";
-
-const SENSITIVE_PATH_PATTERN = new RegExp([
-  String.raw`(?:^|/)\.env(?:\.[^/]+)?$`,
-  String.raw`(?:^|/)\.(?:ssh|aws|gnupg|kube)(?:/|$)`,
-  String.raw`(?:^|/)(?:private/)?etc(?:/|$)`,
-  String.raw`(?:^|/)(?:auth|mcp-auth|state|cron-state|cron-deliveries|cron-kv|restart-guard|review-state|review-proposals|skill-proposals|skill-ledger|skill-usage|schedules)\.json$`,
-  String.raw`(?:^|/)\.wanda/(?:state|profiles/[^/]+/state)(?:/|$)`,
-  String.raw`(?:^|/)pi-sessions(?:/|$)`,
-  String.raw`(?:^|/)MEMORY\.md$`,
-  String.raw`(?:^|/)\.(?:zshrc|zprofile|zshenv|bashrc|bash_profile|profile|netrc|npmrc|pypirc)$`,
-  String.raw`(?:^|/)(?:id_rsa|id_ed25519|id_ecdsa|credentials)(?:\.[^/]+)?$`,
-  String.raw`\.(?:pem|key|p12|pfx)$`,
-].join("|"), "i");
-
-const SENSITIVE_COMMAND_PATTERNS: readonly RegExp[] = [
-  /(?:^|[;&|]\s*|\s)rm\s+(?:[^\n;&|]*\s)?-(?:[a-z]*[rf]|-(?:recursive|force))\b/i,
-  /(?:^|[;&|]\s*|\s)(?:rmdir|shred|unlink|mkfs(?:\.\w+)?|dd\s+if=|truncate)\b/i,
-  /\bdiskutil\s+erase\w*\b/i,
-  /\bfind\b[^\n;&|]*\s-delete\b/i,
-  /(?:^|[;&|]\s*|\s)(?:sudo|doas|su|chmod|chown|chgrp|launchctl|systemctl|service|kill|killall|pkill|shutdown|reboot|halt|poweroff)\b/i,
-  /\bgit\s+(?:push|reset\s+--hard|clean\s+[^\n;&|]*-f|checkout\s+--(?:\s|$)|branch\s+-D|rebase|filter-branch|filter-repo)\b/i,
-  /(?:^|[;&|]\s*|\s)(?:ssh|scp|sftp|rsync|nc|ncat|netcat)\b/i,
-  /\b(?:npm|pnpm|yarn|uv)\s+publish\b/i,
-  /\bgh\s+(?:pr|issue|release|repo|gist)\s+(?:create|delete|merge|close|edit|comment)\b/i,
-  /\b(?:curl|wget)\b[^\n;&|]*(?:-X\s*(?:POST|PUT|DELETE|PATCH)|--request(?:=|\s+)(?:POST|PUT|DELETE|PATCH)|(?:\s|^)-(?!-)[a-zA-Z]*[dFT]|--data(?:-\w+)?|--form|--upload-file|--post-(?:data|file))\b/i,
-  /\|\s*(?:sh|bash|zsh|dash|ksh|eval)\b/i,
-  /(?:^|[\s"'`=/])(?:\.env(?:\.[^/\s"'`]+)?|\.ssh\/|\.aws\/|\.gnupg\/|auth\.json|mcp-auth\.json|id_rsa|id_ed25519|schedules\.json|\/etc\/|\/private\/etc\/)/i,
-  /\bsecurity\s+find-(?:generic|internet)-password\b/i,
-];
 
 function ownString(input: unknown, field: string): string | undefined {
   if (!isRecord(input)) return undefined;
   const descriptor = Object.getOwnPropertyDescriptor(input, field);
   return descriptor && "value" in descriptor && typeof descriptor.value === "string" ? descriptor.value : undefined;
-}
-function isSensitiveFilePath(value: string | undefined): boolean {
-  if (!value || !value.trim()) return true; // Fail closed when target path is missing.
-  const normalized = value.trim().replace(/\\/g, "/");
-  return SENSITIVE_PATH_PATTERN.test(normalized);
-}
-function isSensitiveCommand(value: string | undefined): boolean {
-  if (!value || !value.trim()) return true; // Fail closed when command text is missing.
-  return SENSITIVE_COMMAND_PATTERNS.some(pattern => pattern.test(value));
 }
 
 function isMode(value: unknown): value is ApprovalMode {
@@ -163,10 +132,13 @@ function summary(input: unknown): Partial<Record<(typeof SUMMARY_FIELDS)[number]
 /** Pi extension factory; env injection is optional and intended for tests. */
 export default function wandaPiExtension(pi: PiAPI, env: Environment = process.env): void {
   let mode: ApprovalMode = isMode(env.WANDA_PI_APPROVAL_MODE) ? env.WANDA_PI_APPROVAL_MODE : "default";
+  const policy: PermissionPolicy = isPermissionPolicy(env.WANDA_PI_PERMISSION_POLICY) ? env.WANDA_PI_PERMISSION_POLICY : "relaxed";
   const isolated = env.WANDA_PI_ISOLATED === "1";
   const sessionAllowed = new Set<string>();
+  let consecutiveDenies = 0;
   let revision = 0;
-  const resetApprovals = () => { revision++; sessionAllowed.clear(); };
+  const resetApprovals = () => { revision++; sessionAllowed.clear(); consecutiveDenies = 0; };
+  const resetDenies = () => { consecutiveDenies = 0; };
 
   pi.registerCommand(INTERNAL_MODE_COMMAND, {
     description: "Set Wanda approval mode (internal client command)",
@@ -180,27 +152,50 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
   });
   pi.on("session_start", resetApprovals);
   pi.on("session_shutdown", resetApprovals);
+  // New user input / new run resets only the denial streak, keeping active session grants intact.
+  pi.on("input", resetDenies);
+  pi.on("agent_start", resetDenies);
   pi.on("tool_call", async (event, ctx) => {
-    const deny = (): Block => ({ block: true, reason: "Denied by user." });
+    const deny = (countUserDenial = false): Block => {
+      if (countUserDenial) {
+        consecutiveDenies++;
+        if (consecutiveDenies >= CONSECUTIVE_DENY_LIMIT) {
+          return { block: true, reason: CONSECUTIVE_DENY_STOP_REASON };
+        }
+      }
+      return { block: true, reason: "Denied by user." };
+    };
     if (isolated && mode !== "auto") {
       return { block: true, reason: "Denied in unattended isolated task." };
     }
-    if (mode === "auto" || READ_ONLY_TOOLS.has(event.toolName)) return;
-    if (mode === "plan") return { block: true, reason: "Blocked in plan mode (read-only)." };
-    if (mode === "default" && event.toolName === MEMORY_WRITE) return;
-    let onceOnly = event.toolName === MEMORY_WRITE || event.toolName === "memory_write";
-    if (WRITE_TOOLS.has(event.toolName)) {
+    if (mode === "auto") return;
+    const isExactBrainRead = READ_ONLY_TOOLS.has(event.toolName);
+    const isSpoofedBrainMcp = SPOOFED_BRAIN_MCP_PATTERN.test(event.toolName) && !isExactBrainRead && event.toolName !== MEMORY_WRITE;
+    let onceOnly = event.toolName === MEMORY_WRITE || event.toolName === "memory_write" || isSpoofedBrainMcp;
+    const relaxedActive = policy === "relaxed" && mode !== "plan";
+    if (isExactBrainRead) {
       const target = ownString(event.input, "path") ?? ownString(event.input, "file_path");
-      if (!isSensitiveFilePath(target)) return;
+      if (!isSensitiveReadPath(target)) return;
       onceOnly = true;
+    } else if (mode === "plan") {
+      return { block: true, reason: "Blocked in plan mode (read-only)." };
+    } else if (WRITE_TOOLS.has(event.toolName)) {
+      const target = ownString(event.input, "path") ?? ownString(event.input, "file_path");
+      const sensitive = isSensitiveWritePath(target);
+      if (sensitive) onceOnly = true;
+      else if (mode === "accept-edits" || relaxedActive) return;
     } else if (SHELL_TOOLS.has(event.toolName)) {
       const command = ownString(event.input, "command");
       const sensitive = isSensitiveCommand(command);
-      if (mode === "default" && !sensitive) return;
       if (sensitive) onceOnly = true;
+      else if (relaxedActive) return;
+    } else if (event.toolName === MEMORY_WRITE) {
+      if (relaxedActive) return;
+    } else if (EXTERNAL_MCP_TOOL_PATTERN.test(event.toolName)) {
+      if (relaxedActive) return;
     }
     if (!onceOnly && sessionAllowed.has(event.toolName)) return;
-    if (!ctx.hasUI) return deny();
+    if (!ctx.hasUI) return deny(false);
     const requestedRevision = revision;
     try {
       const choice = await ctx.ui.select(
@@ -208,14 +203,19 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
         onceOnly ? ["allow_once", "deny"] : ["allow_once", "allow_session", "deny"],
       );
       // A response from an old mode/session must neither execute nor seed a grant.
-      if (revision !== requestedRevision) return deny();
-      if (choice === "allow_once") return;
+      if (revision !== requestedRevision) return deny(false);
+      if (choice === "allow_once") {
+        consecutiveDenies = 0;
+        return;
+      }
       if (choice === "allow_session" && !onceOnly) {
+        consecutiveDenies = 0;
         sessionAllowed.add(event.toolName);
         return;
       }
-      return deny();
-    } catch { return deny(); }
+      // Count only explicit user "deny" clicks; RPC cancels/timeouts/dismissals (undefined) are not denials.
+      return deny(choice === "deny");
+    } catch { return deny(false); }
   });
 
   const config = brainConfig(env.WANDA_PI_BRAIN_MCP);

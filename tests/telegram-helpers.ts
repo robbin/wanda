@@ -7,6 +7,7 @@ import type { SessionUpdate } from "../src/acp/types.js";
 import { setup, until } from "./helpers.js";
 
 import type { LocalePreference } from "../src/i18n.js";
+import type { PermissionPolicy } from "../src/backend/permission-policy.js";
 import type { AsyncOutputOptions } from "../src/bridge/async-output.js";
 import type { RecoveryOptions } from "../src/bridge/recovery.js";
 
@@ -22,7 +23,7 @@ export interface TelegramMockOptions {
   // Return undefined to use the default response; throw to inject a failure.
   api?: (method: string, payload: Record<string, unknown>, signal?: AbortSignal) => unknown | Promise<unknown>;
 }
-export function mockTelegram(t: TestContext, services: BotServices = {}, mode = "phase2", options: TelegramMockOptions & { knowledgeWorkspace?: boolean; knowledgeSkills?: string[]; skillNudgeMinTools?: number; historyArchiveEnabled?: boolean; contextWarnPercent?: number; sessionInstructions?: boolean; messageBatchMs?: number; albumDebounceMs?: number; locale?: LocalePreference; languageCode?: string; allowedIds?: number[]; asyncOutput?: AsyncOutputOptions } & RecoveryOptions = {}) {
+export function mockTelegram(t: TestContext, services: BotServices = {}, mode = "phase2", options: TelegramMockOptions & { knowledgeWorkspace?: boolean; knowledgeSkills?: string[]; skillNudgeMinTools?: number; historyArchiveEnabled?: boolean; contextWarnPercent?: number; sessionInstructions?: boolean; messageBatchMs?: number; albumDebounceMs?: number; locale?: LocalePreference; languageCode?: string; allowedIds?: number[]; permissionPolicy?: PermissionPolicy; asyncOutput?: AsyncOutputOptions } & RecoveryOptions = {}) {
   const h = setup(t, { mode, ...options });
   const ui = createTelegramBot({ knowledgeRoot: h.config.knowledgeRoot, historyArchiveEnabled: options.historyArchiveEnabled, token: TEST_TOKEN, allowedIds: new Set(options.allowedIds ?? [1]), agyBinary: "offline-agy", locale: options.locale, messageBatchMs: options.messageBatchMs, albumDebounceMs: options.albumDebounceMs }, h.manager,
     () => ({ version: "1.5.22", pid: h.client.pid, connected: h.client.connected }), {

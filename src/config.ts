@@ -7,6 +7,7 @@ import { isProtectedStatePath, protectedStatePaths } from "./bridge/file-safety.
 import { UiError, UiErrorCode, type LocalePreference } from "./i18n.js";
 import { registerSecret } from "./logger.js";
 import { SKILL_NAME_PATTERN } from "./bridge/skills.js";
+import type { PermissionPolicy } from "./backend/permission-policy.js";
 
 export function expandPath(path: string, home = homedir()): string {
   return resolve(path === "~" ? home : path.startsWith("~/") ? resolve(home, path.slice(2)) : path);
@@ -91,6 +92,7 @@ const envSchema = z.object({
   PI_MODEL: z.string().trim().default(""),
   PI_THINKING: z.enum(["", "off", "minimal", "low", "medium", "high", "xhigh", "max"]).default(""),
   PI_APPROVAL_MODE: z.enum(["default", "accept-edits", "auto", "plan"]).default("default"),
+  PERMISSION_POLICY: z.enum(["relaxed", "strict"]).default("relaxed"),
   AGY_BINARY: z.string().min(1).default("agy"),
   AGY_PROCESS_PER_SESSION: z.enum(["true", "false"]).default("true"),
   GEMINI_FALLBACK_API_KEY: z.string().trim().default(""),
@@ -157,6 +159,7 @@ export interface Config {
   agentBackend?: "agy" | "pi"; piBinary?: string; piModel?: string;
   piThinking?: "" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   piApprovalMode?: "default" | "accept-edits" | "auto" | "plan";
+  permissionPolicy?: PermissionPolicy;
   geminiFallbackApiKey?: string; geminiFallbackModel?: string; geminiFallbackEffort?: string;
   knowledgeRoot?: string;
   knowledgeSkills?: string[];
@@ -195,7 +198,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
       ? canonicalPath(defaultCwd) : validateCwd(defaultCwd, roots, stateFile, home), stateFile,
     allowedCwdRoots: roots, agyBinary: e.AGY_BINARY,
     agentBackend: e.AGENT_BACKEND, piBinary: e.PI_BINARY, piModel: e.PI_MODEL,
-    piThinking: e.PI_THINKING, piApprovalMode: e.PI_APPROVAL_MODE,
+    piThinking: e.PI_THINKING, piApprovalMode: e.PI_APPROVAL_MODE, permissionPolicy: e.PERMISSION_POLICY,
     geminiFallbackApiKey: e.GEMINI_FALLBACK_API_KEY || undefined,
     geminiFallbackModel: e.GEMINI_FALLBACK_MODEL, geminiFallbackEffort: e.GEMINI_FALLBACK_EFFORT,
     processPerSession: e.AGY_PROCESS_PER_SESSION === "true", cancelTimeoutMs: e.CANCEL_TIMEOUT_MS,

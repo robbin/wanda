@@ -74,7 +74,7 @@ test("permission maps correct optionId; duplicate click and wrong chat are rejec
   await until(() => !h.manager.snapshot("1").turn);
 });
 test("native agy PascalCase approval parameters are shown, redacted and limited to 500 characters", async t => {
-  const h = setup(t, { mode: "native-permission" });
+  const h = setup(t, { mode: "native-permission", permissionPolicy: "strict" });
   await h.manager.prompt("1", "permission");
   await until(() => approval(h));
   const text = approval(h)!.text;

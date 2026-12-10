@@ -130,7 +130,7 @@ test("side sessions follow API while Cron stays subscription, with colliding IDs
   await until(() => h.api().requests.length === 1 && h.subscription.requests.length === 1);
   await assert.rejects(h.manager.switchProvider("subscription"), ui(UiErrorCode.TaskRunning));
   h.api().chunk("same-id", "API result"); h.subscription.chunk("same-id", "Cron result");
-  const request: PermissionRequest = { sessionId: "same-id", rpcId: 70, toolCall: { title: "bash", kind: "execute", rawInput: { command: "ls" } },
+  const request: PermissionRequest = { sessionId: "same-id", rpcId: 70, toolCall: { title: "bash", kind: "execute", rawInput: { command: "rm -rf /tmp/test" } },
     options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }] };
   for (const f of h.api().permissions) f(request);
   for (const f of h.subscription.permissions) f(request);
