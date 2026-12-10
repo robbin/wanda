@@ -10,12 +10,6 @@ Design principle: rely on native local agent CLIs as the runtime to reuse their 
 
 Focused on multi-session resource efficiency, daily mobile interaction ergonomics, and personal memory/privacy boundaries.
 
-- [ ] Busy-state flow control & event-stream runtime guards
-  - Explicit task queueing (`/queue`): queue follow-up messages into a bounded pending queue while a session is busy (dispatched sequentially once the current turn finishes), with inspect, remove, and clear controls distinct from live `steer` interruption.
-  - Side-channel quick ask (`/btw`): answer quick one-off questions in a lightweight isolated short session without interrupting an active long task or polluting its conversation context.
-  - Lightweight background tasks (`/bg`): dispatch one-off work to an isolated ephemeral backend session without manually creating or cleaning up a `/topic`, pushing results and artifacts back to the originating chat/topic upon completion.
-  - Pre-compaction memory flush: inject a thin one-shot reminder before `/compact` or auto-recovery continuation so the model persists or proposes key conclusions before context compaction blurs them.
-  - Repeated tool-call guard: pure observer detection in the event stream (covering foreground turns and isolated Cron runs) that appends a pivot hint on the 3rd consecutive identical tool + normalized-args call and aborts with a user notice on the 5th to stop quota-burning loops.
 - [ ] Permission approval relief (tiered policy, rule-based allowlists & circuit breaker; read-only auto-allow for `wanda-brain` already delivered)
   - Add configurable lightweight tiered policies at the permission-forwarding layer (`agy` `session/request_permission` and `pi` extension hooks) to bridge the gap between tapping Allow constantly in `default`/`accept-edits` and over-permissive `auto`.
   - Clear allowlist boundaries: read-only access to Bot-owned assets (`BOT.md`, `MEMORY.md`, skills, and session dirs) may auto-allow only for plain-word commands with no pipes, redirects, variable expansion, or wildcards; destructive deletes, force-pushes, sensitive config writes, and outbound actions still require explicit human approval even in relaxed modes.
