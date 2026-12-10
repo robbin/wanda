@@ -1,7 +1,7 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { TurnTracker } from "../src/bridge/turn-tracker.js";
-import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
+import { ProgressRenderer, truncateProgressTitle } from "../src/telegram/progress-renderer.js";
 import { Watch } from "../src/acp/watch.js";
 import { t as text, type Locale } from "../src/i18n.js";
 import { redact } from "../src/logger.js";
@@ -178,19 +178,48 @@ test("terminal tool events count once, never resurrect tools, and new body clear
   assert.equal(turn.lastFinishedTool, undefined);
 });
 
-for (const locale of ["en", "zh"] as const) test("parallel tasks show only latest three plus overflow, safely in one placeholder: " + locale, async t => {
+for (const locale of ["en", "zh"] as const) test("parallel tasks show only latest active task with inline overflow, safely in one placeholder: " + locale, async t => {
   const h = progress(t, locale);
   for (let i = 0; i < 5; i++) h.tracker.update({ sessionUpdate: "tool_call", toolCallId: String(i),
     name: i % 2 ? "shell" : "invoke_subagent", title: "Task " + i + " https://private.invalid --token HIDDEN " + "x".repeat(200), status: "in_progress" });
   await h.flush();
   assert.equal(h.sends.length, 1); assert.equal(h.edits.length, 1); assert.deepEqual(h.ids, [42]);
-  assert.doesNotMatch(h.latest(), /Task [01]|https:|HIDDEN/);
-  for (const i of [2, 3, 4]) assert.ok(h.latest().includes(text(locale, i % 2 ? "toolProgress" : "agentProgress", {
-    title: redact("Task " + i + " https://private.invalid --token HIDDEN " + "x".repeat(200), locale).slice(0, 100), status: text(locale, "toolRunning"),
-  })));
-  assert.ok(h.latest().includes(text(locale, "moreToolsProgress", { count: 2 })));
+  assert.doesNotMatch(h.latest(), /Task [0-3]|https:|HIDDEN/);
+  const overflow = text(locale, "moreToolsProgress", { count: 4 });
+  assert.ok(h.latest().includes(text(locale, "agentProgress", {
+    title: truncateProgressTitle(redact("Task 4 https://private.invalid --token HIDDEN " + "x".repeat(200), locale), 30 - (" " + overflow).length),
+  }) + " " + overflow));
   assert.ok(h.latest().includes(text(locale, "agentsSummary", { count: 3 })));
+  assert.equal(h.latest().trim().split("\n").length, 2);
   await h.flush(); await h.flush(); assert.equal(h.edits.length, 1);
+});
+
+test("compact progress stays within 3 lines and truncates wide/long titles cleanly", async t => {
+  assert.equal(truncateProgressTitle("gh run list -R robbin/wanda"), "gh run list -R robbin/wanda");
+  assert.equal(truncateProgressTitle("gh run view 48553230710 -R robbin/wanda --log | tail -n 30"), "gh run view 48553230710 -R…");
+  assert.equal(truncateProgressTitle("gh run list -R robbin/wanda -L 3 --json databaseId,displayTitle"), "gh run list -R robbin/wanda…");
+  assert.equal(truncateProgressTitle("检查生产环境部署日志并确认是否已经正常上线"), "检查生产环境部署日志并确认是…");
+  assert.equal(truncateProgressTitle("line1\n  line2"), "line1 line2");
+  const h = progress(t, "zh");
+  h.tracker.update({ sessionUpdate: "tool_call", toolCallId: "1", name: "shell", title: "gh run list -R robbin/wanda -L 5", status: "in_progress" });
+  h.tracker.update({ sessionUpdate: "tool_call_update", toolCallId: "1", status: "completed" });
+  h.tracker.update({ sessionUpdate: "tool_call", toolCallId: "2", name: "shell", title: "gh run list -R robbin/wanda -L 3 --json databaseId,displayTitle", status: "in_progress" });
+  h.tracker.update({ sessionUpdate: "tool_call_update", toolCallId: "2", status: "completed" });
+  h.tracker.update({ sessionUpdate: "tool_call", toolCallId: "3", name: "shell", title: "gh run view 48553230710 -R robbin/wanda --log | tail -n 30", status: "in_progress" });
+  h.at(45);
+  await h.flush();
+  assert.deepEqual(h.latest().trim().split("\n"), [
+    "⏳ gh run view 48553230710 -R…",
+    "✓ gh run list -R robbin/wanda…",
+    "已完成 2 · 已运行 45s",
+  ]);
+  h.tracker.update({ sessionUpdate: "tool_call_update", toolCallId: "3", status: "failed" });
+  await h.flush();
+  assert.deepEqual(h.latest().trim().split("\n"), [
+    "处理中…",
+    "✗ gh run view 48553230710 -R…",
+    "已完成 2 · 失败 1 · 已运行 45s",
+  ]);
 });
 
 for (const locale of ["en", "zh"] as const) test("silent gaps show sanitized last-finished title and compact counters, but never override human/cancel states: " + locale, async t => {
@@ -198,12 +227,13 @@ for (const locale of ["en", "zh"] as const) test("silent gaps show sanitized las
   h.tracker.update({ sessionUpdate: "tool_call", toolCallId: "a", name: "run_workflow", title });
   h.tracker.update({ sessionUpdate: "tool_call_update", toolCallId: "a", status: "completed" });
   await h.flush();
-  assert.ok(h.latest().includes(text(locale, "lastFinishedProgress", { title: redact(title, locale).slice(0, 60) })));
+  assert.ok(h.latest().includes(text(locale, "lastFinishedProgress", { title: truncateProgressTitle(redact(title, locale)) })));
   assert.ok(h.latest().includes(text(locale, "agentsSummary", { count: 1 }) + " · " + text(locale, "completedToolsSummary", { done: 1 })));
   assert.doesNotMatch(h.latest(), /https:|HIDDEN/);
   h.tracker.update({ sessionUpdate: "tool_call", toolCallId: "b", title: "Failed tool", status: "failed" });
   h.tracker.update({ sessionUpdate: "tool_call", toolCallId: "c", title: "Canceled tool", status: "canceled" });
   await h.flush();
+  assert.ok(h.latest().includes("⊘ Canceled tool"));
   assert.ok(h.latest().includes(text(locale, "failedToolsSummary", { failed: 1 })));
   assert.ok(h.latest().includes(text(locale, "cancelledToolsSummary", { count: 1 })));
   h.at(30); h.turn.steerCount = 1;
@@ -218,7 +248,7 @@ for (const locale of ["en", "zh"] as const) test("silent gaps show sanitized las
   }
   h.tracker.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Fresh answer" } });
   await h.flush(); assert.equal(h.turn.lastFinishedTool, undefined);
-  assert.ok(h.latest().endsWith("Fresh answer")); assert.doesNotMatch(h.latest(), /Last finished:|刚完成：/);
+  assert.ok(h.latest().endsWith("Fresh answer")); assert.doesNotMatch(h.latest(), /[✓✗⊘]/);
 });
 
 for (const locale of ["en", "zh"] as const) test("elapsed heartbeat uses 15-second buckets without repeated Telegram edits: " + locale, async t => {
@@ -242,9 +272,9 @@ test("/swarm collaboration closes the main turn and automatically delivers backg
   await until(() => h.manager.snapshot("1").turn?.activeTools.size === 5);
   const turn = h.manager.snapshot("1").turn!;
   assert.equal(turn.launchedAgents, 3);
-  await until(() => h.calls.some(c => c.method === "editMessageText" && String(c.payload.text).includes("另有 2 项进行中")));
-  const progressCall = h.calls.find(c => c.method === "editMessageText" && String(c.payload.text).includes("另有 2 项进行中"))!;
-  assert.ok(String(progressCall.payload.text).includes("协作 Agent：Task 2"));
+  await until(() => h.calls.some(c => c.method === "editMessageText" && String(c.payload.text).includes("(+4)")));
+  const progressCall = h.calls.find(c => c.method === "editMessageText" && String(c.payload.text).includes("(+4)"))!;
+  assert.ok(String(progressCall.payload.text).includes("⏳ Task 4 (+4)"));
   assert.ok(String(progressCall.payload.text).includes("多 Agent 协作 3"));
   assert.equal(h.calls.filter(c => c.method === "sendMessage").length, 1);
   await emitUpdate(h, { sessionUpdate: "agent_message_chunk", messageId: "main-answer", content: { type: "text", text: "Main turn finished" } });

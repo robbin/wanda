@@ -42,6 +42,43 @@ function safeTurnText(turn: ActiveTurn, streaming: boolean): string {
   return (streaming || turn.textTruncated ? redactStreamingSecrets(text) : redactSecrets(text)) +
     (turn.textTruncated ? "\n\n[output truncated]" : "");
 }
+const PROGRESS_TITLE_MAX_COLS = 30;
+function charDisplayWidth(ch: string): number {
+  const code = ch.codePointAt(0)!;
+  return (
+    (code >= 0x1100 && code <= 0x115f) ||
+    code === 0x2329 || code === 0x232a ||
+    (code >= 0x2e80 && code <= 0xa4cf && code !== 0x303f) ||
+    (code >= 0xac00 && code <= 0xd7a3) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xfe10 && code <= 0xfe19) ||
+    (code >= 0xfe30 && code <= 0xfe6f) ||
+    (code >= 0xff00 && code <= 0xff60) ||
+    (code >= 0xffe0 && code <= 0xffe6) ||
+    (code >= 0x1f300 && code <= 0x1faff) ||
+    (code >= 0x20000 && code <= 0x3fffd)
+  ) ? 2 : 1;
+}
+function displayWidth(text: string): number {
+  let cols = 0;
+  for (const ch of text) cols += charDisplayWidth(ch);
+  return cols;
+}
+export function truncateProgressTitle(raw: string, maxCols = PROGRESS_TITLE_MAX_COLS): string {
+  const text = raw.replace(/\s+/g, " ").trim();
+  if (!text) return "";
+  if (displayWidth(text) <= maxCols) return text;
+  const budget = Math.max(1, maxCols - 1);
+  let out = "", cols = 0, lastSpaceOut = "", nextCh = "";
+  for (const ch of text) {
+    const w = charDisplayWidth(ch);
+    if (cols + w > budget) { nextCh = ch; break; }
+    if (ch === " " && cols >= Math.floor(budget * 0.6)) lastSpaceOut = out;
+    out += ch;
+    cols += w;
+  }
+  return (nextCh === " " ? out : lastSpaceOut || out).trimEnd() + "…";
+}
 export class ProgressRenderer {
   private abort = new AbortController();
   private signal: AbortSignal;
@@ -104,29 +141,27 @@ export class ProgressRenderer {
   }
   private formatFlushText(turn: ActiveTurn): string {
     const locale = this.locale();
-    const tools = [...turn.activeTools.values()].slice(-3).map(tool => t(locale, tool.category === "agent" ? "agentProgress" : "toolProgress", {
-      title: redact(tool.title, locale).slice(0, 100) || t(locale, "tool"),
-      status: t(locale, tool.status === "pending" ? "toolPending" : "toolRunning"),
-    }));
-    if (turn.activeTools.size > 3) tools.push(t(locale, "moreToolsProgress", { count: turn.activeTools.size - 3 }));
+    const active = [...turn.activeTools.values()];
+    const latestTool = active.at(-1);
+    const extraCount = Math.max(0, active.length - 1);
+    const extraSuffix = extraCount > 0 ? " " + t(locale, "moreToolsProgress", { count: extraCount }) : "";
+    const activeLine = latestTool ? t(locale, latestTool.category === "agent" ? "agentProgress" : "toolProgress", {
+      title: truncateProgressTitle(redact(latestTool.title, locale), Math.max(12, PROGRESS_TITLE_MAX_COLS - displayWidth(extraSuffix))) || t(locale, "tool"),
+    }) + extraSuffix : undefined;
     let status = turn.canceling ? t(locale, "cancellingProgress") : turn.pendingQuestions.size ? t(locale, "waitingQuestion") :
-      turn.pendingApprovals.size ? t(locale, "waitingApproval") : tools.length ? tools.join("\n") : t(locale, turn.thoughtChars ? "thinking" : "processing");
+      turn.pendingApprovals.size ? t(locale, "waitingApproval") : activeLine ?? t(locale, turn.thoughtChars ? "thinking" : "processing");
     const elapsed = Math.max(0, Math.floor((this.now() - turn.startedAt) / 15_000) * 15);
     if (!turn.canceling && !turn.pendingApprovals.size && !turn.pendingQuestions.size &&
       (turn.launchedAgents > 0 || turn.completedTools + turn.failedTools + turn.cancelledTools > 0 || turn.activeTools.size > 1 || elapsed >= 15)) {
       if (!turn.currentSegmentText.trim()) {
         const recent = turn.recentTools ?? [];
-        if (!turn.activeTools.size && turn.lastFinishedTool) {
-          const earlier = recent.slice(0, -1).slice(-2);
-          for (const step of earlier) {
-            const mark = step.status === "completed" ? "✓" : step.status === "failed" ? "✗" : "⊘";
-            status += `\n${mark} ${redact(step.title, locale).slice(0, 60)}`;
-          }
-          status += "\n" + t(locale, "lastFinishedProgress", { title: redact(turn.lastFinishedTool, locale).slice(0, 60) });
-        } else if (turn.activeTools.size && recent.length) {
-          for (const step of recent.slice(-2)) {
-            const mark = step.status === "completed" ? "✓" : step.status === "failed" ? "✗" : "⊘";
-            status += `\n${mark} ${redact(step.title, locale).slice(0, 60)}`;
+        const lastStep = recent.at(-1) ?? (turn.lastFinishedTool ? { title: turn.lastFinishedTool, status: "completed" as const } : undefined);
+        if (lastStep) {
+          const title = truncateProgressTitle(redact(lastStep.title, locale));
+          if (title) {
+            status += "\n" + (lastStep.status === "completed"
+              ? t(locale, "lastFinishedProgress", { title })
+              : `${lastStep.status === "failed" ? "✗" : "⊘"} ${title}`);
           }
         }
       }

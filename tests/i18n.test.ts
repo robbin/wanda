@@ -294,7 +294,7 @@ test("progress resolves current locale at flush/finish, with localized tools, st
     turn.pendingQuestions.clear(); turn.thoughtChars = 1; await flush(); assert.ok(calls.at(-1)?.includes(text(locale, "thinking")));
     turn.activeTools.set("tool", { title: "", status: "pending" }); turn.steerCount = 2; await flush();
     assert.ok(calls.at(-1)?.includes(text(locale, "steerProgress", { count: 2 })));
-    assert.ok(calls.at(-1)?.includes(text(locale, "toolProgress", { title: text(locale, "tool"), status: text(locale, "toolPending") })));
+    assert.ok(calls.at(-1)?.includes(text(locale, "toolProgress", { title: text(locale, "tool") })));
     turn.activeTools.clear(); turn.canceling = true; await flush(); assert.ok(calls.at(-1)?.includes(text(locale, "cancellingProgress")));
     turn.canceling = false;
   }
