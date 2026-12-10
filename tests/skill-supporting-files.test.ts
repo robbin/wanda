@@ -199,7 +199,8 @@ test("legacy proposal and ledger hashes are byte-identical to the pre-files cano
   assert.equal(Object.hasOwn(e, "files"), false);
   assert.equal(snapshotBotSkills(f.options)!.get("demo")!.digest, sha(body()));
   assert.ok(LEGACY_BUILTIN_SKILL_MANAGER_HASHES.has("bb8886e3bdcbf87b653d1129c83b01d1de0b1695ab1300907e93b67acb8cd9e7"));
-  assert.match(BUILTIN_SKILL_MANAGER_MD, /v5/); assert.ok(Buffer.byteLength(BUILTIN_SKILL_MANAGER_MD) <= 4096);
+  assert.ok(LEGACY_BUILTIN_SKILL_MANAGER_HASHES.has("2240b676f20803594e794603291060dfc9c5b51053d079eb9ef24ef31b264634"));
+  assert.match(BUILTIN_SKILL_MANAGER_MD, /v6/); assert.ok(Buffer.byteLength(BUILTIN_SKILL_MANAGER_MD) <= 4096);
 });
 test("supporting-file snapshot includes sorted relative names, content and executable bit; empty roots retain raw SHA", t => {
   const f = fixture(t); f.put(); mkdirSync(f.path("scripts"));
