@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { unwrapMcpTool } from "../acp/tool-calls.js";
 import type { SessionUpdate } from "../acp/types.js";
 import { redact } from "../logger.js";
 
@@ -18,16 +19,20 @@ export class ToolLoopGuard {
   constructor(private hintThreshold = 3, private abortThreshold = 5) {}
   observe(update: SessionUpdate): ToolLoopAction | undefined {
     if (!["tool_call", "tool_call_update"].includes(update.sessionUpdate) || !update.toolCallId) return;
-    const input = update.rawInput ?? update.args;
-    const name = typeof update.name === "string" && update.name ? update.name :
-      input !== undefined && typeof update.kind === "string" && typeof update.title === "string" ? `${update.kind}:${update.title}` : undefined;
+    const mcp = unwrapMcpTool(update);
+    const input = mcp ? mcp.arguments : update.rawInput ?? update.args;
+    const name = mcp?.qualifiedName ?? (typeof update.name === "string" && update.name ? update.name :
+      input !== undefined && typeof update.kind === "string" && typeof update.title === "string" ? `${update.kind}:${update.title}` : undefined);
     // Even a named status-only frame is insufficient evidence of an identical call.
     if (!name || input === undefined) return;
     const digest = (text: string) => createHash("sha256").update(text).digest("hex");
     const id = digest(update.toolCallId);
     if (this.seen.has(id)) return;
     let signature: string;
-    try { signature = digest(name + "\0" + JSON.stringify(canonical(input))); } catch { return; }
+    // Presentation-only summaries must not let identical calls evade the guard.
+    const args = input && typeof input === "object" && !Array.isArray(input)
+      ? Object.fromEntries(Object.entries(input).filter(([key]) => key !== "toolSummary")) : input;
+    try { signature = digest(name + "\0" + JSON.stringify(canonical(args))); } catch { return; }
     this.seen.add(id);
     if (this.seen.size > 2048) this.seen.delete(this.seen.values().next().value!);
     this.count = signature === this.signature ? this.count + 1 : 1;

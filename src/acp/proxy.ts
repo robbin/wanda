@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { executorFailure, isRelayedToolUpdate } from "./agy.js";
 import { attachBrainMcp, buildBrainMcp, type StdioMcpServer } from "./brain-mcp.js";
 import { readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
@@ -191,11 +192,12 @@ export class AcpProxy {
     if (message.method === "session/update" && typeof params?.sessionId === "string") {
       const id = this.current.get(params.sessionId), update = object(params.update), content = object(update?.content);
       const prompt = id === undefined ? undefined : this.prompts.get(id);
-      if (prompt && (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update")) {
+      if (prompt && update && !isRelayedToolUpdate(update) && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")) {
         for (const name of extractSkillNamesFromToolUpdate(this.config.defaultCwd, update, this.config.allowedCwdRoots, this.config.knowledgeRoot))
           if (prompt.usedSkills.size < 64) prompt.usedSkills.add(name);
         prompt.hadToolFailure ||= update.status === "failed";
       }
+      // Preserve the history-disabled privacy boundary: do not capture assistant text.
       if (this.config.historyArchiveEnabled && prompt && update?.sessionUpdate === "agent_message_chunk" && content?.type === "text" && typeof content.text === "string") {
         // Two UTF-16 code units per Unicode character, plus a small truncation margin.
         const remaining = MAX_HISTORY_TEXT_CHARS * 2 + 128 - prompt.text.length;
@@ -213,7 +215,9 @@ export class AcpProxy {
             skillSnapshot: pending.restore ? snapshotBotSkills(this.brain) : undefined });
         }
       }
-      this.finish(message.id, "error" in message || result?.stopReason === "cancelled");
+      const prompt = this.prompts.get(message.id);
+      this.finish(message.id, "error" in message || result?.stopReason === "cancelled" ||
+        (result?.stopReason === "end_turn" && !!prompt && executorFailure(prompt.text) !== undefined));
     }
     return frame;
   };

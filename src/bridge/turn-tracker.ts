@@ -1,4 +1,5 @@
 import { SKILL_NAME_PATTERN } from "./skills.js";
+import { unwrapMcpTool } from "../acp/tool-calls.js";
 import { redactSecrets, redactStreamingSecrets } from "../logger.js";
 import { UiError, UiErrorCode } from "../i18n.js";
 import { randomUUID } from "node:crypto";
@@ -14,6 +15,8 @@ export interface ToolSummary { title: string; status: string; category?: "agent"
 const collaborationTool = /(?:^|[^a-z0-9_])(?:invoke_subagent|swarm|run_workflow|send_message|manage_subagents|mcp_paseo_create_agent|mcp_paseo_send_agent_prompt)(?=$|[^a-z0-9_])/i;
 const collaborationTitle = /^(?:(?:invoke|launch|spawn|run|start|manage|send(?: message)? to)[\s:_-]+)?(?:sub[-_ ]?agents?|swarm|workflows?)\b/i;
 function isAgentTool(update: SessionUpdate): boolean {
+  const mcp = unwrapMcpTool(update);
+  if (mcp?.server === "paseo" && ["create_agent", "send_agent_prompt"].includes(mcp.tool)) return true;
   return [update.name, update.kind, update.title].some(value => typeof value === "string" &&
     (collaborationTool.test(value) || collaborationTitle.test(value.trim())));
 }
@@ -29,8 +32,11 @@ export interface ActiveTurn {
   activeTools: Map<string, ToolSummary>; pendingApprovals: Set<string>; pendingQuestions: Set<string>; startedAt: number; lastActivityAt: number;
 }
 export type TurnOutcome = "completed" | "cancelled" | "failed";
+export function rawTurnText(turn: ActiveTurn): string {
+  return [...turn.completedSegments, turn.currentSegmentText].filter(s => s.trim().length > 0).join("\n\n");
+}
 export function turnText(turn: ActiveTurn): string {
-  const text = [...turn.completedSegments, turn.currentSegmentText].filter(s => s.trim().length > 0).join("\n\n");
+  const text = rawTurnText(turn);
   return (turn.textTruncated ? redactStreamingSecrets(text) : redactSecrets(text)) +
     (turn.textTruncated ? "\n\n[output truncated]" : "");
 }
@@ -104,7 +110,10 @@ export class TurnTracker {
     if ((update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") && update.toolCallId) {
       const old = t.activeTools.get(update.toolCallId);
       const status = update.status ?? old?.status ?? "pending";
-      const title = update.title ?? old?.title ?? "";
+      const mcp = unwrapMcpTool(update);
+      const title = (!update.title?.trim() || update.title.trim() === "call_mcp_tool")
+        ? (old?.title?.trim() && old.title.trim() !== "call_mcp_tool" ? old.title : mcp?.qualifiedName ?? old?.title ?? update.title ?? "")
+        : update.title;
       if (isAgentTool(update) && !this.agentToolIds.has(update.toolCallId)) {
         remember(this.agentToolIds, update.toolCallId); t.launchedAgents++;
       }

@@ -119,6 +119,35 @@ function fixture(t: TestContext, overrides: Partial<ManagerConfig> = {}, state?:
   };
   return { root, cwd, stateFile, store, subscription, apis, config, factory, manager, api, events, rateEvents, finish, fail, logs };
 }
+
+for (const provider of ["subscription", "gemini_api"] as const) for (const fault of [
+  "⚠ agent executor error: 429 quota exceeded", "⚠ failed to construct executor: unavailable",
+]) test(`agy ${provider} end_turn failures settle independently of fallback UI`, async t => {
+  const h = fixture(t);
+  if (provider === "gemini_api") await h.manager.switchProvider(provider);
+  const client = provider === "gemini_api" ? h.api() : h.subscription;
+  await h.manager.prompt("1", "task"); await h.manager.enqueueTask("1", "queued task");
+  client.chunk(client.last.sessionId, fault); await h.finish(client);
+  const event = h.events.find(e => e.kind === "turn-end");
+  assert.equal(event?.kind === "turn-end" && event.outcome, "failed");
+  assert.equal(event?.kind === "turn-end" && event.turn.failureKind, fault.includes("429") ? "rate_limited" : undefined);
+  assert.equal(h.manager.listQueue("1").paused, true);
+  assert.equal(h.rateEvents().length, provider === "subscription" && fault.includes("429") ? 1 : 0);
+  assert.equal(h.manager.canRetryLastFailed("1"), provider === "subscription" && fault.includes("429"));
+});
+test("provider switching clears persistent background guards, including colliding new session ids", async t => {
+  const h = fixture(t); await h.manager.prompt("1", "task");
+  const id = h.subscription.last.sessionId;
+  h.subscription.update(id, { sessionUpdate: "tool_call", toolCallId: "daemon", name: "run_command", rawInput: { IsDaemon: true }, status: "completed" });
+  await h.finish();
+  assert.equal(h.manager["backgroundTasks"].get(id)?.counts().transport, 1);
+  await h.manager.switchProvider("gemini_api"); assert.equal(h.manager["backgroundTasks"].size, 0);
+  h.api().fixedId = id; await h.manager.prompt("1", "next");
+  assert.equal(h.manager["backgroundTasks"].get(id)?.size, 0);
+  h.subscription.update(id, { sessionUpdate: "tool_call", toolCallId: "late", name: "invoke_subagent" });
+  assert.equal(h.manager["backgroundTasks"].get(id)?.size, 0);
+});
+
 const chat = (cwd: string, fields: Partial<ChatState> = {}): ChatState => ({ defaultCwd: cwd, updatedAt: "2026-02-03", ...fields });
 
 test("side sessions follow API while Cron stays subscription, with colliding IDs and isolated approvals", async t => {

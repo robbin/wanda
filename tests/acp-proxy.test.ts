@@ -9,6 +9,7 @@ import { loadBrainConfig, sanitizeChildEnv } from "../src/config.js";
 import { buildSessionInstructions } from "../src/bridge/instructions.js";
 import { AcpProxy, forwardNdjson, ndjsonFrames, parseProxyArgs, MAX_FRAME_BYTES, MAX_TRACKED_SESSIONS } from "../src/acp/proxy.js";
 import { MAX_HISTORY_TEXT_CHARS } from "../src/bridge/history.js";
+import { readSkillUsage } from "../src/bridge/skill-usage.js";
 import { log, setLogStream } from "../src/logger.js";
 
 function putSkill(cwd: string, name = "demo", body = "workflow") {
@@ -38,6 +39,52 @@ function setup(t: TestContext, extra: NodeJS.ProcessEnv = {}) {
     readFileSync(resolve(cwd, "history", file), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line))) : [];
   return { root, cwd, other, env, config, proxy, up, down, create, prompt, chunk, history };
 }
+
+for (const output of ["⚠ agent executor error: 429 quota exceeded", "partial output\n⚠ failed to construct executor: unavailable\n", "⚠ agent executor error: 503 overloaded"]) {
+  for (const archive of [true, false]) test(`proxy classifies captured end_turn faults, preserving disabled-history privacy (archive=${archive}): ${output}`, t => {
+    const h = setup(t, { HISTORY_ARCHIVE_ENABLED: String(archive) }), path = putSkill(h.cwd);
+    h.create(); h.prompt("task");
+    h.down({ method: "session/update", params: { sessionId: "s1", update: {
+      sessionUpdate: "tool_call", toolCallId: "skill", name: "view_file", rawInput: { Path: path }, status: "completed",
+    } } });
+    h.chunk(output);
+    const response = ' {"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"},"vendor":7}\r\n';
+    assert.equal(h.proxy.downstream(response), response);
+    assert.equal(h.history().filter(row => row.role === "assistant")[0]?.kind, archive ? "partial" : undefined);
+    const usage = readSkillUsage({ defaultCwd: h.cwd, allowedRoots: [h.root], stateFile: h.config.stateFile });
+    assert.equal(usage.store.skills.demo?.turnFailures, archive ? 1 : 0);
+  });
+}
+test("proxy preserves relayed wire frames/permissions but excludes their skills and tool failures", t => {
+  const h = setup(t), path = putSkill(h.cwd); h.create(); h.prompt("task");
+  const relay = "01234567-89ab-cdef-0123-456789abcdef:child";
+  for (const sessionUpdate of ["tool_call", "tool_call_update"]) {
+    const frame = " " + wire({ method: "session/update", params: { sessionId: "s1", update: {
+      sessionUpdate, toolCallId: relay, rawInput: { Path: path }, status: "failed",
+    } }, vendor: { unchanged: true } }).replace(/\n$/, "\r\n");
+    assert.equal(h.proxy.downstream(frame), frame);
+  }
+  const active = h.proxy["prompts"].get(2)!;
+  assert.equal(active.usedSkills.size, 0); assert.equal(active.hadToolFailure, false);
+  const permission = " " + wire({ id: "approval", method: "session/request_permission", params: {
+    sessionId: "s1", toolCall: { toolCallId: relay, name: "call_mcp_tool", rawInput: { ServerName: "paseo", ToolName: "create_agent" } }, options: [],
+  } });
+  assert.equal(h.proxy.downstream(permission), permission);
+  h.down({ method: "session/update", params: { sessionId: "s1", update: {
+    sessionUpdate: "tool_call", toolCallId: "normal", rawInput: { Path: path }, status: "completed",
+  } } });
+  h.chunk("normal response"); h.down({ id: 2, result: { stopReason: "end_turn" } });
+  assert.equal(h.history().at(-1)!.kind, "message");
+  assert.equal(readSkillUsage({ defaultCwd: h.cwd, allowedRoots: [h.root], stateFile: h.config.stateFile }).store.skills.demo?.turnFailures, 0);
+});
+test("proxy does not treat ordinary prose or code quoting executor errors as failure", t => {
+  const h = setup(t); h.create();
+  for (const [i, output] of ["Example: ⚠ agent executor error: broken", "```\n⚠ failed to construct executor: broken\n```"].entries()) {
+    h.prompt("task", i + 2); h.chunk(output); h.down({ id: i + 2, result: { stopReason: "end_turn" } });
+    assert.equal(h.history().at(-1)!.kind, "message");
+  }
+});
+
 function launch(t: TestContext, env: NodeJS.ProcessEnv, args = [fixture, "acp"]) {
   const child = spawn(process.execPath, ["--import", "tsx", resolve("src/acp-proxy.ts"), ...args], {
     env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"],

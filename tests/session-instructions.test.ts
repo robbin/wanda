@@ -281,10 +281,12 @@ for (const consumed of [false, true]) test("silent auto-recovery bypasses instru
     await h.manager.prompt("1", "silent-hold");
   }
   else {
-    await h.manager.nativeCommand("1", "/swarm build");
-    // Barrier: let fixture's tools arrive, then simulate their completion and subsequent silence.
+    await h.manager.ensureSession("1");
+    // A silent instruction-free turn with pending first-message instructions.
+    // A completed /swarm launcher is now correctly protected background work,
+    // not a stalled stream eligible for recovery merely by clearing activeTools.
+    h.manager["startPrompt"]("1", h.manager["runtimes"].get("1")!, "silent-hold", { injectInstructions: false });
     await h.client["request"]("test/trace", {}).promise;
-    h.manager.snapshot("1").turn!.activeTools.clear(); watch.setBusy(h.manager.snapshot("1").state.activeSessionId!, false);
   }
   now += 1000; watch.tick();
   await until(() => prompts(h).some(blocks => blocks.some(b => b.type === "text" && b.text === continuationPrompt(1))));

@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { isRelayedToolUpdate } from "./agy.js";
+import { normalizeSessionCwds } from "./session-cwd.js";
 import { buildBrainMcp, type BrainMcpOptions, type StdioMcpServer } from "./brain-mcp.js";
 import type { OwnedTransport } from "./transport.js";
 import { log } from "../logger.js";
@@ -123,6 +125,7 @@ export class RpcAcpClient implements AgentBackend {
     try {
       if (frame.method === "session/update") {
         const params = z.object({ sessionId: z.string(), update: updateSchema }).parse(frame.params);
+        if (isRelayedToolUpdate(params.update)) return;
         for (const handler of this.updates) handler(params.sessionId, params.update);
       } else if (frame.method === "session/request_permission" && frame.id !== undefined) {
         const req = { ...permissionSchema.parse(frame.params), rpcId: frame.id };
@@ -165,7 +168,7 @@ export class RpcAcpClient implements AgentBackend {
   async resumeSession(sessionId: string, cwd: string) { return this.restoreSession("session/resume", sessionId, cwd); }
   async closeSession(sessionId: string, options?: AcpCallOptions): Promise<void> { await this.call("session/close", { sessionId }, options); }
   async listSessions(cwd?: string): Promise<SessionInfo[]> {
-    return z.object({ sessions: z.array(sessionInfoSchema) }).parse(await this.call("session/list", { cwd })).sessions;
+    return normalizeSessionCwds(z.object({ sessions: z.array(sessionInfoSchema) }).parse(await this.call("session/list", { cwd })).sessions);
   }
   async setConfigOption(sessionId: string, configId: string, value: string, options?: AcpCallOptions): Promise<AcpConfigOption[]> {
     return z.object({ configOptions: z.array(configOptionSchema) }).parse(
