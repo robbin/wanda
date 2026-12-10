@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wanda — 把 AI 时代的个人数据资产，牢牢握在自己手里</title>
+  <meta name="description" content="本地优先的轻量 Personal AI Bot 中枢。连接本机原生 Agent CLI（agy / pi）与 Telegram、Paseo，将你的长期记忆、专属技能、习惯与知识库以明文文件永久留在自己手里。">
+  <meta name="theme-color" content="#FAF8F5">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="canonical" href="https://wandabot.app/zh-CN/">
+  <link rel="alternate" hreflang="en" href="https://wandabot.app/">
+  <link rel="alternate" hreflang="zh-CN" href="https://wandabot.app/zh-CN/">
+  <link rel="alternate" hreflang="x-default" href="https://wandabot.app/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Wanda">
+  <meta property="og:url" content="https://wandabot.app/zh-CN/">
+  <meta property="og:title" content="Wanda — 把 AI 时代的个人数据资产，牢牢握在自己手里">
+  <meta property="og:description" content="本地优先的轻量 Personal AI Bot 中枢，让你的个人数据资产持续产生复利。">
+  <meta property="og:image" content="https://wandabot.app/og-image.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Wanda — 把 AI 时代的个人数据资产，牢牢握在自己手里">
+  <meta name="twitter:description" content="本地优先的轻量 Personal AI Bot 中枢，让你的个人数据资产持续产生复利。">
+  <meta name="twitter:image" content="https://wandabot.app/og-image.png">
+  <script>
+    (function(){
+      var saved=null;
+      try{saved=localStorage.getItem("wanda-theme");}catch(e){}
+      var theme=saved==="dark"||saved==="light"?saved:(window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");
+      document.documentElement.dataset.theme=theme;
+      document.documentElement.style.colorScheme=theme;
+      var m=document.querySelector('meta[name="theme-color"]');
+      if(m)m.setAttribute("content",theme==="dark"?"#0A090C":"#FAF8F5");
+    })();
+  </script>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="/zh-CN/">
+        <span class="brand-mark">W</span>
+        <span>Wanda</span>
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a href="#architecture">三层架构</a>
+        <a href="#features">核心能力</a>
+        <a href="#philosophy">设计哲学</a>
+        <a href="#quickstart">快速开始</a>
+        <a href="#faq">常见问题</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="pill-btn lang" href="/" lang="en">EN</a>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="切换深浅色主题" title="切换白天 / 黑夜模式">
+          <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>
+          <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+        </button>
+        <a class="pill-btn" href="https://github.com/robbin/wanda" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="hero">
+      <div class="container">
+        <div class="hero-top">
+          <div class="eyebrow"><span class="eyebrow-dot"></span>开源 · 本地优先的个人 AI 中枢</div>
+          <h1>拥有自己的 AI 大脑。<br>把<em>个人数据资产</em>永远留在手里。</h1>
+          <p class="hero-sub">模型与聊天客户端每隔几个月就会换代，但你的长期记忆、专属技能、日常习惯与知识库只属于你自己。Wanda 将本机原生 Agent CLI（agy / pi）接入 Telegram 与 Paseo，所有资产均以可读明文保存在你的电脑里。</p>
+          <div class="hero-cta">
+            <a class="btn-primary" href="#quickstart">三分钟快速开始</a>
+            <a class="btn-secondary" href="https://github.com/robbin/wanda/blob/main/PHILOSOPHY.zh-CN.md" target="_blank" rel="noopener">阅读设计哲学</a>
+          </div>
+          <div class="install-cmd">
+            <span class="prompt">$</span>
+            <code>curl -fsSL https://raw.githubusercontent.com/robbin/wanda/main/install.sh | bash</code>
+            <button class="copy-btn" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/robbin/wanda/main/install.sh | bash" data-label="复制" data-done="已复制">复制</button>
+          </div>
+        </div>
+
+        <div class="showcase">
+          <div class="panel">
+            <div>
+              <div class="panel-label"><span>你的本地大脑</span><span>~/.wanda/</span></div>
+              <div class="file-tree">
+                <div><span class="dir">workspace/</span></div>
+                <div>├── BOT.md <span class="comment">· 性格偏好与规则</span></div>
+                <div>├── MEMORY.md <span class="comment">· 16 KiB 长期记忆</span></div>
+                <div>├── schedules.json <span class="comment">· 定时任务与巡检</span></div>
+                <div>├── <span class="dir">history/</span>2026-12.jsonl <span class="comment">· 对话归档</span></div>
+                <div>└── <span class="dir">.agents/skills/</span> <span class="comment">· 自进化专属技能</span></div>
+              </div>
+            </div>
+            <div class="panel-note">100% 明文可读，随时可审计、可手改、可迁移。</div>
+          </div>
+
+          <div class="hub-center">
+            <div class="hub-emblem">W</div>
+            <div class="hub-title">Wanda 中枢</div>
+            <div class="hub-meta">仅 2 个生产依赖 · 零 LLM SDK<br>无需公网服务器或开放端口</div>
+            <div class="hub-badges">
+              <span class="hub-badge">agy acp</span>
+              <span class="hub-badge">pi rpc</span>
+              <span class="hub-badge">多角色分身</span>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div>
+              <div class="panel-label"><span>Telegram · 日常触达</span><span>实时在线</span></div>
+              <div class="chat-msg user">
+                <div class="who">你</div>
+                帮我总结今天的 AI 动态，顺便看看有没有提到本地 Agent 的新文章。
+              </div>
+              <div class="chat-msg">
+                <div class="who">Wanda · agy / Gemini</div>
+                已筛选出 3 条重要进展，在你的知识库整理好了摘要，并提炼出 1 条长期记忆提案。
+                <div class="chat-btns">
+                  <span class="chat-btn">批准写入记忆</span>
+                  <span class="chat-btn muted">查看变更差异</span>
+                </div>
+              </div>
+            </div>
+            <div class="panel-note">桌面端用 Paseo 干重活时，无缝共享同一份大脑。</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <section id="architecture">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">三层解耦架构</div>
+          <h2>只把精力放在真正有复利的中间这一层。</h2>
+          <p class="section-desc">Wanda 不重复造聊天 UI，也不重复造 Agent loop，专心守住属于你的本地大脑，并把自动沉淀记忆与个人知识库清晰分层。</p>
+        </div>
+
+        <div class="grid-3">
+          <div class="card">
+            <span class="card-tag">底层 · 原生引擎</span>
+            <h3>本机 Agent CLI（agy / pi）</h3>
+            <p>直接复用你本机已认证的 Google Antigravity CLI（<span class="inline-code">agy acp</span>）或 Pi Agent（<span class="inline-code">pi --mode rpc</span>），零 LLM SDK 冗余依赖。</p>
+          </div>
+          <div class="card highlight">
+            <span class="card-tag">中间层 · Wanda 中枢</span>
+            <h3>完全属于你的本地大脑</h3>
+            <p>长期记忆、自进化技能、定时任务、多角色独立进程隔离与显式审批边界，全部收口在 <span class="inline-code">~/.wanda</span> 下。</p>
+          </div>
+          <div class="card">
+            <span class="card-tag">上层 · 日常入口</span>
+            <h3>Telegram + Paseo</h3>
+            <p>手机端随时聊天、收主动推送与多话题讨论走 Telegram；桌面端按任务深度工作走 Paseo，双端共享同一大脑。</p>
+          </div>
+        </div>
+
+        <div class="grid-2" style="margin-top: 20px;">
+          <div class="card">
+            <span class="card-tag">第一层资产 · 自动沉淀</span>
+            <h3>Bot 运行态记忆与习惯</h3>
+            <p>性格约束、16 KiB <span class="inline-code">MEMORY.md</span>、脱敏月度归档、自进化技能与定时任务，在日常对话中持续沉淀，几乎无需人工打理。</p>
+          </div>
+          <div class="card">
+            <span class="card-tag">第二层资产 · 人机共治</span>
+            <h3>个人结构化知识库</h3>
+            <p>按需挂载 <span class="inline-code">KNOWLEDGE_ROOT</span>（笔记、项目、客户资料与 <span class="inline-code">AGENTS.md</span>），Bot 按规则读取与协助维护，不污染私有工作区。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">核心能力</div>
+          <h2>安静而强大，专为一个人打磨。</h2>
+          <p class="section-desc">覆盖个人助理的高频真实需求，没有任何需要费心伺候的重型组件。</p>
+        </div>
+        <div class="grid-3">
+          <div class="card">
+            <div class="card-num">01</div>
+            <h3>透明可控的长期记忆</h3>
+            <p>首轮冻结 <span class="inline-code">BOT.md</span> 与 <span class="inline-code">MEMORY.md</span>，按月归档脱敏历史，配合一键审批的只读增量 <span class="inline-code">/review</span> 复盘。</p>
+          </div>
+          <div class="card">
+            <div class="card-num">02</div>
+            <h3>技能自进化闭环</h3>
+            <p>把反复出现的工作流沉淀为 <span class="inline-code">.agents/skills/</span>，支持提案差异审阅、脚本联动、使用观测、本地巡检与快照回滚。</p>
+          </div>
+          <div class="card">
+            <div class="card-num">03</div>
+            <h3>高韧性定时任务与巡检</h3>
+            <p>临时隔离会话执行、零成本 <span class="inline-code">preflight</span> 过滤、每任务持久 KV，以及 64 位 SHA-256 摘要审阅授权。</p>
+          </div>
+          <div class="card">
+            <div class="card-num">04</div>
+            <h3>顺手的 Telegram 原生体验</h3>
+            <p>流式进度刷新、运行中插话纠偏、私聊多话题隔离、相册合批、交互式审批确认，以及 50 MB 内双向文件收发。</p>
+          </div>
+          <div class="card">
+            <div class="card-num">05</div>
+            <h3>多角色独立分身</h3>
+            <p>一 profile 一独立进程，为写作、研究或日常主控分别指定独立凭据、后端（<span class="inline-code">agy</span> / <span class="inline-code">pi</span>）与知识库领域子集。</p>
+          </div>
+          <div class="card">
+            <div class="card-num">06</div>
+            <h3>Paseo / ACP 共享大脑</h3>
+            <p>通过 <span class="inline-code">wanda acp-proxy</span> 透明代理，让桌面端按任务开 session 时无缝共享同一份记忆与技能，且不接触 Telegram 凭据。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="philosophy">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">设计哲学与边界</div>
+          <h2>五条工程铁律，以及清楚什么坚决不做。</h2>
+          <p class="section-desc">五年之后，即便底层模型和客户端全换了一茬，留在你硬盘上的明文个人资产依然完整属于你。</p>
+        </div>
+        <div class="grid-3">
+          <div class="card">
+            <div class="card-num">铁律 01</div>
+            <h3>核心极致精简</h3>
+            <p>仅 <span class="inline-code">grammy</span> 与 <span class="inline-code">zod</span> 两个生产依赖，不内置任何 LLM SDK，不在网关层重复造工具内核。</p>
+          </div>
+          <div class="card">
+            <div class="card-num">铁律 02</div>
+            <h3>显式审批边界</h3>
+            <p>离线复盘、技能修改和无人值守定时任务必须先看提案或完整定义并经摘要确认，杜绝暗中自改大脑。</p>
+          </div>
+          <div class="card">
+            <div class="card-num">铁律 03</div>
+            <h3>进程隔离优先</h3>
+            <p>多 Bot 坚持一 profile 一独立 Node 进程，天然隔离运行状态、环境变量、凭据与故障半径。</p>
+          </div>
+          <div class="card">
+            <div class="card-num">铁律 04</div>
+            <h3>本地明文即资产</h3>
+            <p><span class="inline-code">~/.wanda</span> 下全是透明可读的 Markdown、JSON 与 JSONL，任何编辑器可看，<span class="inline-code">rg</span> 瞬间检索，随时可带走。</p>
+          </div>
+          <div class="card">
+            <div class="card-num">铁律 05</div>
+            <h3>无需公网暴露</h3>
+            <p>直接在自己的 Mac 或 Linux 电脑运行，通过 Telegram 长轮询通信与 <span class="inline-code">0600</span> 凭据隔离，零公网开放端口。</p>
+          </div>
+          <div class="card highlight">
+            <div class="card-num">设计边界</div>
+            <h3>明确不做</h3>
+            <p>不自建 Web／桌面 UI、不做通用 LLM API 路由网关、不做语音转写播报链路、不做全平台大杂烩与多人协作看板。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">快速开始</div>
+          <h2>四步跑起你的个人大脑。</h2>
+          <p class="section-desc">前提：一台保持开机的 macOS 或 Linux 电脑、Node.js &ge; 24、已完成本机认证的 <span class="inline-code">agy</span> 或 <span class="inline-code">pi</span> CLI，以及一个 Telegram 账号。</p>
+        </div>
+        <div class="steps-grid">
+          <div class="step-card">
+            <div class="step-top"><span class="step-badge">1</span><h3>创建 Telegram Bot</h3></div>
+            <p>在 Telegram 找到 <span class="inline-code">@BotFather</span> 发送 <span class="inline-code">/newbot</span> 获取 Token，再找 <span class="inline-code">@userinfobot</span> 获取你的数字 User ID。</p>
+            <div class="code-block">
+              <code>@BotFather → /newbot · @userinfobot → User ID</code>
+            </div>
+          </div>
+          <div class="step-card">
+            <div class="step-top"><span class="step-badge">2</span><h3>一键安装到 ~/.wanda</h3></div>
+            <p>执行一行安装脚本，自动部署独立运行时并将 <span class="inline-code">wanda</span> 命令软链到 <span class="inline-code">~/.local/bin</span>。</p>
+            <div class="code-block">
+              <code>curl -fsSL https://raw.githubusercontent.com/robbin/wanda/main/install.sh | bash</code>
+              <button class="copy-btn" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/robbin/wanda/main/install.sh | bash" data-label="复制" data-done="已复制">复制</button>
+            </div>
+          </div>
+          <div class="step-card">
+            <div class="step-top"><span class="step-badge">3</span><h3>填入配置并自检</h3></div>
+            <p>按交互提示填入 Bot Token 与允许访问的 User ID，安全保存到 <span class="inline-code">~/.wanda/.env</span>（权限 <span class="inline-code">0600</span>）。</p>
+            <div class="code-block">
+              <code>wanda init &amp;&amp; wanda doctor</code>
+              <button class="copy-btn" type="button" data-copy="wanda init && wanda doctor" data-label="复制" data-done="已复制">复制</button>
+            </div>
+          </div>
+          <div class="step-card">
+            <div class="step-top"><span class="step-badge">4</span><h3>启动后台常驻服务</h3></div>
+            <p>安装 macOS launchd 或 Linux systemd 后台服务，随后在 Telegram 给你的 Bot 发一条 <span class="inline-code">/status</span> 即可开始使用。</p>
+            <div class="code-block">
+              <code>wanda install &amp;&amp; wanda status</code>
+              <button class="copy-btn" type="button" data-copy="wanda install && wanda status" data-label="复制" data-done="已复制">复制</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">常见问题</div>
+          <h2>你可能最关心的几件事。</h2>
+        </div>
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>需要另外租云服务器或买公网域名吗？<span class="faq-plus">+</span></summary>
+            <p>不需要。Wanda 直接跑在你自己手头开机的 Mac 或 Linux 电脑上，通过 Telegram 长轮询收发消息，无需公网 IP 或反向代理，你的文件也完全留在本地。</p>
+          </details>
+          <details class="faq-item">
+            <summary>需要额外买各家大模型的 API Key 吗？<span class="faq-plus">+</span></summary>
+            <p>Wanda 不内置模型 SDK，而是直接调用你本机已经完成登录认证的官方 Google Antigravity CLI（<span class="inline-code">agy</span>）或 Pi Agent（<span class="inline-code">pi</span>），自然复用你现有的模型订阅或配置。</p>
+          </details>
+          <details class="faq-item">
+            <summary>安全吗？Bot 会不会乱改我电脑上的文件？<span class="faq-plus">+</span></summary>
+            <p>凭据保存在工作区外权限为 <span class="inline-code">0600</span> 的 <span class="inline-code">.env</span>；高危操作会弹出单次确认，无人值守定时任务必须经过完整的 64 位 SHA-256 摘要审批才会生效。同时我们诚实说明：Wanda 提供的是纵深防护，并非操作系统级容器沙箱。</p>
+          </details>
+          <details class="faq-item">
+            <summary>和重型全栈平台或封闭托管 Bot 有什么区别？<span class="faq-plus">+</span></summary>
+            <p>重型平台把界面、路由、几十个聊天适配器和团队看板全塞在一起，升级维护很重；托管型 Bot 省事但数据锁在云端、碰不到本机工作环境。Wanda 只做好极简、透明、可深度定制的中间层，既省心又不被任何生态绑死。</p>
+          </details>
+          <details class="faq-item">
+            <summary>五年后如果我不再用 Wanda 了，我的数据怎么办？<span class="faq-plus">+</span></summary>
+            <p>所有真正重要的资产——<span class="inline-code">BOT.md</span>、<span class="inline-code">MEMORY.md</span>、<span class="inline-code">.agents/skills/</span>、<span class="inline-code">schedules.json</span> 与 <span class="inline-code">history/</span>——全都是标准明文文件，打包拷贝走即可无缝迁移到任何未来工具。</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-top">
+        <div class="footer-brand">
+          <a class="brand" href="/zh-CN/"><span class="brand-mark">W</span><span>Wanda</span></a>
+          <p>本地优先的轻量个人 AI 中枢，让你的个人数据资产持续产生复利。</p>
+        </div>
+        <div class="footer-col">
+          <h4>文档</h4>
+          <ul class="footer-links">
+            <li><a href="https://github.com/robbin/wanda" target="_blank" rel="noopener">GitHub</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/PHILOSOPHY.zh-CN.md" target="_blank" rel="noopener">设计哲学</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/TODO.zh-CN.md" target="_blank" rel="noopener">演进路线</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/reference.zh-CN.md" target="_blank" rel="noopener">参考手册</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>更多作品</h4>
+          <ul class="footer-links">
+            <li><a href="https://aitimeline.news/" target="_blank" rel="noopener">AI Timeline</a></li>
+            <li><a href="https://topwriters.me/" target="_blank" rel="noopener">TopWriters</a></li>
+            <li><a href="https://fankaishuo.ai/" target="_blank" rel="noopener">AI 教程</a></li>
+            <li><a href="https://projects.fankai.me/" target="_blank" rel="noopener">项目集</a></li>
+            <li><a href="https://fankai.me/" target="_blank" rel="noopener">个人主站</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>wandabot.app · <a href="https://fankai.me/" target="_blank" rel="noopener">范凯说AI</a> 出品 · MIT 开源协议</span>
+        <div class="social-icons">
+          <a class="social-icon" href="https://fankai.me/subscribe?utm_source=wandabot.app&amp;utm_medium=website&amp;utm_campaign=personal_articles&amp;utm_content=site_footer" target="_blank" rel="noopener" title="免费订阅范凯的个人文章" aria-label="邮件订阅">
+            <svg viewBox="0 0 24 24"><path d="M22 6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2zm-2 0-8 5-8-5zm0 12H4V8l8 5 8-5z"/></svg>
+          </a>
+          <a class="social-icon" href="https://x.com/fankaishuoai" target="_blank" rel="noopener" title="X (@fankaishuoai)" aria-label="X">
+            <svg viewBox="0 0 448 512"><path d="M357.2 48h70.6L273.6 224.2 455 464H313L201.7 318.6 74.5 464H3.8l164.9-188.5L-5.2 48h145.6l100.5 132.9zm-24.8 373.8h39.1L119.1 88h-42z"/></svg>
+          </a>
+          <a class="social-icon" href="https://www.youtube.com/@fankaishuoai" target="_blank" rel="noopener" title="YouTube (@fankaishuoai)" aria-label="YouTube">
+            <svg viewBox="0 0 576 512"><path d="M549.7 124.1c-6.2-23.7-24.8-42.3-48.3-48.6C458.9 64 288.1 64 288.1 64S117.3 64 74.7 75.5c-23.5 6.3-42 24.9-48.3 48.6C15 167 15 256.4 15 256.4s0 89.4 11.4 132.3c6.3 23.6 24.8 41.5 48.3 47.8C117.3 448 288.1 448 288.1 448s170.8 0 213.4-11.5c23.5-6.3 42-24.2 48.3-47.8 11.4-42.9 11.4-132.3 11.4-132.3s0-89.4-11.4-132.3zM232.2 337.6V175.2l142.7 81.2z"/></svg>
+          </a>
+          <a class="social-icon" href="https://github.com/robbin/wanda" target="_blank" rel="noopener" title="GitHub" aria-label="GitHub">
+            <svg viewBox="0 0 24 24"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>
+          </a>
+        </div>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

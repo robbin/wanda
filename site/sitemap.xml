@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <url>
+    <loc>https://wandabot.app/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://wandabot.app/"/>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://wandabot.app/zh-CN/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://wandabot.app/"/>
+  </url>
+  <url>
+    <loc>https://wandabot.app/zh-CN/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://wandabot.app/"/>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://wandabot.app/zh-CN/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://wandabot.app/"/>
+  </url>
+</urlset>

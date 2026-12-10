@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wanda — Own your AI brain. Keep your data assets forever.</title>
+  <meta name="description" content="Lightweight, local-first Personal AI Bot hub. Connect native local agent CLIs (agy / pi) to Telegram and Paseo while keeping your memory, skills, routines, and knowledge as plain local files.">
+  <meta name="theme-color" content="#FAF8F5">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="canonical" href="https://wandabot.app/">
+  <link rel="alternate" hreflang="en" href="https://wandabot.app/">
+  <link rel="alternate" hreflang="zh-CN" href="https://wandabot.app/zh-CN/">
+  <link rel="alternate" hreflang="x-default" href="https://wandabot.app/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Wanda">
+  <meta property="og:url" content="https://wandabot.app/">
+  <meta property="og:title" content="Wanda — Own your AI brain. Keep your data assets forever.">
+  <meta property="og:description" content="Lightweight, local-first Personal AI Bot hub for compounding your AI-era personal data assets.">
+  <meta property="og:image" content="https://wandabot.app/og-image.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Wanda — Own your AI brain. Keep your data assets forever.">
+  <meta name="twitter:description" content="Lightweight, local-first Personal AI Bot hub for compounding your AI-era personal data assets.">
+  <meta name="twitter:image" content="https://wandabot.app/og-image.png">
+  <script>
+    (function(){
+      var saved=null;
+      try{saved=localStorage.getItem("wanda-theme");}catch(e){}
+      var theme=saved==="dark"||saved==="light"?saved:(window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");
+      document.documentElement.dataset.theme=theme;
+      document.documentElement.style.colorScheme=theme;
+      var m=document.querySelector('meta[name="theme-color"]');
+      if(m)m.setAttribute("content",theme==="dark"?"#0A090C":"#FAF8F5");
+    })();
+  </script>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark">W</span>
+        <span>Wanda</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#architecture">Architecture</a>
+        <a href="#features">Features</a>
+        <a href="#philosophy">Philosophy</a>
+        <a href="#quickstart">Quick Start</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="pill-btn lang" href="/zh-CN/" lang="zh-CN">中文</a>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle dark mode" title="Switch light / dark theme">
+          <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>
+          <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+        </button>
+        <a class="pill-btn" href="https://github.com/robbin/wanda" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="hero">
+      <div class="container">
+        <div class="hero-top">
+          <div class="eyebrow"><span class="eyebrow-dot"></span>Open Source · Local-First Personal AI Hub</div>
+          <h1>Own your AI brain.<br>Keep your <em>data assets</em> forever.</h1>
+          <p class="hero-sub">Models and chat apps change every few months. Your memory, skills, routines, and knowledge belong to you. Wanda connects local native agent CLIs (agy / pi) to Telegram and Paseo while storing every asset as plain local files.</p>
+          <div class="hero-cta">
+            <a class="btn-primary" href="#quickstart">Get Started in 3 Minutes</a>
+            <a class="btn-secondary" href="https://github.com/robbin/wanda/blob/main/PHILOSOPHY.md" target="_blank" rel="noopener">Read Philosophy</a>
+          </div>
+          <div class="install-cmd">
+            <span class="prompt">$</span>
+            <code>curl -fsSL https://raw.githubusercontent.com/robbin/wanda/main/install.sh | bash</code>
+            <button class="copy-btn" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/robbin/wanda/main/install.sh | bash" data-label="Copy" data-done="Copied">Copy</button>
+          </div>
+        </div>
+
+        <div class="showcase">
+          <div class="panel">
+            <div>
+              <div class="panel-label"><span>Your Local Brain</span><span>~/.wanda/</span></div>
+              <div class="file-tree">
+                <div><span class="dir">workspace/</span></div>
+                <div>├── BOT.md <span class="comment">· personality &amp; rules</span></div>
+                <div>├── MEMORY.md <span class="comment">· 16 KiB curated facts</span></div>
+                <div>├── schedules.json <span class="comment">· cron &amp; heartbeats</span></div>
+                <div>├── <span class="dir">history/</span>2026-12.jsonl <span class="comment">· archive</span></div>
+                <div>└── <span class="dir">.agents/skills/</span> <span class="comment">· evolving skills</span></div>
+              </div>
+            </div>
+            <div class="panel-note">100% readable plain text. Zero vendor lock-in.</div>
+          </div>
+
+          <div class="hub-center">
+            <div class="hub-emblem">W</div>
+            <div class="hub-title">Wanda Hub</div>
+            <div class="hub-meta">2 runtime deps · Zero LLM SDK<br>No public server required</div>
+            <div class="hub-badges">
+              <span class="hub-badge">agy acp</span>
+              <span class="hub-badge">pi rpc</span>
+              <span class="hub-badge">multi-profile</span>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div>
+              <div class="panel-label"><span>Telegram · Daily Touchpoint</span><span>Live</span></div>
+              <div class="chat-msg user">
+                <div class="who">You</div>
+                Summarize today's AI news and check if any new papers mention local agents.
+              </div>
+              <div class="chat-msg">
+                <div class="who">Wanda · agy / Gemini</div>
+                Found 3 notable updates. Drafted a note in your knowledge base and proposed 1 memory update.
+                <div class="chat-btns">
+                  <span class="chat-btn">Approve Memory</span>
+                  <span class="chat-btn muted">Inspect Diff</span>
+                </div>
+              </div>
+            </div>
+            <div class="panel-note">Shares the exact same brain with Paseo on desktop.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <section id="architecture">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Architecture</div>
+          <h2>Focus only on the layer that compounds.</h2>
+          <p class="section-desc">Wanda never rebuilds a chat UI or an agent loop. It owns the clean, sovereign middle layer—separating auto-curated bot memory from your structured knowledge base.</p>
+        </div>
+
+        <div class="grid-3">
+          <div class="card">
+            <span class="card-tag">Bottom · Agent CLI</span>
+            <h3>Native Engines (agy / pi)</h3>
+            <p>Reuse existing local subscriptions, tool calling, MCP servers, and skills from official Google Antigravity CLI (<span class="inline-code">agy acp</span>) or Pi Agent (<span class="inline-code">pi --mode rpc</span>).</p>
+          </div>
+          <div class="card highlight">
+            <span class="card-tag">Middle · Wanda Hub</span>
+            <h3>Your Sovereign Brain</h3>
+            <p>Long-term memory, self-evolving skills, scheduled automation, multi-profile isolation, and human-in-the-loop approvals under <span class="inline-code">~/.wanda</span>.</p>
+          </div>
+          <div class="card">
+            <span class="card-tag">Top · Daily Interfaces</span>
+            <h3>Telegram + Paseo</h3>
+            <p>Telegram on mobile for quick reach, push alerts, and threaded chats; Paseo on desktop for focused deep work—sharing one brain.</p>
+          </div>
+        </div>
+
+        <div class="grid-2" style="margin-top: 20px;">
+          <div class="card">
+            <span class="card-tag">Asset Layer 1 · Automatic</span>
+            <h3>Runtime Bot Memory</h3>
+            <p>Personality rules, curated 16 KiB <span class="inline-code">MEMORY.md</span>, monthly redacted archives, self-evolving skills, and scheduled jobs—maintained automatically as you chat.</p>
+          </div>
+          <div class="card">
+            <span class="card-tag">Asset Layer 2 · Co-Governed</span>
+            <h3>Personal Knowledge Base</h3>
+            <p>Optionally mount <span class="inline-code">KNOWLEDGE_ROOT</span> with your notes, projects, contacts, and <span class="inline-code">AGENTS.md</span>. Your bot reads and helps maintain it without cluttering private runtime files.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Core Capabilities</div>
+          <h2>Quietly powerful, engineered for one person.</h2>
+          <p class="section-desc">Everything needed for a dependable personal AI assistant, with nothing you have to babysit.</p>
+        </div>
+        <div class="grid-3">
+          <div class="card">
+            <div class="card-num">01</div>
+            <h3>Curated Long-Term Memory</h3>
+            <p>Frozen session snapshots of <span class="inline-code">BOT.md</span> and <span class="inline-code">MEMORY.md</span>, monthly searchable history, and one-tap <span class="inline-code">/review</span> proposals keep facts sharp without drift.</p>
+          </div>
+          <div class="card">
+            <div class="card-num">02</div>
+            <h3>Self-Evolving Skills</h3>
+            <p>Turn repeated workflows into <span class="inline-code">.agents/skills/</span> with proposal previews, companion scripts, usage telemetry, read-only audits, and content-addressed rollbacks.</p>
+          </div>
+          <div class="card">
+            <div class="card-num">03</div>
+            <h3>Resilient Cron &amp; Heartbeats</h3>
+            <p>Isolated runs, zero-cost <span class="inline-code">preflight</span> filtering, persistent per-job KV, and 64-character SHA-256 digest approval before unattended jobs execute.</p>
+          </div>
+          <div class="card">
+            <div class="card-num">04</div>
+            <h3>Native Telegram Experience</h3>
+            <p>Streaming replies, mid-turn steering, threaded private topics, album batching, interactive approvals, and safe two-way file transfers up to 50 MB.</p>
+          </div>
+          <div class="card">
+            <div class="card-num">05</div>
+            <h3>Multi-Profile Personas</h3>
+            <p>Run isolated specialist bots—each in its own process with separate credentials, backend (<span class="inline-code">agy</span> or <span class="inline-code">pi</span>), and mounted knowledge subset.</p>
+          </div>
+          <div class="card">
+            <div class="card-num">06</div>
+            <h3>Shared Brain via ACP Proxy</h3>
+            <p><span class="inline-code">wanda acp-proxy</span> lets Paseo and other ACP desktop hosts share your exact memory, skills, and history without ever touching Telegram secrets.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="philosophy">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Philosophy &amp; Boundaries</div>
+          <h2>Five engineering laws—and what we refuse to build.</h2>
+          <p class="section-desc">Five years from now, models and clients will look completely different. Clean local files will still be yours.</p>
+        </div>
+        <div class="grid-3">
+          <div class="card">
+            <div class="card-num">Law 01</div>
+            <h3>Minimal Core</h3>
+            <p>Only two runtime dependencies (<span class="inline-code">grammy</span> and <span class="inline-code">zod</span>). Zero bundled LLM SDKs, zero reinvented agent loops.</p>
+          </div>
+          <div class="card">
+            <div class="card-num">Law 02</div>
+            <h3>Explicit Approval</h3>
+            <p>Offline reviews, skill edits, and unattended cron definitions require explicit confirmation bound to exact digests—no silent self-mutation.</p>
+          </div>
+          <div class="card">
+            <div class="card-num">Law 03</div>
+            <h3>Process Isolation</h3>
+            <p>One profile, one independent Node process—isolating state, environment variables, credentials, and blast radius cleanly.</p>
+          </div>
+          <div class="card">
+            <div class="card-num">Law 04</div>
+            <h3>Plain Files as Assets</h3>
+            <p>Markdown, JSON, and JSONL under <span class="inline-code">~/.wanda</span>. Audit with any editor, search with <span class="inline-code">rg</span>, back up or migrate anytime.</p>
+          </div>
+          <div class="card">
+            <div class="card-num">Law 05</div>
+            <h3>No Public Exposure</h3>
+            <p>Runs on your Mac or Linux machine via Telegram long polling with <span class="inline-code">0600</span> secrets—no VPS, no open inbound ports.</p>
+          </div>
+          <div class="card highlight">
+            <div class="card-num">Non-Goals</div>
+            <h3>Deliberately Out of Scope</h3>
+            <p>No custom Web UI, no generic LLM API router, no heavy voice pipeline, no kitchen-sink chat gateway, and no multi-user team boards.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Quick Start</div>
+          <h2>Up and running in four steps.</h2>
+          <p class="section-desc">Requires macOS or Linux, Node.js &ge; 24, an authenticated local <span class="inline-code">agy</span> or <span class="inline-code">pi</span> CLI, and a Telegram account.</p>
+        </div>
+        <div class="steps-grid">
+          <div class="step-card">
+            <div class="step-top"><span class="step-badge">1</span><h3>Create a Telegram Bot</h3></div>
+            <p>Message <span class="inline-code">@BotFather</span> with <span class="inline-code">/newbot</span> to get a Bot Token, and message <span class="inline-code">@userinfobot</span> to copy your numeric User ID.</p>
+            <div class="code-block">
+              <code>@BotFather → /newbot · @userinfobot → ID</code>
+            </div>
+          </div>
+          <div class="step-card">
+            <div class="step-top"><span class="step-badge">2</span><h3>Install Wanda to ~/.wanda</h3></div>
+            <p>One command installs the standalone runtime and links the <span class="inline-code">wanda</span> CLI into <span class="inline-code">~/.local/bin</span>.</p>
+            <div class="code-block">
+              <code>curl -fsSL https://raw.githubusercontent.com/robbin/wanda/main/install.sh | bash</code>
+              <button class="copy-btn" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/robbin/wanda/main/install.sh | bash" data-label="Copy" data-done="Copied">Copy</button>
+            </div>
+          </div>
+          <div class="step-card">
+            <div class="step-top"><span class="step-badge">3</span><h3>Configure Credentials</h3></div>
+            <p>Run the interactive setup to save your Bot Token and allowlisted User ID into <span class="inline-code">~/.wanda/.env</span> (<span class="inline-code">0600</span>).</p>
+            <div class="code-block">
+              <code>wanda init &amp;&amp; wanda doctor</code>
+              <button class="copy-btn" type="button" data-copy="wanda init && wanda doctor" data-label="Copy" data-done="Copied">Copy</button>
+            </div>
+          </div>
+          <div class="step-card">
+            <div class="step-top"><span class="step-badge">4</span><h3>Start as a Background Service</h3></div>
+            <p>Install the native macOS launchd or Linux systemd service, then send <span class="inline-code">/status</span> to your bot in Telegram.</p>
+            <div class="code-block">
+              <code>wanda install &amp;&amp; wanda status</code>
+              <button class="copy-btn" type="button" data-copy="wanda install && wanda status" data-label="Copy" data-done="Copied">Copy</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">FAQ</div>
+          <h2>Common questions.</h2>
+        </div>
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>Do I need to rent a cloud server or open firewall ports?<span class="faq-plus">+</span></summary>
+            <p>No. Wanda runs directly on your own Mac or Linux machine and talks to Telegram over outbound long polling. Your files never need to be uploaded to a third-party bot server.</p>
+          </details>
+          <details class="faq-item">
+            <summary>Do I need separate API keys to use Wanda?<span class="faq-plus">+</span></summary>
+            <p>Wanda embeds no LLM SDKs. It delegates directly to the native local CLI you already authenticated—Google Antigravity CLI (<span class="inline-code">agy</span>) or Pi Agent (<span class="inline-code">pi</span>)—so your existing subscriptions and model setups work out of the box.</p>
+          </details>
+          <details class="faq-item">
+            <summary>How does Wanda protect my files and secrets?<span class="faq-plus">+</span></summary>
+            <p>Secrets live in <span class="inline-code">~/.wanda/.env</span> (<span class="inline-code">0600</span>) isolated from the workspace. Risky actions prompt for confirmation, and unattended cron definitions cannot run until you approve their full 64-character SHA-256 digest. We also clearly document that Wanda is defense-in-depth, not an OS container sandbox.</p>
+          </details>
+          <details class="faq-item">
+            <summary>How is Wanda different from all-in-one agent platforms or hosted bots?<span class="faq-plus">+</span></summary>
+            <p>Heavy platforms bundle UIs, routers, dozens of chat adapters, and team dashboards into a monolith. Hosted bots are convenient but lock your history in their cloud and cannot work with your local files. Wanda stays razor-thin so you keep full control and effortless maintenance.</p>
+          </details>
+          <details class="faq-item">
+            <summary>What happens if I stop using Wanda five years from now?<span class="faq-plus">+</span></summary>
+            <p>Everything that matters—<span class="inline-code">BOT.md</span>, <span class="inline-code">MEMORY.md</span>, <span class="inline-code">.agents/skills/</span>, <span class="inline-code">schedules.json</span>, and <span class="inline-code">history/</span>—is stored as clean, standard plain text on your disk. Copy the folder and take your entire AI brain with you.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-top">
+        <div class="footer-brand">
+          <a class="brand" href="/"><span class="brand-mark">W</span><span>Wanda</span></a>
+          <p>Local-first Personal AI Hub for compounding your own data assets.</p>
+        </div>
+        <div class="footer-col">
+          <h4>Docs</h4>
+          <ul class="footer-links">
+            <li><a href="https://github.com/robbin/wanda" target="_blank" rel="noopener">GitHub</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/PHILOSOPHY.md" target="_blank" rel="noopener">Philosophy</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/TODO.md" target="_blank" rel="noopener">Roadmap</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/reference.md" target="_blank" rel="noopener">Reference</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>More Projects</h4>
+          <ul class="footer-links">
+            <li><a href="https://aitimeline.news/" target="_blank" rel="noopener">AI Timeline</a></li>
+            <li><a href="https://topwriters.me/" target="_blank" rel="noopener">TopWriters</a></li>
+            <li><a href="https://fankaishuo.ai/" target="_blank" rel="noopener">Tutorials</a></li>
+            <li><a href="https://projects.fankai.me/" target="_blank" rel="noopener">Projects</a></li>
+            <li><a href="https://fankai.me/" target="_blank" rel="noopener">Blog</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>wandabot.app · By <a href="https://fankai.me/" target="_blank" rel="noopener">范凯说AI</a> · MIT License</span>
+        <div class="social-icons">
+          <a class="social-icon" href="https://fankai.me/subscribe?utm_source=wandabot.app&amp;utm_medium=website&amp;utm_campaign=personal_articles&amp;utm_content=site_footer" target="_blank" rel="noopener" title="Newsletter" aria-label="Newsletter">
+            <svg viewBox="0 0 24 24"><path d="M22 6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2zm-2 0-8 5-8-5zm0 12H4V8l8 5 8-5z"/></svg>
+          </a>
+          <a class="social-icon" href="https://x.com/fankaishuoai" target="_blank" rel="noopener" title="X" aria-label="X">
+            <svg viewBox="0 0 448 512"><path d="M357.2 48h70.6L273.6 224.2 455 464H313L201.7 318.6 74.5 464H3.8l164.9-188.5L-5.2 48h145.6l100.5 132.9zm-24.8 373.8h39.1L119.1 88h-42z"/></svg>
+          </a>
+          <a class="social-icon" href="https://www.youtube.com/@fankaishuoai" target="_blank" rel="noopener" title="YouTube" aria-label="YouTube">
+            <svg viewBox="0 0 576 512"><path d="M549.7 124.1c-6.2-23.7-24.8-42.3-48.3-48.6C458.9 64 288.1 64 288.1 64S117.3 64 74.7 75.5c-23.5 6.3-42 24.9-48.3 48.6C15 167 15 256.4 15 256.4s0 89.4 11.4 132.3c6.3 23.6 24.8 41.5 48.3 47.8C117.3 448 288.1 448 288.1 448s170.8 0 213.4-11.5c23.5-6.3 42-24.2 48.3-47.8 11.4-42.9 11.4-132.3 11.4-132.3s0-89.4-11.4-132.3zM232.2 337.6V175.2l142.7 81.2z"/></svg>
+          </a>
+          <a class="social-icon" href="https://github.com/robbin/wanda" target="_blank" rel="noopener" title="GitHub" aria-label="GitHub">
+            <svg viewBox="0 0 24 24"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>
+          </a>
+        </div>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
