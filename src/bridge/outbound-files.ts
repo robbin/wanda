@@ -2,6 +2,8 @@ import { constants, closeSync, fstatSync, lstatSync, openSync, realpathSync } fr
 import { basename, extname, resolve } from "node:path";
 import { canonicalPath, expandPath, within } from "../config.js";
 import { redact } from "../logger.js";
+import { isSensitivePath } from "../sensitive-paths.js";
+export { isSensitivePath } from "../sensitive-paths.js";
 import { protectedStatePaths, isProtectedStatePath, readFdBounded, FileReadLimitError } from "./file-safety.js";
 
 export const MAX_OUTBOUND_FILE_BYTES = 50 * 1024 * 1024;
@@ -80,19 +82,6 @@ export function extractOutboundFiles(text: string): { text: string; requests: Ou
     i = end;
   }
   return { text: clean, requests, truncated };
-}
-export function isSensitivePath(path: string): boolean {
-  const parts = path.toLowerCase().split("/"), name = parts.at(-1)!;
-  if (parts.some(p => [".ssh", ".gnupg", ".aws", ".kube", ".docker"].includes(p))) return true;
-  if (parts.some((p, i) => (p === ".config" && ["gh", "gcloud", "wanda", "agy-telegram-bot"].includes(parts[i + 1] ?? "")) ||
-    (p === ".wanda" && parts[i + 1] === "state") ||
-    ([".git", ".gemini"].includes(p) && parts[i + 1] === "config"))) return true;
-  if (/^\.env(?:\.|$)/.test(name) && !/\.(example|sample|template)$/.test(name)) return true;
-  if ([".npmrc", ".pypirc", ".netrc", ".git-credentials", ".pgpass", "authorized_keys", "known_hosts",
-    "oauth_creds.json", "application_default_credentials.json", "credentials.json", "token.json", "secrets.json", "secrets.yml", "secrets.yaml"].includes(name)) return true;
-  if (/^id_(rsa|ed25519|ecdsa|dsa)/.test(name) && !name.endsWith(".pub")) return true;
-  return /\.(pem|key|p12|pfx|jks|kdbx|ppk)$/.test(name) || /service[-_]?account.*\.json$/.test(name) ||
-    (parts.includes(".gemini") && /^(oauth|auth)/.test(name));
 }
 export function prepareOutboundFile(rawPath: string, options: {
   baseCwd: string; allowedRoots: string[]; stateFile: string; home?: string; caption?: string;

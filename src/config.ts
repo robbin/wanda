@@ -2,7 +2,7 @@ import { mkdirSync, realpathSync, statSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve, dirname, basename, relative, isAbsolute } from "node:path";
 import { z } from "zod";
-import { isSensitivePath } from "./bridge/outbound-files.js";
+import { isSensitivePath } from "./sensitive-paths.js";
 import { isProtectedStatePath, protectedStatePaths } from "./bridge/file-safety.js";
 import { UiError, UiErrorCode, type LocalePreference } from "./i18n.js";
 import { registerSecret } from "./logger.js";

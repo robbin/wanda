@@ -603,3 +603,49 @@ test("ACP proxy forwards quiet-if-clean unchanged before and after --", async t 
   }
   assert.deepEqual(h.calls, []);
 });
+
+test("foreground lock blocks run/reset and forced profile removal, preserving all profile data", async t => {
+  const { acquireInstanceLock, inspectInstanceLock } = await import("../src/ops/instance-lock.js");
+  const h = fixture(t), p = h.configure("writing"), guard = new RestartGuard(p.stateFile);
+  guard.failure(); const before = fs.readFileSync(restartGuardPath(p.stateFile));
+  const lock = acquireInstanceLock(p.stateFile); t.after(() => lock.release());
+  assert.equal((await h.cli(["-p", "writing", "run"], { runForeground: async () => assert.fail("second runtime") })).code, 1);
+  assert.deepEqual(fs.readFileSync(restartGuardPath(p.stateFile)), before);
+  assert.equal((await h.cli(["profile", "remove", "writing", "--force", "--yes"])).code, 1);
+  assert.equal(fs.existsSync(p.envFile), true); assert.deepEqual(fs.readFileSync(restartGuardPath(p.stateFile)), before);
+  lock.verify(); lock.release();
+  assert.equal(inspectInstanceLock(p.stateFile), "missing");
+  assert.equal((await h.cli(["profile", "remove", "writing", "--force", "--yes"])).code, 0);
+  assert.equal(fs.existsSync(p.profileDir), false);
+});
+test("unknown instance lock blocks forced profile removal without repairing data", async t => {
+  const h = fixture(t), p = h.configure("writing"), lock = resolve(dirname(p.stateFile), "wanda.lock");
+  fs.writeFileSync(lock, "{broken");
+  assert.equal((await h.cli(["profile", "remove", "writing", "--force", "--yes"])).code, 1);
+  assert.equal(fs.readFileSync(lock, "utf8"), "{broken"); assert.equal(fs.existsSync(p.envFile), true);
+});
+for (const scenario of ["running", "unknown", "absent"]) test(`profile removal macOS bootout failure: ${scenario}`, async t => {
+  const h = fixture(t, "darwin"), p = h.configure("writing"); h.install("writing");
+  h.ctx.serviceDependencies!.run = (_binary, args) => {
+    if (args[0] === "bootout") return { code: 1, stdout: "" };
+    if (args[0] === "list" && args.length === 2) return scenario === "running" ? { code: 0, stdout: '"PID" = 42;' } : { code: 3, stdout: "" };
+    if (args[0] === "list") return scenario === "absent" ? { code: 0, stdout: "PID\tStatus\tLabel\n" } : { code: 1, stdout: "" };
+    assert.fail("unexpected call");
+  };
+  const result = await h.cli(["profile", "remove", "writing", "--force", "--yes"]);
+  assert.equal(result.code, scenario === "absent" ? 0 : 1);
+  assert.equal(fs.existsSync(p.profileDir), scenario !== "absent");
+  assert.equal(fs.existsSync(p.serviceFile), scenario !== "absent");
+});
+test("foreground instance appearing during service uninstall prevents profile deletion", async t => {
+  const { acquireInstanceLock } = await import("../src/ops/instance-lock.js");
+  const h = fixture(t), p = h.configure("writing"); h.install("writing");
+  let lock: ReturnType<typeof acquireInstanceLock> | undefined;
+  t.after(() => lock?.release());
+  h.ctx.serviceDependencies!.run = (_binary, args) => {
+    if (args.includes("disable")) lock = acquireInstanceLock(p.stateFile);
+    return { code: 0, stdout: "" };
+  };
+  assert.equal((await h.cli(["profile", "remove", "writing", "--force", "--yes"])).code, 1);
+  assert.equal(fs.existsSync(p.envFile), true); lock!.verify();
+});

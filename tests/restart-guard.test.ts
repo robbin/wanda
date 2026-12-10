@@ -245,7 +245,8 @@ test("failure is persisted and stable timer cancelled BEFORE cleanup crosses the
   });
   assert.equal(code, 0); assert.equal(cleanupRan, true); assert.ok(h.make().inspect()?.trippedAt);
 });
-test("fatal cleanup watchdog stays referenced and exits 1 even with no other live handles", () => {
+test("fatal cleanup watchdog stays referenced and exits 1 even with no other live handles", t => {
+  const stateFile = resolve(temp(t), "state/state.json");
   const entry = new URL("../src/index.ts", import.meta.url).href;
   const script = `
     import { runGuardedRuntime } from ${JSON.stringify(entry)};
@@ -257,7 +258,7 @@ test("fatal cleanup watchdog stays referenced and exits 1 even with no other liv
       hooks.shutdown(() => new Promise(() => {}));
       process.emit("unhandledRejection", new Error("private-error"));
       await new Promise(() => {});
-    }, { begin: () => true, failure: () => 1, reset: () => true });
+    }, { begin: () => true, failure: () => 1, reset: () => true }, { stateFile: ${JSON.stringify(stateFile)} });
   `;
   const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
     encoding: "utf8", timeout: 10_000, env: { PATH: process.env.PATH },

@@ -478,3 +478,16 @@ test("each summary value is capped at 300 characters after redaction", async () 
   await h.call("bash", { path: value + "?token=PRIVATE" });
   assert.deepEqual(payload(h).summary, { path: "[REDACTED]" });
 });
+
+test("auth.json and mcp-auth.json reads require one-off approval, never session approval", async () => {
+  for (const path of ["auth.json", "mcp-auth.json"]) {
+    const h = harness({ WANDA_PI_APPROVAL_MODE: "default" });
+    h.choose("allow_once");
+    assert.equal(await h.call("read", { path }), undefined);
+    assert.equal(h.prompts.length, 1);
+    assert.deepEqual(payload(h).summary, { path });
+    h.choose("deny");
+    assert.deepEqual(await h.call("read", { path }), denied);
+    assert.equal(h.prompts.length, 2);
+  }
+});

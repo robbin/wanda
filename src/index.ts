@@ -16,6 +16,7 @@ import { ReviewAutoScheduler } from "./bridge/review-scheduler.js";
 import { SessionManager } from "./bridge/session-manager.js";
 import { createTelegramBot } from "./telegram/bot.js";
 import { RestartGuard, RESTART_WINDOW_MS } from "./ops/restart-guard.js";
+import { acquireInstanceLock, instanceLockPath, InstanceLockError, type InstanceLock } from "./ops/instance-lock.js";
 
 export function parseSupportedVersion(output: string): string {
   const match = /\b(\d+)\.(\d+)\.(\d+)(-[\w.-]+)?\b/.exec(output);
@@ -39,6 +40,8 @@ export interface RuntimeHooks {
   shutdown(callback: () => Promise<void>): void;
 }
 export interface GuardedRuntimeOptions {
+  stateFile?: string;
+  instanceLock?: InstanceLock;
   events?: Pick<NodeJS.Process, "on" | "off">;
   exit?: (code: number) => void;
   setExitCode?: (code: number) => void;
@@ -47,6 +50,24 @@ export interface GuardedRuntimeOptions {
 /** Injectable lifecycle seam: tests never initialize ACP, Telegram or a service manager. */
 export async function runGuardedRuntime(run: (hooks: RuntimeHooks) => Promise<void>, guard: RestartGuard,
   options: GuardedRuntimeOptions = {}): Promise<number> {
+  let lock: InstanceLock | undefined;
+  try {
+    const stateFile = options.stateFile ?? guard.path;
+    lock = options.instanceLock ?? acquireInstanceLock(stateFile);
+    if (lock.path !== instanceLockPath(stateFile)) throw new InstanceLockError("unsafe");
+    lock.verify();
+  } catch (error) {
+    if (!options.instanceLock) lock?.release();
+    log(error instanceof InstanceLockError && error.reason === "occupied" ? "instance_already_running" : "instance_lock_failed");
+    return 1;
+  }
+  try {
+    if (lock.recovered) log("instance_lock_recovered");
+    return await runLockedRuntime(run, guard, options);
+  } finally { lock.release(); }
+}
+async function runLockedRuntime(run: (hooks: RuntimeHooks) => Promise<void>, guard: RestartGuard,
+  options: GuardedRuntimeOptions): Promise<number> {
   if (!guard.begin()) return 0;
   const events = options.events ?? process;
   const schedule = options.schedule ?? ((callback, ms, keepAlive) => {
@@ -123,9 +144,10 @@ export async function runGuardedRuntime(run: (hooks: RuntimeHooks) => Promise<vo
     events.off("uncaughtException", onFatal); events.off("unhandledRejection", onFatal);
   }
 }
-export async function main(): Promise<number> {
-  const guard = new RestartGuard(expandPath(process.env.STATE_FILE ?? "~/.wanda/state/state.json"));
-  return runGuardedRuntime(runBot, guard);
+export async function main(instanceLock?: InstanceLock): Promise<number> {
+  const stateFile = expandPath(process.env.STATE_FILE ?? "~/.wanda/state/state.json");
+  const guard = new RestartGuard(stateFile);
+  return runGuardedRuntime(runBot, guard, { stateFile, instanceLock });
 }
 async function runBot(hooks: RuntimeHooks): Promise<void> {
   if (Number(process.versions.node.split(".")[0]) < 24) throw new Error("需要 Node.js >= 24");

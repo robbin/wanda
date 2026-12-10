@@ -501,3 +501,25 @@ test("approval rejects absent, malformed, too short and stale digests without gr
   const b = jobDigest(h.scheduler.listJobs().jobs[0]!);
   assert.equal(h.scheduler.approveJob("daily", b.toUpperCase()).kind, "ok");
 });
+
+test("guarded same-profile concurrent startup executes a due at task exactly once", async t => {
+  const { runGuardedRuntime } = await import("../src/index.js");
+  const { RestartGuard } = await import("../src/ops/restart-guard.js");
+  const { EventEmitter } = await import("node:events");
+  const h = scheduling(t); h.put([{ id: "once", at: "2026-01-01T00:00:00Z", prompt: "once" }]); h.approveAll();
+  let finish!: () => void;
+  const first = runGuardedRuntime(async hooks => {
+    hooks.shutdown(() => h.scheduler.stop()); h.scheduler.tick();
+    await new Promise<void>(r => { finish = r; });
+  }, new RestartGuard(h.stateFile), { events: new EventEmitter() as unknown as Pick<NodeJS.Process, "on" | "off"> });
+  await until(() => h.starts.length === 1);
+  const before = fs.readFileSync(resolve(h.root, "state/cron-state.json"));
+  const second = await runGuardedRuntime(async () => {
+    assert.fail("duplicate scheduler must never be constructed or started");
+  }, new RestartGuard(h.stateFile), { events: new EventEmitter() as unknown as Pick<NodeJS.Process, "on" | "off"> });
+  assert.equal(second, 1); assert.deepEqual(fs.readFileSync(resolve(h.root, "state/cron-state.json")), before);
+  h.finishes.shift()!(); await until(() => h.deliveries.length === 1);
+  finish(); assert.equal(await first, 0); assert.equal(h.starts.length, 1);
+  const again = new CronScheduler(h.config, h.manager, async (_j, r) => r.status, { now: () => new Date("2026-01-01T00:00:00Z") });
+  again.tick(); await new Promise(r => setImmediate(r)); assert.equal(h.starts.length, 1); await again.stop();
+});

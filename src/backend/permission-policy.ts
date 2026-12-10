@@ -1,6 +1,7 @@
 // Dependency-free permission classification and redline rules shared by the Pi
 // extension (loaded directly by Pi) and Wanda's ACP permission forwarding layer.
 // This is a convenience and footgun-prevention guardrail, NOT an OS sandbox.
+import { isSensitivePath } from "../sensitive-paths.js";
 
 export const PERMISSION_POLICIES = ["relaxed", "strict"] as const;
 export type PermissionPolicy = (typeof PERMISSION_POLICIES)[number];
@@ -13,16 +14,6 @@ export function isPermissionPolicy(value: unknown): value is PermissionPolicy {
   return typeof value === "string" && PERMISSION_POLICIES.some(policy => policy === value);
 }
 
-// Credential & secret paths: BOTH reads and writes/deletes require manual once-only approval.
-const SENSITIVE_CREDENTIAL_PATH_PATTERN = new RegExp([
-  String.raw`(?:^|/)\.env(?:\.(?!(?:example|sample|template)$)[^/]+)?$`,
-  String.raw`(?:^|/)\.(?:ssh|aws|gnupg|kube)(?:/|$)`,
-  String.raw`(?:^|/)(?:auth|mcp-auth)\.json$`,
-  String.raw`(?:^|/)\.(?:netrc|npmrc|pypirc)$`,
-  String.raw`(?:^|/)(?:id_rsa|id_ed25519|id_ecdsa|credentials)(?:\.[^/]+)?$`,
-  String.raw`\.(?:pem|key|p12|pfx)$`,
-].join("|"), "i");
-
 // Bot core files, protected Wanda state, and system/shell startup files:
 // writes/edits/deletes require manual once-only approval; ordinary reads are allowed.
 const SENSITIVE_WRITE_ONLY_PATH_PATTERN = new RegExp([
@@ -30,6 +21,7 @@ const SENSITIVE_WRITE_ONLY_PATH_PATTERN = new RegExp([
   String.raw`(?:^|/)(?:state|restart-guard|schedules|(?:cron|review|skill)-[^/]+)\.json$`,
   String.raw`(?:^|/)state(?:/|$)`,
   String.raw`(?:^|/)pi-sessions(?:/|$)`,
+  String.raw`(?:^|/)wanda\.lock(?:[./-]|$)`,
   String.raw`(?:^|/)(?:MEMORY|BOT)\.md$`,
   String.raw`(?:^|/)\.(?:zshrc|zprofile|zshenv|bashrc|bash_profile|profile)$`,
 ].join("|"), "i");
@@ -665,7 +657,7 @@ function segmentMutatesProtectedPath(lexed: LexedSegment): boolean {
 
 export function isSensitiveCredentialPath(value: string | undefined): boolean {
   if (!value || !value.trim()) return false;
-  return SENSITIVE_CREDENTIAL_PATH_PATTERN.test(normalizePath(value));
+  return isSensitivePath(normalizePath(value));
 }
 
 export function isSensitiveReadPath(value: string | undefined): boolean {
@@ -675,7 +667,7 @@ export function isSensitiveReadPath(value: string | undefined): boolean {
 export function isSensitiveWritePath(value: string | undefined): boolean {
   if (!value || !value.trim()) return true; // Fail closed when target path is missing.
   const normalized = normalizePath(value);
-  return SENSITIVE_CREDENTIAL_PATH_PATTERN.test(normalized) || SENSITIVE_WRITE_ONLY_PATH_PATTERN.test(normalized);
+  return isSensitivePath(normalized) || SENSITIVE_WRITE_ONLY_PATH_PATTERN.test(normalized);
 }
 
 export function isSensitiveCommand(value: string | undefined): boolean {

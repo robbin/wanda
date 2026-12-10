@@ -16,6 +16,7 @@ import {
 } from "./profiles.js";
 import { log, setLogStream } from "./logger.js";
 import { RestartGuard } from "./ops/restart-guard.js";
+import { acquireInstanceLock, inspectInstanceLock, type InstanceLock } from "./ops/instance-lock.js";
 
 const SERVICE_COMMANDS = new Set(["doctor", "install", "uninstall", "start", "stop", "restart", "status", "logs"]);
 const DEFAULT_ENV_TEMPLATE = `TELEGRAM_BOT_TOKEN=
@@ -391,7 +392,16 @@ async function runProfiles(args: string[], ctx: CliContext): Promise<number> {
     if (result.exitCode) return result.exitCode;
   }
   verify();
-  fs.rmSync(profile.profileDir, { recursive: true }); // Node removes child symlink entries, never their referents.
+  // Hold the same exclusion as foreground/daemon startup across the deletion window.
+  const status = inspectInstanceLock(profile.stateFile);
+  if (status === "occupied" || status === "unknown") throw new ProfileError("Profile is running or its instance lock is unsafe; data retained.");
+  let removalLock: InstanceLock;
+  try { removalLock = acquireInstanceLock(profile.stateFile); }
+  catch { throw new ProfileError("Profile instance lock unavailable; data retained."); }
+  try {
+    verify(); removalLock.verify();
+    fs.rmSync(profile.profileDir, { recursive: true }); // Child symlinks are removed, never followed.
+  } finally { removalLock.release(); }
   ctx.stdout(`[OK] Removed profile: ${name} (external directories retained)`);
   return 0;
 }
@@ -724,11 +734,20 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
     loadEnvIntoProcess(envFile, env, ctx.profile);
     // Explicit foreground invocation is a human recovery action, unlike the daemon entry.
     const stateFile = expandPath(env.STATE_FILE ?? "~/.wanda/state/state.json", ctx.home);
-    new RestartGuard(stateFile).reset();
-    if (ctx.runForeground) { await ctx.runForeground(env); return 0; }
-    loadEnvIntoProcess(envFile, process.env, ctx.profile);
-    const { main } = await import("./index.js");
-    return main();
+    const status = inspectInstanceLock(stateFile);
+    if (status === "occupied" || status === "unknown") {
+      ctx.stderr("[FAIL] Instance already running or lock unsafe; restart guard retained."); return 1;
+    }
+    let lock: InstanceLock;
+    try { lock = acquireInstanceLock(stateFile); }
+    catch { ctx.stderr("[FAIL] Instance lock unavailable; restart guard retained."); return 1; }
+    try {
+      new RestartGuard(stateFile).reset();
+      if (ctx.runForeground) { await ctx.runForeground(env); return 0; }
+      loadEnvIntoProcess(envFile, process.env, ctx.profile);
+      const { main } = await import("./index.js");
+      return await main(lock);
+    } finally { lock.release(); }
   }
 
   if (command === "acp-proxy") {

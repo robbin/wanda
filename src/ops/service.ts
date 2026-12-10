@@ -6,6 +6,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
 import { canonicalPath, loadBrainConfig, loadConfig, type Config } from "../config.js";
+import { LOG_EVENT_SET } from "../logger.js";
 import { checkBuiltinSkillManager, type BuiltinSkillManagerStatus } from "../bridge/skills.js";
 import { checkAgyVersion } from "../index.js";
 import { checkPiVersion } from "../backend/pi-version.js";
@@ -259,22 +260,13 @@ export function parseDotEnv(text: string): NodeJS.ProcessEnv {
   // Node's own offline dotenv grammar also supports export, quotes and inline comments.
   return parseEnv(text);
 }
-const logEvents = new Set(["unauthorized_blocked", "outbound_file_blocked", "topic_not_found", "bot_instructions_skipped", "memory_skipped", "memory_truncated", "history_write_failed", "mcp_mount_conflict", "mcp_mount_unavailable", "skill_seed_failed", "backend_reset", "telegram_error",
-  "provider_switched", "provider_fallback_key_missing",
-  "restart_circuit_open", "restart_guard_state_invalid", "pid_reuse_avoided",
-  "startup_failed", "shutdown_failed", "started", "stopped", "state_invalid", "stall_detected", "stall_recovery", "cron_delivery_state_invalid", "cron_delivery_failed", "cron_delivery_uncertain", "cron_delivery_resent", "cron_delivery_discarded", "cron_config_invalid", "cron_state_invalid", "cron_run_started", "cron_run_completed",
-  "review_run_started", "review_run_completed", "review_run_failed", "review_state_invalid",
-  "review_auto_started", "review_auto_skipped_limit", "review_auto_skipped_busy",
-  "skill_proposal_state_invalid", "skill_ledger_state_invalid", "skill_usage_state_invalid",
-  "cron_kv_state_invalid", "cron_output_state_invalid", "cron_broadcast_state_invalid", "cron_preflight_silent", "cron_preflight_failed",
-  "cron_incident_suppressed", "cron_incident_acked", "cron_quota_backoff", "cron_skipped_backoff",
-  "cron_run_silent", "cron_run_failed", "cron_run_timeout", "cron_run_cancelled", "cron_skipped_busy", "cron_skipped_unapproved"]);
+
 export function safeLogs(raw: string, lines: number): string {
   return raw.trimEnd().split("\n").slice(-lines).map(line => {
     try {
       // Journal's short format prefixes the JSON; never return that prefix or unknown fields.
       const record = JSON.parse(line.slice(line.indexOf("{"))) as Record<string, unknown>;
-      if (typeof record.event !== "string" || !logEvents.has(record.event)) return "[log entry suppressed]";
+      if (typeof record.event !== "string" || !LOG_EVENT_SET.has(record.event)) return "[log entry suppressed]";
       const safe: Record<string, unknown> = { event: record.event };
       if (typeof record.time === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(record.time)) safe.time = record.time;
       for (const key of ["pid", "count", "attempt"])
@@ -349,6 +341,21 @@ export async function runService(args: string[], deps = createDependencies()): P
       if (o.dryRun) { output.push(`Run: ${JSON.stringify([binary, ...argv])}`); return; }
       const result = call(binary, argv);
       if (result.code !== 0 && !ignoreFailure) fail("Service command failed; check the user service manager/session (raw output suppressed).");
+    };
+    const stopLaunchd = () => {
+      if (o.dryRun) { plan("launchctl", ["bootout", service]); return; }
+      if (call("launchctl", ["bootout", service]).code === 0) return;
+      const probe = call("launchctl", ["list", label]);
+      // A failed per-label query alone is ambiguous. Require a successful full
+      // listing without the label, not just a missing PID or a particular exit code.
+      if (probe.code !== 0 && !launchdHasRunningPid(probe.stdout)) {
+        const listing = call("launchctl", ["list"]);
+        const rows = listing.stdout.trim().split(/\r?\n/);
+        if (listing.code === 0 && /^PID\s+Status\s+Label$/.test(rows[0] ?? "") &&
+          rows.slice(1).every(row => /^(?:-|\d+)\s+-?\d+\s+\S+$/.test(row.trim())) &&
+          !rows.slice(1).some(row => row.trim().split(/\s+/).at(-1) === label)) return;
+      }
+      fail("Service still loaded or stop status unknown; configuration retained.");
     };
     const statusCommand: [string, string[]] = mac ? ["launchctl", ["list", label]]
       : ["systemctl", ["--user", "status", unit, "--no-pager"]];
@@ -521,7 +528,7 @@ export async function runService(args: string[], deps = createDependencies()): P
       output.push("[OK] Install " + (o.dryRun ? "plan only" : "completed"));
     } else if (o.command === "uninstall") {
       if (deps.profile && deps.fs.existsSync(target)) guardProfileDirectory(dirname(target), deps.fs);
-      if (mac) plan("launchctl", ["bootout", service], true);
+      if (mac) stopLaunchd();
       else plan("systemctl", ["--user", "disable", "--now", unit]);
       if (o.dryRun) output.push(`Remove: ${target} (keep .env, state.json and logs)`);
       else deps.fs.rmSync(target, { force: true });
@@ -539,7 +546,7 @@ export async function runService(args: string[], deps = createDependencies()): P
       }
       output.push("[OK] Start " + (o.dryRun ? "plan only" : "requested"));
     } else if (o.command === "stop") {
-      if (mac) plan("launchctl", ["bootout", service], true);
+      if (mac) stopLaunchd();
       else plan("systemctl", ["--user", "stop", unit]);
       output.push("[OK] Stop " + (o.dryRun ? "plan only" : "requested"));
     } else if (o.command === "restart") {

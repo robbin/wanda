@@ -6,7 +6,7 @@ import { validateKnowledgeRoot, within } from "../config.js";
 import { BinaryFileError, isProtectedStatePath, protectedStatePaths, readFdBounded } from "./file-safety.js";
 import { redactHistory } from "./history.js";
 import { sameMemoryFile } from "./memory.js";
-import { isSensitivePath } from "./outbound-files.js";
+import { isSensitivePath } from "../sensitive-paths.js";
 
 export type KnowledgeSearchSort = "relevance" | "recent";
 export interface KnowledgeSearchOptions { knowledgeRoot?: string; allowedRoots: string[]; stateFile: string; rgBinary?: string | null }
@@ -134,11 +134,11 @@ export function knowledgeSearch(options: KnowledgeSearchOptions, input: unknown)
       const globs = excluded.map(name => `!**/${name}/**`);
       if (!args.includeArchive) globs.push("!**/[Aa][Rr][Cc][Hh][Ii][Vv][Ee]/**");
       const sensitiveGlobs = [
-        ...[".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config/{gh,gcloud,wanda,agy-telegram-bot}", ".wanda/state", ".gemini/config"].flatMap(name => [`!**/${name}`, `!**/${name}/**`]),
+        ...[".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config/{gh,gcloud,wanda,agy-telegram-bot}", ".wanda/state", ".wanda/profiles/*/state", ".git/config", ".gemini/config"].flatMap(name => [`!**/${name}`, `!**/${name}/**`]),
         ...[".env", ".env.*", ".npmrc", ".pypirc", ".netrc", ".git-credentials", ".pgpass", "authorized_keys", "known_hosts",
-          "oauth_creds.json", "application_default_credentials.json", "credentials.json", "token.json", "secrets.{json,yml,yaml}",
-          "id_{rsa,ed25519,ecdsa,dsa}*", "*.{pem,key,p12,pfx,jks,kdbx,ppk}", "*service{,-,_}account*.json"].map(name => `!**/${name}`),
-        "!**/.gemini/**/{oauth*,auth*}",
+          "auth.json", "mcp-auth.json", "oauth_creds.json", "application_default_credentials.json", "credentials", "credentials.*", "token.json", "secrets.{json,yml,yaml}",
+          "id_{rsa,ed25519,ecdsa,dsa}*", "*.{pem,key,p12,pfx,jks,kdbx,ppk,crt,cer,der}", "*service{,-,_}account*.json"].map(name => `!**/${name}`),
+        "!**/.gemini/**/{oauth*,auth*}", "!**/.gemini/**/{oauth*,auth*}/**",
       ];
       const names = (flags: string[], exclusions: string[]): string[] | undefined => {
         if (expired()) return;

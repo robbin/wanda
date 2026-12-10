@@ -653,3 +653,37 @@ for (const platform of ["darwin", "linux"]) {
     assert.ok(guard.inspect()?.trippedAt, "missing env must not guess a state location");
   });
 }
+
+test("safeLogs uses the complete logger event registry and retains only its closed field schema", async () => {
+  const { LOG_EVENTS } = await import("../src/logger.js");
+  for (const event of LOG_EVENTS) {
+    const record = { event, time: "2026-01-01T00:00:00.000Z", pid: 42, count: 1, attempt: 2 };
+    assert.deepEqual(JSON.parse(safeLogs(JSON.stringify({ ...record, unknown: "hidden" }), 1)), record);
+  }
+  assert.equal(safeLogs('{"event":"unknown","pid":42}', 1), "[log entry suppressed]");
+  assert.equal(safeLogs('{"event":"started","time":"bad","pid":-1,"count":"2","attempt":1.5,"unknown":"hidden"}', 1), '{"event":"started"}');
+});
+for (const command of ["stop", "uninstall"]) for (const scenario of ["running", "loaded", "unknown", "absent"]) {
+  test(`macOS ${command}: failed bootout is verified (${scenario})`, async t => {
+    const h = fixture(t); fs.mkdirSync(dirname(h.target), { recursive: true }); fs.writeFileSync(h.target, "original");
+    h.deps.run = (_binary, args) => {
+      if (args[0] === "bootout") return { code: 1, stdout: "" };
+      if (args[0] === "list" && args.length === 2) return scenario === "running" ? { code: 0, stdout: '"PID" = 42;' }
+        : scenario === "loaded" ? { code: 0, stdout: '"LastExitStatus" = 0;' } : { code: 3, stdout: "" };
+      if (args[0] === "list") return scenario === "absent" ? { code: 0, stdout: "PID\tStatus\tLabel\n-\t0\tother.service\n" } : { code: 1, stdout: "" };
+      assert.fail("unexpected service call");
+    };
+    assert.equal((await h.call(command)).exitCode, scenario === "absent" ? 0 : 1);
+    assert.equal(fs.existsSync(h.target), !(scenario === "absent" && command === "uninstall"));
+  });
+}
+test("Linux disable --now failure retains the unit, including ambiguous not-loaded failures", async t => {
+  const h = fixture(t, "linux"); fs.mkdirSync(dirname(h.target), { recursive: true }); fs.writeFileSync(h.target, "original");
+  h.replies.set("systemctl", { code: 1, stdout: "unit not loaded" });
+  assert.equal((await h.call("uninstall")).exitCode, 1);
+  assert.equal(fs.readFileSync(h.target, "utf8"), "original");
+  assert.deepEqual(h.serviceCalls(), [["systemctl", "--user", "disable", "--now", "wanda.service"]]);
+});
+test("Linux already absent service uninstalls idempotently after successful disable", async t => {
+  const h = fixture(t, "linux"); assert.equal((await h.call("uninstall")).exitCode, 0); assert.equal(fs.existsSync(h.target), false);
+});
