@@ -1,92 +1,80 @@
 # Wanda Roadmap (TODO)
 
-English | [简体中文](./TODO.zh-CN.md) · [README](./README.md) · [Design Philosophy](./PHILOSOPHY.md) · [Delivered Milestones](./docs/DONE.md)
+English | [简体中文](./TODO.zh-CN.md) · [README](./README.md) · [Product Philosophy](./PHILOSOPHY.md) · [Completed Milestones](./docs/DONE.md)
 
-Built on Wanda's local Personal Bot hub and pluggable agent backend architecture (default `agy acp`, with `pi --mode rpc` and isolated multi-profile processes), this document tracks upcoming work. Delivered milestones are archived in [docs/DONE.md](./docs/DONE.md).
+Building on Wanda's stable single-user AI Bot hub and native local agent backend architecture (default `agy acp`, with `pi --mode rpc` and multi-profile process isolation), this document tracks upcoming evolution items. Completed milestones are archived in [docs/DONE.md](./docs/DONE.md).
 
-Design principle: rely on native local agent CLIs as the runtime to reuse their skills, MCP, permissions, and multi-agent orchestration; keep the gateway lightweight with zero LLM SDK dependencies, focusing on messaging channels, clean memory, async push, fault tolerance, and daily ergonomics.
+Design principle: rely on native local agent CLIs as the underlying runtime to reuse native Skills, MCP, permissions, and multi-agent orchestration; keep the gateway lightweight with zero LLM SDK dependencies, focusing on messaging channels, concise memory, async push, resilience, and everyday UX.
 
-## P0: Runtime Foundation & High-Frequency UX
+## P0: Runtime Foundation & High-Frequency Daily UX
 
-Focused on multi-session resource efficiency, daily mobile interaction ergonomics, and personal memory/privacy boundaries.
+Focusing on everyday mobile ergonomics, clean layered personal memory, and explicit privacy boundaries.
 
 - [ ] Mobile micro-interaction polish
-  - Quick failure-recovery buttons: on upstream 503/429 or unexpected aborts, clearly distinguish user-initiated `/cancel` from upstream silent aborts; keep no silent auto-replay, and provide context-bound, one-shot, expiring "Resend" and "Switch model & retry" buttons with an explicit possible-duplicate warning whenever file writes or command executions were already observed in the turn.
-  - Workspace directory bookmarks: configure frequently used directory bookmarks so `/cwd` offers inline buttons instead of typing long paths on mobile.
-  - Optional reply metadata footer (`/footer`): toggleable compact footer on final replies showing elapsed time, active model/thinking effort, and context usage ratio.
-- [ ] Topic/project memory (`memory/<topic>.md`) & memory snapshot rollback ledger
-  - Keep a disciplined three-layer plain-text split without adding `USER.md`: `BOT.md` (human-maintained core profile, stable preferences, global rules) + `MEMORY.md` (16 KiB cross-context facts) + `workspace/memory/<topic>.md` (confirmed project/domain notes with a minimal index and optional `· until YYYY-MM-DD` expiry, loaded on demand by directory, topic binding, or explicit mention without duplicating repo docs or inflating every-turn budgets, with manual lock support).
-  - Maintain a protected rollback ledger (`memory-ledger.json`) in `state/` outside the workspace recording pre-change snapshots of `MEMORY.md` and topic notes, supporting `/memory history` and digest-bound one-shot rollback for both interactive `memory_write` and `/review` approvals.
-  - User-quote citation check in `/review`: distinguish user utterances from assistant claims, flagging proposed numbers, paths, or URLs that appear only in assistant inference without backing in user messages or prior memory.
+  - Quick failure recovery buttons: on upstream 503/429 or unexpected aborts, clearly distinguish user-initiated `/cancel` from silent upstream aborts; never silently auto-replay—render context-bound, single-use, expiring "Resend" and "Switch model & retry" buttons, with an explicit duplicate-execution warning whenever the turn already observed side effects (file writes, shell commands).
+  - Workspace directory bookmarks: configure frequently used directories so `/cwd` offers inline buttons for one-tap switching on mobile without typing long paths.
+  - Optional reply metadata footer (`/footer`): toggleable compact status line at the end of final replies (latency, active model & reasoning effort, context usage).
+- [ ] Topic/project memory (`memory/<topic>.md`), lightweight backups & quote verification
+  - Preserve the restrained three-file plain-text split without adding `USER.md`: `BOT.md` (user-curated "know me", stable preferences, global constraints) + `MEMORY.md` (16 KiB cross-context facts) + `workspace/memory/<topic>.md` (confirmed background for long-running projects, clients, courses, or domains, with a minimal index and optional `· until YYYY-MM-DD` expiry, loaded on demand by cwd, topic binding, or explicit mention without duplicating repo docs or crowding the per-turn budget, and lockable against overwrites).
+  - Lightweight change backups: before modifying `MEMORY.md` or topic notes, keep the last few plain-text snapshots under `state/` outside the workspace for quick recovery without introducing a heavy ledger mechanism.
+  - User-quote verification in `/review`: distinguish user utterances from assistant replies; flag numbers, paths, URLs, or key facts that appear only in assistant inferences without grounding in user quotes or prior memory, reducing inferred speculation from crystallizing into fact.
 - [ ] Session-level privacy mode
-  - Support `/new --private` (and topic-level toggles) to exclude a session from `history/`, `/review`, and skill-capture nudges so the user decides what compounds into personal assets.
-  - Document boundaries honestly: Wanda privacy mode governs only Wanda's own asset layer and does not prevent underlying CLIs, Telegram, or model providers from retaining logs.
+  - Support `/new --private` (and a per-topic toggle) that explicitly skips `history/`, `/review`, and skill-extraction prompts so the user decides what enters personal assets.
+  - Honest boundary copy: clearly state that Wanda privacy mode governs Wanda's own asset layer only and does not stop underlying CLIs, Telegram, or model providers from retaining logs.
+- [ ] Per-job backend, provider & model override for background/scheduled tasks
+  - Allow individual `schedules.json` jobs and background tasks (`/bg`) to explicitly override the agent backend (e.g., main bot on `agy`, lightweight scheduled tasks on `pi`), provider/model (e.g., DeepSeek or other lightweight models), and reasoning effort so routine checks do not burn primary model quota.
+  - Preserve the zero-LLM-SDK principle: execute in isolation via native local agent CLIs on demand with no silent mid-session cross-engine fallback; bind `backend`, `provider`, and `model` fields into `/cron show` and the 64-char SHA-256 approval digest.
 
-## P1: Proactive Assistant, Attention Governance & Asset Safety
+## P1: Proactive Personal Assistant, Attention Governance & Lightweight Follow-ups
 
-Moving from a passive chat bridge to proactive follow-through, unified attention governance, and reversible local asset changes.
+Evolving from passive chat bridge to zero-friction everyday reminders, minimal quiet-hours control, and lightweight cross-session follow-ups.
 
-- [ ] Frictionless lightweight reminders
-  - Distinguish plain-text reminders (zero tool calls, no agent spawned, zero external side effects, delivers reminder text only) from privileged isolated Cron jobs.
-  - Generate a one-tap confirmation card directly from natural language (showing trigger time, timezone, target chat/topic, and text), removing the friction of editing `schedules.json` and two-step command review.
-  - Preserve existing security redlines: any scheduled job involving agent execution, tool calls, or `preflight` scripts still requires full 64-char SHA-256 digest review and approval.
-- [ ] Proactive notification governance (quiet hours, digests & rate limits)
-  - Put notification gates in place before expanding event triggers and cross-bot proactivity, answering whether a change is worth interrupting the user right now.
-  - Support timezone-aware quiet hours (distinguishing "run normally, defer digest" from "run only during active hours"), urgent allowlist exceptions, coalescing repeated updates from the same job, hourly proactive caps, and optional morning/evening digests.
-- [ ] Cross-session, restart-resilient durable tasks & goals (Durable Tasks / Goals)
-  - Maintain a minimal protected persistence ledger (carrying forward the mid-term working memory layer) for multi-hour/multi-day active todos, milestones, and waiting items (status, next action, due/follow-up time, related paths, source messages, delivery receipts), archiving on completion so 16 KiB `MEMORY.md` stays lean.
-  - Extend state transitions to support `running -> waiting_for_user -> reply received -> resume`, integrated with `/inbox` without keeping live agent processes pinned indefinitely; explicitly separate "record commitment / allow reminder / allow autonomous execution" authorizations.
-  - Unify time-based (Cron), event-based (zero-LLM-cost keyword + Chinese substring Standing Intents with expiry, cooldown, trigger caps, and explicit cancel), and goal-based tracking (optional shell-free acceptance scripts reusing `preflight`, with Heartbeat auditing overdue or stalled items).
-- [ ] Unified "needs your attention" inbox (`/inbox`)
-  - Aggregate cross-topic, cross-profile items awaiting user input via Telegram `/inbox` and `wanda inbox`: pending questions, pending approvals (memory/skills/Cron/permissions), auth/manual-intervention blocks, failed tasks awaiting decisions, and unread completed async results.
-  - Link each item back to its originating topic and context with mark-done, snooze, and jump-back actions—without building a custom UI or pretending expired permission prompts survive restarts.
-- [ ] File & artifact index + selective forgetting
-  - Artifact index: maintain a bounded plain-text `artifacts.json` in `state/` cataloging explicitly saved inputs and formal deliverables (title, original local path, type, timestamp, task/project, source session, supersedes pointer) for cross-session lookup and `/send` re-delivery; files stay in place, temp files are excluded, no cloud-drive clone.
-  - Selective forgetting (`wanda forget`): preview and delete by session, time window + keywords, or memory/topic entries, writing lineage suppression rules into `state/forgotten.json` so future `/review`, `/history`, and searches skip forgotten items instead of re-extracting them.
-- [ ] Task-level checkpoints & one-tap undo for designated workspaces
-  - Scoped to `KNOWLEDGE_ROOT` and explicitly designated allowlisted directories (not whole-machine backups): create an isolated shadow Git snapshot before task edits without touching any existing `.git` in the target directory.
-  - Support inspecting per-task diffs and restoring single files or entire tasks; detect subsequent manual edits via pre/post content hashes and refuse silent overwrites on conflict.
+- [ ] Zero-friction channel for lightweight reminders
+  - Distinguish plain-text scheduled reminders (no tool calls, no agent startup, zero external side effects—just delivering reminder text on time) from isolated Cron jobs with execution privileges.
+  - Generate a one-tap confirmation card from natural conversation (showing fire time, timezone, delivery target, and reminder text) so lightweight reminders take effect with a single tap instead of editing `schedules.json`.
+  - Keep existing security boundaries intact: any scheduled job involving agent execution, tool calls, or `preflight` scripts still requires the full 64-char SHA-256 digest approval flow.
+- [ ] Proactive notification governance (quiet hours & anti-spam merging)
+  - Solve "something changed, but should it interrupt the user right now?" with a minimal design rather than a heavy notification rule engine.
+  - Support user-timezone quiet hours (explicitly distinguishing "run on schedule but defer delivery" vs. "only run during active hours") and coalescing consecutive updates from the same job.
+- [ ] Lightweight cross-session, cross-restart task & follow-up list (Durable Tasks)
+  - Maintain a minimal, protected persistent follow-up list for active tasks and pending user replies spanning hours to days that must survive `/new`, `/compact`, and restarts (status, next action, due/follow-up time, related paths, source message), archived upon completion so they never bloat the 16 KiB `MEMORY.md`.
+  - Support lightweight `running → waiting_for_user → resumed` transitions integrated with `/inbox` without keeping live agent processes parked, and without building a complex conditional-trigger engine or verification-script gating.
+- [ ] Unified "Needs Attention" inbox (`/inbox`)
+  - Aggregate cross-topic, cross-profile items awaiting user action via Telegram `/inbox` and `wanda inbox`: unanswered questions, pending approvals (memory/skill/Cron/permissions), blocked sessions needing re-login or intervention, failed tasks awaiting decisions, and unread async deliverables.
+  - Each item links back to its original topic/context and supports marking handled, snoozing, or jumping back—without building a custom UI or pretending expired permission prompts remain valid after restarts.
 
-## P2: Event-Driven Triggers, Cross-Bot Collaboration & Ops Baseline
+## P2: Cross-Bot Collaboration & Long-Term Ops Baseline
 
-Unlocking external event triggers, cross-profile shared skills, heterogeneous multi-bot delegation, and long-term observability/quality baselines.
+Prioritizing heterogeneous multi-bot delegation, shared resource queueing, and cross-profile shared skills, followed by long-term observability and runaway circuit breakers.
 
-- [ ] Controlled external event trigger entry (Event / Webhook Trigger)
-  - Provide a controlled local event entry (`wanda trigger` CLI, loopback HTTP webhook, or Unix socket) complementing Cron polling for incoming emails, PR/CI events, local directory or long-job changes, and remote host alerts.
-  - Security model: trusted sender/source allowlist, isolated session per event, no history backfill, read-only by default with no silent egress, never exposed directly to the public internet; includes pre-filtering, dedupe, throttling, cooldowns, unified provenance syntax, and `untrusted` history tainting (blocked from direct promotion to long-term memory).
-- [ ] Cross-profile shared skill library & local forks (Multi-profile follow-up)
-  - Introduce `~/.wanda/shared/skills/` cleanly separated from each profile's private `.agents/skills/`; mature general skills can be promoted to content-addressed shared versions upon user approval.
-  - Other profiles opt in and pin shared versions, reviewing diffs before upgrading on upstream updates; supports profile-specific local forks while displaying skill provenance and local drift.
 - [ ] Cross-bot messaging & heterogeneous task delegation (Relay / Mailbox)
-  - Reuse `wanda trigger` or a lightweight protected envelope protocol to route messages, delegate tasks, and return receipts across local profiles and remote host nodes so bots bound to different agents/models (e.g., `agy`/Gemini and `pi`/GPT/DeepSeek) collaborate by specialty.
-  - Collaboration safety & ergonomics: enforce hop limits (anti-loop) and bounded timeouts, unified provenance framing (`[From source · type · privilege]` with anti-spoofing escaping) and `untrusted` tainting, zero privilege bypass (target bot's own permissions and allowlists always apply), fan-out/fan-in barriers for parallel subtasks (waking the coordinator once all finish while letting user messages cut in immediately), automatic fallback receipts if a sub-bot forgets to report back, and cascading cancellation (remembering user-cancelled intent so failed receipts never trigger automatic retries or re-delegation).
+  - Use a lightweight protected envelope protocol to route messages, delegate tasks, and return receipts across local profiles and remote host nodes so bots bound to different agents/models (e.g., `agy`/Gemini and `pi`/GPT/DeepSeek) collaborate by specialty without manual copy-paste routing.
+  - Collaboration safety boundaries: enforce hop limits (anti-loop) and bounded timeouts, unified provenance framing (`[From source · type · privilege]` with anti-spoofing escaping) and `untrusted` tainting, and zero privilege bypass (the target bot's own permissions and allowlists always apply).
+  - Phased ergonomics: ship basic directed delegation and receipt round-trips first; add parallel fan-out/fan-in barriers, automatic fallback receipts when a sub-bot forgets to report back, and cascading cancellation along the delegation chain as real usage warrants.
 - [ ] Cross-bot shared resource queueing (paired with Multi-profile / Relay)
   - Lightweight exclusive resource declarations for Wanda-scheduled collaborative tasks (e.g., local Chrome CDP browser, shared knowledge subdirectories, or specific files)—explicitly not an OS-level global file lock.
   - Automatically queues conflicting tasks, displays the current holder to the user, and resumes queued work in order once the holder completes or cancels.
-- [ ] Long-term observability, lightweight `/stats` panel & unattended usage budgets
+- [ ] Cross-profile shared skill library (Multi-profile follow-up)
+  - Introduce `~/.wanda/shared/skills/` cleanly separated from each profile's private `.agents/skills/` so general skills do not need to be duplicated across profiles.
+  - Minimal override semantics: shared skills are available to all profiles by default, and a same-named skill in a profile's private directory shadows the shared copy—no content-addressed versioning, pinning, or package-manager machinery.
+- [ ] Long-term observability, lightweight `/stats` panel & runaway circuit breakers
   - Collect bounded, redacted local metrics (`0600`) across profiles, Cron jobs, channels (Telegram/Paseo), topics, and skills covering run counts, latency, success rates, and error categories.
-  - Proactive braking (unattended budgets): per-profile/per-job daily/monthly caps on automated runs, cumulative runtime, and (where backend-supported) tokens/estimated cost; exceeding caps pauses only automated unattended runs while keeping interactive user chat unrestricted (explicitly admission control, not a hard upstream billing cutoff).
-  - Read-only, zero-token `/stats [7d|30d|all]` and `wanda stats` CLI summarizing personal asset size (`MEMORY.md` usage, topic notes, active/idle skills, archive size, pending proposals, `/inbox` count), channel/topic activity, and Cron/budget status without interrupting running turns.
+  - Unattended runaway circuit breaker: per-profile/per-job daily automated run caps; hitting a cap pauses only unattended runs and notifies the user while keeping interactive chat unrestricted—skipping complex usage-based billing estimates.
+  - Read-only, zero-token `/stats [7d|30d|all]` and `wanda stats` CLI summarizing personal asset size (`MEMORY.md` usage, topic notes, skill distribution, archive size, pending proposals, `/inbox` count), channel/topic activity, and Cron stats without interrupting running turns.
   - Add `wanda cron runs <id>` for per-job recent execution traces, skip reasons, delivery states, and latency distributions without building a heavy health-monitoring suite.
-- [ ] Behavioral regression benchmark (Golden Set, anytime)
-  - Curate 20–30 redacted real conversation slices covering high-regression areas (memory extraction boundaries, in-place skill revision, sensitive-path blocks, boundary refusals) for offline ACP replay before changing prompts or templates, preventing silent prompt regressions behind green unit tests without building a heavy eval platform.
 
 ## Backlog (Unscheduled)
 
-Re-evaluate based on real usage and data volume; not currently scheduled:
+Re-evaluate based on real usage; not currently scheduled:
 
 - [ ] Claude Code local agent backend integration (e.g., `AGENT_BACKEND=claude`): alongside `agy` and `pi`, this would cover virtually all mainstream model subscription plans; deferred to Backlog for now since Claude Code is not currently in active personal use.
-- [ ] History search & lightweight semantic recall upgrades (including former P2 Phase 5 derived SQLite trigram cache, session-level summary index, or lightweight local semantic recall once archive volume warrants it).
-- [ ] Forking a session from a specific message (e.g., `/topic fork`; leverage native backend fork when supported, without disguising summary reconstruction as an exact fork).
-- [ ] Model-blind credential vault (local secret store whose plaintext is never exposed to models).
-- [ ] Complex multi-field form interactions (URL, numeric, boolean controls).
-- [ ] Lightweight extensibility surface (declarative allowlisted lifecycle hooks `hooks.json` or bidirectional local Unix socket RPC) if real automation needs emerge.
+- [ ] Controlled external event trigger entry (Event / Webhook Trigger): local event entry (`wanda trigger` CLI, loopback HTTP webhook, or Unix socket) with trusted sender allowlists, isolated per-event sessions, read-only default with no silent egress, `untrusted` tainting, and never exposed to the public internet; deferred due to low personal frequency and prompt-injection complexity.
 
 ## Non-Goals (Design Boundaries)
 
 To preserve Wanda's lightweight, controllable, zero-bloat single-user focus, the following are explicitly out of scope:
 
 - Inbound voice transcription and optional voice replies: native mobile dictation is already fast and accurate; no extra ASR/TTS pipeline in the bot.
-- Generic LLM API gateway and cross-upstream automatic failover: Wanda embeds no LLM SDKs, takes over no OAuth/API proxying, and never silently falls back across engines mid-session; multi-model choice comes naturally via per-profile native agent CLIs (`agy`/`pi`).
+- Generic LLM API gateway and cross-upstream automatic failover: Wanda embeds no LLM SDKs, takes over no OAuth/API proxying, and never silently falls back across engines mid-session; multi-model choice comes naturally via explicit per-profile or per-task native agent CLI bindings (`agy`/`pi`).
 - Heavy system diagnostics and built-in backup/migration frameworks: `~/.wanda` is intentionally simple enough that occasional backup or migration can be handled directly via an agent session.
 - Kitchen-sink multi-platform chat adapters and multi-user collaboration boards: focused on single-user Telegram private chat + Paseo/ACP shared-brain entry points.
