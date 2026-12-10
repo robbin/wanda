@@ -647,11 +647,14 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     assertTopicOpen(chatKey);
     const s = manager.snapshot(chatKey);
     const st = (name: MessageKey) => tr(chatKey, name);
-    const missing = st(s.loaded ? "unsupportedModel" : "notLoaded");
-    return tr(chatKey, "summary", { session: s.state.activeSessionId === undefined ? st("none") : redactSecrets(s.state.activeSessionId).slice(0, 8),
-      cwd: s.state.activeSessionCwd ?? st("notCreated"), defaultCwd: s.state.defaultCwd,
+    const missing = st(s.sessionStatus === "hibernated" ? "hibernatedOptions" : s.loaded ? "unsupportedModel" : "notLoaded");
+    const session = s.sessionStatus === "none" ? st("none") : tr(chatKey, "sessionWithStatus", {
+      id: redactSecrets(s.state.activeSessionId!).slice(0, 8), status: st(s.sessionStatus === "running" ? "sessionRunning" : "sessionHibernated"),
+    });
+    return tr(chatKey, "summary", { session,
+      cwd: s.sessionStatus === "none" ? st("notCreated") : s.state.activeSessionCwd ?? st("notCreated"), defaultCwd: s.state.defaultCwd,
       options: ["model", "thought_level", "mode"].map(id =>
-        id + st("separator") + (s.options.find(o => o.id === id)?.currentValue ?? missing)).join("\n") });
+        id + st("separator") + (s.sessionStatus === "hibernated" ? missing : s.options.find(o => o.id === id)?.currentValue ?? missing)).join("\n") });
   };
   reviewUi.registerCommand();
   bot.command("help", safe(ctx => reply(ctx, help(manager.locale(key(ctx))))));
@@ -939,7 +942,9 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       const token = memory[1]!, action = memoryActions.get(token), messageId = ctx.callbackQuery!.message?.message_id;
       const snapshot = manager.snapshot(chatKey);
       if (!action || action.chatKey !== chatKey || action.messageId !== messageId || action.expires <= Date.now() ||
-        action.sessionId !== snapshot.state.activeSessionId) {
+        (snapshot.state.activeSessionBackend ?? "agy") !== manager.backendKind() ||
+        (snapshot.state.activeSessionProvider ?? "subscription") !== manager.activeProvider() ||
+        action.sessionId !== snapshot.state.activeSessionId || usageAbort.signal.aborted || deletedTopics.has(chatKey)) {
         // A forged cross-topic/message callback must never remove the valid card's button.
         if (action && action.chatKey === chatKey && action.messageId === messageId) {
           memoryActions.delete(token);
@@ -952,19 +957,21 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       // Consume before the first await: simultaneous deliveries cannot start duplicate prompts.
       memoryActions.delete(token);
       const locale = manager.locale(chatKey), prompt = memoryConsolidationPrompt(locale, resolve(manager.memoryOptions().defaultCwd, MEMORY_FILENAME));
-      try { await editText(chatKey, action.messageId, action.text + "\n\n" + ct(ctx, "memoryTriggered"), { reply_markup: { inline_keyboard: [] } }); }
+      try { await editText(chatKey, action.messageId, action.text + "\n\n" + ct(ctx, "memoryPreparing"), { reply_markup: { inline_keyboard: [] } }); }
       catch (error) { deliveryError(error); if (isThreadNotFoundError(error)) return; }
-      if (deletedTopics.has(chatKey)) return;
-      try { await ack(ct(ctx, "memoryTriggered")); } catch (error) { deliveryError(error); }
-      if (deletedTopics.has(chatKey)) return;
-      // Revalidate inside the manager's control queue after asynchronous Telegram operations.
-      const result = await manager.promptMemory(chatKey, action.sessionId, prompt);
-      if (result !== "started" && !deletedTopics.has(chatKey)) {
-        const status = ct(ctx, result === "busy" ? "memoryRetry" : "memoryExpired");
-        try { await editText(chatKey, action.messageId, action.text + "\n\n" + status, { reply_markup: { inline_keyboard: [] } }); }
-        catch (error) { deliveryError(error); }
-        await reply(ctx, status);
-      }
+      if (usageAbort.signal.aborted || deletedTopics.has(chatKey)) return;
+      try { await ack(ct(ctx, "memoryPreparing")); } catch (error) { deliveryError(error); }
+      if (usageAbort.signal.aborted || deletedTopics.has(chatKey)) return;
+      // Do not claim success before session restore and prompt admission succeed.
+      let result: "started" | "busy" | "expired" | "failed";
+      try { result = await manager.promptMemory(chatKey, action.sessionId, prompt); }
+      catch { log("telegram_error"); result = "failed"; }
+      if (usageAbort.signal.aborted || deletedTopics.has(chatKey)) return;
+      const status = ct(ctx, result === "started" ? "memoryTriggered" : result === "busy" ? "memoryRetry" :
+        result === "failed" ? "memoryFailed" : "memoryExpired");
+      try { await editText(chatKey, action.messageId, action.text + "\n\n" + status, { reply_markup: { inline_keyboard: [] } }); }
+      catch (error) { deliveryError(error); }
+      if (result !== "started") await reply(ctx, status);
       return;
     }
     const question = /^q:([a-f0-9]{8}):(cancel|submit|t:\d{1,2}|\d{1,2})$/.exec(data);

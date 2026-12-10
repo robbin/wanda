@@ -14,6 +14,7 @@ import { t as text, type Locale } from "../src/i18n.js";
 import { temp, until } from "./helpers.js";
 import { mockTelegram, type TelegramCall } from "./telegram-helpers.js";
 import { piSetup } from "./pi-helpers.js";
+import { idleClock } from "./hibernation-helpers.js";
 
 // In-memory backend plus a fully intercepted Telegram API: no CLI/model/network access.
 function backend() {
@@ -119,6 +120,21 @@ function setup(t: TestContext, locale: Locale = "en", services?: BotServices) {
 }
 
 for (const locale of ["en", "zh"] as const) {
+  test(`Pi /status and /usage remain read-only before/after hibernation (${locale})`, async t => {
+    const h = setup(t, locale), idle = idleClock(h.manager);
+    await h.message("/status"); assert.ok(h.lastText().includes(text(locale, "notLoaded")));
+    assert.equal(h.created.length, 0);
+    await h.manager.ensureSession("1"); await idle(1);
+    await h.message("/status"); assert.ok(h.lastText().includes(text(locale, "sessionRunning")));
+    await h.message("/usage"); assert.equal(h.manager["runtimes"].get("1")!.idleMs, 1000);
+    await idle(2); const before = h.statsCalls.length;
+    await h.message("/status"); assert.ok(h.lastText().includes(text(locale, "sessionHibernated")));
+    assert.ok(h.lastText().includes(text(locale, "hibernatedOptions"))); assert.ok(!h.lastText().includes(text(locale, "notLoaded")));
+    await h.message("/usage"); assert.equal(h.lastText(), text(locale, "piUsageNoSession"));
+    assert.equal(h.statsCalls.length, before); assert.equal(h.resumed(), 0); assert.equal(h.created.length, 1);
+    h.manager["runtimes"].delete("1"); await h.message("/status");
+    assert.ok(h.lastText().includes(text(locale, "sessionHibernated"))); assert.equal(h.resumed(), 0);
+  });
   test(`Pi Telegram /usage is read-only for empty and saved-but-unloaded sessions (${locale})`, async t => {
     const h = setup(t, locale);
     h.store.set("2", { defaultCwd: h.cwd, activeSessionId: "saved-pi", activeSessionBackend: "pi", updatedAt: new Date().toISOString() });

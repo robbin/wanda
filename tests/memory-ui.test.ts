@@ -145,7 +145,7 @@ for (const locale of ["en", "zh"] as const) for (const tier of [1, 2] as const)
     const edits = h.calls.filter(c => c.method === "editMessageText" && c.payload.message_id === id);
     assert.ok(edits.some(c => String(c.payload.text).includes(text(locale, "memoryTriggered")) && keyboard(c).length === 0));
     assert.ok(answers(h).some(c => c.payload.text === text(locale, "memoryExpired")));
-    assert.ok(answers(h).some(c => c.payload.text === text(locale, "memoryTriggered")));
+    assert.ok(answers(h).some(c => c.payload.text === text(locale, "memoryPreparing")));
     await until(() => !h.manager.snapshot("1:10").turn);
   });
 

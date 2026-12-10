@@ -37,6 +37,7 @@ export class Recovery {
     if (!Number.isFinite(this.seconds) || this.seconds <= 0 || !Number.isInteger(this.max) || this.max < 0 || this.max > 10 ||
       !Number.isFinite(this.base) || this.base < 0) throw new Error("invalid_recovery_config");
   }
+  isActive(chatKey: string): boolean { return this.chains.has(chatKey); }
   invalidate(chatKey: string, sessionId?: string, abnormal = false): void {
     const chain = this.chains.get(chatKey);
     if (chain?.timer) clearTimeout(chain.timer);

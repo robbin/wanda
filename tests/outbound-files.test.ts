@@ -252,12 +252,15 @@ for (const outcome of ["cancelled", "failed"] as const) test("progress never inv
   await renderer.finish(turn, outcome);
 });
 
-test("manager uses loaded session cwd, otherwise default cwd without starting a session", async t => {
+test("manager uses owned session cwd even when unloaded, otherwise default cwd without starting a session", async t => {
   const h = setup(t); writeFileSync(resolve(h.cwd, "file"), "default"); writeFileSync(resolve(h.other, "file"), "active");
   assert.equal(h.manager.prepareOutboundFile("1", "file").data.toString(), "default"); assert.equal(h.launches(), 0);
   await h.manager.newSession("1", h.other); assert.equal(h.manager.outboundBaseCwd("1"), h.other);
   assert.equal(h.manager.prepareOutboundFile("1", "file").data.toString(), "active");
-  await h.client.forceReset("test"); assert.equal(h.manager.outboundBaseCwd("1"), h.cwd);
+  await h.client.forceReset("test"); const launches = h.launches();
+  assert.equal(h.manager.outboundBaseCwd("1"), h.other);
+  assert.equal(h.manager.prepareOutboundFile("1", "file").data.toString(), "active");
+  assert.equal(h.launches(), launches); assert.equal(h.manager.snapshot("1").loaded, false);
 });
 const mediaCalls = (h: ReturnType<typeof mockTelegram>) => h.calls.filter(c => ["sendPhoto", "sendAudio", "sendDocument"].includes(c.method));
 async function finish(h: ReturnType<typeof mockTelegram>) {

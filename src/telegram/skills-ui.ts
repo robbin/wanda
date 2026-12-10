@@ -306,7 +306,10 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
         const locale = resolveLocale(ctx.from?.language_code, host.config.locale ?? "auto", host.manager.locale(chatKey));
         if (action[1] === "draft") {
           const snapshot = host.manager.snapshot(chatKey), sessionId = snapshot.state.activeSessionId;
-          if (!snapshot.loaded || !sessionId) { await host.reply(ctx, host.ct(ctx, "skillDraftNoSession")); return; }
+          if (!sessionId || (snapshot.state.activeSessionBackend ?? "agy") !== host.manager.backendKind() ||
+            (snapshot.state.activeSessionProvider ?? "subscription") !== host.manager.activeProvider()) {
+            await host.reply(ctx, host.ct(ctx, "skillDraftNoSession")); return;
+          }
           if (snapshot.turn) { await host.reply(ctx, host.ct(ctx, "skillDraftBusy")); return; }
           host.manager.setLocale(chatKey, locale);
           const focus = cleanSkillFocus(action[2] ?? "");
@@ -371,8 +374,12 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
       skillNudgeActions.delete(token); // Consume both choices synchronously before any await.
       try { await host.bot.api.editMessageReplyMarkup(parseChatKey(chatKey).chatId, action.messageId, { reply_markup: { inline_keyboard: [] } }); }
       catch (error) { host.deliveryError(error); if (isThreadNotFoundError(error)) return; }
-      const live = () => !host.shutdownSignal.aborted && !host.isTopicDeleted(chatKey) && host.manager.snapshot(chatKey).loaded &&
-        host.manager.snapshot(chatKey).state.activeSessionId === action.sessionId && action.expires > Date.now();
+      const live = () => {
+        const { state } = host.manager.snapshot(chatKey);
+        return !host.shutdownSignal.aborted && !host.isTopicDeleted(chatKey) && action.expires > Date.now() &&
+          state.activeSessionId === action.sessionId && (state.activeSessionBackend ?? "agy") === host.manager.backendKind() &&
+          (state.activeSessionProvider ?? "subscription") === host.manager.activeProvider();
+      };
       if (!live()) { await ack(host.ct(ctx, "skillNudgeExpired")); return; }
       if (nudge[1] === "x") { await ack(host.ct(ctx, "skillNudgeDismissed")); return; }
       if (host.manager.snapshot(chatKey).turn) { await ack(host.ct(ctx, "skillDraftBusy")); return; }

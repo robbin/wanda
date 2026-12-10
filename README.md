@@ -170,6 +170,8 @@ pnpm build && pnpm start    # or `pnpm dev`
 
 Sending plain text while a turn is running steers the active task.
 
+Idle session processes automatically hibernate after `SESSION_IDLE_TIMEOUT_MINUTES=120` (120 minutes); set `0` to disable, or an integer from `5` to `10080`. Only awake idle time counts, excluding detected system sleep/clock jumps. Active turns, approvals/questions, buffered background output and recovery block hibernation. New messages, commands, skill drafts and memory consolidation resume the saved session and preferences; restore failures are reported, never replaced with a blank session. `/status` shows running/hibernated state without waking the session; Pi `/usage` is also read-only. No hibernation notification is sent. Limitation: the gateway cannot detect native agy background subtasks that remain completely silent beyond the threshold.
+
 ### `wanda` CLI
 
 ```sh

@@ -135,6 +135,10 @@ export class AsyncOutputBuffer {
       if (!this.hasActiveTools(chatKey, sessionId) && this.hasText(pending)) this.settle(chatKey, pending, this.options.usageSettleMs);
     }
   }
+  hasPending(chatKey: string, sessionId?: string): boolean {
+    const pending = this.pending.get(chatKey);
+    return (!!pending && (sessionId === undefined || pending.sessionId === sessionId)) || this.hasActiveTools(chatKey, sessionId);
+  }
   hasActiveTools(chatKey: string, sessionId?: string): boolean {
     const memory = this.sessions.get(chatKey);
     return !!memory && (sessionId === undefined || memory.sessionId === sessionId) && (memory.toolsOverflowed || memory.activeTools.size > 0);

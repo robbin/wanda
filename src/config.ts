@@ -94,6 +94,8 @@ const envSchema = z.object({
   GEMINI_FALLBACK_API_KEY: z.string().trim().default(""),
   GEMINI_FALLBACK_MODEL: z.string().trim().min(1).default("gemini-4-neon"),
   GEMINI_FALLBACK_EFFORT: z.string().trim().min(1).default("medium"),
+  SESSION_IDLE_TIMEOUT_MINUTES: z.string().regex(/^\d+$/).transform(Number)
+    .pipe(z.number().int().refine(value => value === 0 || (value >= 5 && value <= 10080))).default(120),
   CANCEL_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
   STARTUP_TIMEOUT_MS: z.coerce.number().int().positive().default(90000),
   QUIET_NOTICE_MS: z.coerce.number().int().nonnegative().default(0),
@@ -162,6 +164,7 @@ export interface Config {
   messageBatchMs: number; albumDebounceMs: number;
   token: string; allowedIds: Set<number>; defaultCwd: string; stateFile: string;
   allowedCwdRoots: string[]; agyBinary: string; processPerSession: boolean;
+  sessionIdleTimeoutMs: number;
   cancelTimeoutMs: number; startupTimeoutMs: number; quietNoticeMs: number;
   stallRecoveryEnabled: boolean; stallTimeoutMs: number; stallMaxRetries: number;
   reviewAutoEnabled: boolean; reviewAutoIntervalMinutes: number; reviewAutoMaxRunsPerDay: number;
@@ -193,6 +196,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
     geminiFallbackApiKey: e.GEMINI_FALLBACK_API_KEY || undefined,
     geminiFallbackModel: e.GEMINI_FALLBACK_MODEL, geminiFallbackEffort: e.GEMINI_FALLBACK_EFFORT,
     processPerSession: e.AGY_PROCESS_PER_SESSION === "true", cancelTimeoutMs: e.CANCEL_TIMEOUT_MS,
+    sessionIdleTimeoutMs: e.SESSION_IDLE_TIMEOUT_MINUTES * 60_000,
     startupTimeoutMs: e.STARTUP_TIMEOUT_MS, quietNoticeMs: e.QUIET_NOTICE_MS,
     stallRecoveryEnabled: e.STALL_RECOVERY_ENABLED === "true", stallTimeoutMs: e.STALL_TIMEOUT_SECONDS * 1000,
     stallMaxRetries: e.STALL_MAX_RETRIES,

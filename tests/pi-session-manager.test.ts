@@ -7,6 +7,31 @@ import { turnText } from "../src/bridge/turn-tracker.js";
 import { ensurePiSessionDirectory } from "../src/backend/pi-sessions.js";
 import { piSetup } from "./pi-helpers.js";
 import { until } from "./helpers.js";
+import { idleClock } from "./hibernation-helpers.js";
+
+test("Pi hibernation stops only its process and resumes the same JSONL with saved preferences", async t => {
+  const h = piSetup(t), idle = idleClock(h.manager);
+  await h.manager.ensureSession("1");
+  await h.manager.setConfig("1", "model", "provider-b/two");
+  await h.manager.setConfig("1", "thought_level", "high");
+  await h.manager.setConfig("1", "mode", "plan");
+  await h.manager.prompt("2", "hold");
+  const id = h.manager.snapshot("1").state.activeSessionId!, before = h.events.length;
+  await idle(1); await h.manager.getSessionStats("1");
+  assert.equal(h.manager["runtimes"].get("1")!.idleMs, 1000, "real Pi usage metadata must not reset idle");
+  await idle(2);
+  assert.equal(h.manager.snapshot("1").sessionStatus, "hibernated");
+  assert.equal(h.manager.snapshot("2").loaded, true); assert.ok(h.manager.snapshot("2").turn);
+  assert.ok(h.stops.some(stop => stop.pid === h.launches[0]!.pid));
+  assert.ok(!h.events.slice(before).some(e => e.kind === "notice" && e.chatKey === "1"));
+  await h.manager.prompt("1", "resume context"); await until(() => !h.manager.snapshot("1").turn);
+  assert.equal(h.manager.snapshot("1").state.activeSessionId, id);
+  assert.ok(h.launches.at(-1)!.args.includes("--session"));
+  assert.ok(h.launches.at(-1)!.args.some(arg => arg.endsWith(".jsonl")));
+  assert.deepEqual(h.manager.snapshot("1").options.map(o => [o.id, o.currentValue]),
+    [["model", "provider-b/two"], ["thought_level", "high"], ["mode", "plan"]]);
+  await h.manager.cancel("2");
+});
 
 test("SessionManager adopts Pi backend and clears legacy agy binding without cross-engine resume", async t => {
   const h = piSetup(t);

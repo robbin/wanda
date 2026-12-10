@@ -142,6 +142,7 @@ async function runBot(hooks: RuntimeHooks): Promise<void> {
     args: ["acp", "--disable-telemetry", ...(config.processPerSession ? ["--process-per-session"] : [])],
     cwd: config.defaultCwd,
   }), config.startupTimeoutMs);
+  // loadConfig supplies the production idle timeout; standalone managers default to disabled.
   const manager = new SessionManager(client, store, config, config.agentBackend !== "pi" && config.geminiFallbackApiKey
     ? () => new RpcAcpClient(() => createGeminiApiTransport(config), config.startupTimeoutMs) : undefined);
   const review = new ReviewService({

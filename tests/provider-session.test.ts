@@ -8,6 +8,7 @@ import { Watch } from "../src/acp/watch.js";
 import { SessionManager, type BridgeEvent } from "../src/bridge/session-manager.js";
 import { StateStore, type ChatState, type PersistedState } from "../src/bridge/state-store.js";
 import { UiErrorCode } from "../src/i18n.js";
+import { idleClock } from "./hibernation-helpers.js";
 
 // Mock ACP only: no helper fixture transport, spawned processes, live credentials or network.
 function deferred<T>() {
@@ -119,6 +120,74 @@ function fixture(t: TestContext, overrides: Partial<ManagerConfig> = {}, state?:
   return { root, cwd, stateFile, store, subscription, apis, config, factory, manager, api, events, rateEvents, finish, fail, logs };
 }
 const chat = (cwd: string, fields: Partial<ChatState> = {}): ChatState => ({ defaultCwd: cwd, updatedAt: "2026-02-03", ...fields });
+
+for (const queryKind of ["list", "stats"] as const) for (const outcome of ["success", "error"] as const)
+  test(`in-flight ${queryKind} fences provider switching through queue waits and ${outcome} cleanup`, async t => {
+    const h = fixture(t), idle = idleClock(h.manager);
+    await h.manager.switchProvider("gemini_api"); await h.manager.ensureSession("1");
+    const api = h.api(), gate = deferred<void>(), controlGate = deferred<void>();
+    let called = false;
+    const read = async () => { called = true; await gate.promise; if (outcome === "error") throw new Error("read_failed"); };
+    if (queryKind === "list") t.mock.method(api, "listSessions", async () => { await read(); return []; });
+    else {
+      const capabilities = h.manager.backendCapabilities();
+      t.mock.method(h.manager, "backendCapabilities", () => ({ ...capabilities, usageQuery: "session_stats" as const }));
+      Object.assign(api, { getSessionStats: async (sessionId: string) => {
+        await read(); return { sessionId, userMessages: 0, assistantMessages: 0, totalMessages: 0, toolCalls: 0, toolResults: 0,
+          tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, cost: 0 };
+      } });
+    }
+    const control = h.manager["control"]("1", () => controlGate.promise);
+    const query = queryKind === "list" ? h.manager.listSessions("1") : h.manager.getSessionStats("1");
+    assert.equal(h.manager["readOnlyInFlight"], 1); assert.equal(called, false);
+    await assert.rejects(h.manager.switchProvider("subscription"), ui(UiErrorCode.TaskRunning));
+    controlGate.resolve(); await control; await until(() => called);
+    assert.equal(h.manager["queues"].size, 0); await idle(1);
+    assert.equal(h.manager["runtimes"].get("1")!.idleMs, 1000);
+    await assert.rejects(h.manager.switchProvider("subscription"), ui(UiErrorCode.TaskRunning));
+    assert.equal(api.disposed, 0); assert.equal(h.manager.activeProvider(), "gemini_api");
+    gate.resolve();
+    if (outcome === "error") await assert.rejects(query, /read_failed/); else await query;
+    assert.equal(h.manager["readOnlyInFlight"], 0);
+    assert.equal(h.manager["runtimes"].get("1")!.idleMs, 1000);
+    assert.equal(await h.manager.switchProvider("subscription"), true); assert.equal(api.disposed, 1);
+  });
+test("overlapping read-only queries retain the provider fence until the last query settles", async t => {
+  const h = fixture(t), gates = [deferred<void>(), deferred<void>()]; let calls = 0;
+  t.mock.method(h.subscription, "listSessions", async () => { await gates[calls++]!.promise; return []; });
+  const first = h.manager.listSessions("1"), second = h.manager.listSessions("2");
+  await until(() => calls === 2); assert.equal(h.manager["readOnlyInFlight"], 2);
+  gates[0]!.resolve(); await first;
+  assert.equal(h.manager["readOnlyInFlight"], 1);
+  await assert.rejects(h.manager.switchProvider("gemini_api"), ui(UiErrorCode.TaskRunning));
+  gates[1]!.resolve(); await second;
+  assert.equal(h.manager["readOnlyInFlight"], 0); assert.equal(await h.manager.switchProvider("gemini_api"), true);
+});
+
+test("hibernation respects provider switches, API preference replay and close/delete/reset lifecycle", async t => {
+  const h = fixture(t), idle = idleClock(h.manager);
+  await h.manager.ensureSession("1"); await idle();
+  assert.equal(h.manager.snapshot("1").sessionStatus, "hibernated");
+  await h.manager.switchProvider("gemini_api");
+  assert.equal(h.manager.snapshot("1").sessionStatus, "none");
+  await h.manager.ensureSession("1");
+  await h.manager.setConfig("1", "model", "gemini-4-carbon");
+  await h.manager.setConfig("1", "thought_level", "xhigh");
+  const before = h.manager.snapshot("1").state, handoff = h.manager["runtimes"].get("1")!.handoffPending;
+  await idle(); assert.deepEqual(h.manager.snapshot("1").state, before);
+  assert.equal(h.manager["runtimes"].get("1")!.handoffPending, handoff);
+  await h.manager.ensureSession("1");
+  assert.deepEqual(h.api().resumed, [before.activeSessionId]);
+  assert.equal(h.manager.snapshot("1").options.find(o => o.id === "model")!.currentValue, "gemini-4-carbon");
+  assert.equal(h.manager.snapshot("1").options.find(o => o.id === "thought_level")!.currentValue, "xhigh");
+  await idle(1); await h.api().forceReset("offline");
+  assert.equal(h.manager["runtimes"].get("1")!.idleMs, 0);
+  await h.manager.ensureSession("1"); await idle(); await h.manager.newSession("1");
+  assert.notEqual(h.manager.snapshot("1").state.activeSessionId, before.activeSessionId);
+  assert.equal(h.manager["runtimes"].get("1")!.idleMs, 0);
+  await idle(); await h.manager.deleteChat("1");
+  assert.equal(h.manager["runtimes"].has("1"), false); assert.equal(h.store.get("1"), undefined);
+});
 
 test("state v1 without provider fields remains subscription and resumes old sessions/preferences", async t => {
   const h = fixture(t, {}, cwd => ({ version: 1, chats: { "1": chat(cwd, { activeSessionId: "legacy", preferredModel: "sub-preferred", preferredEffort: "low" }) } }));
