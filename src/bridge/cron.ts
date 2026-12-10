@@ -49,7 +49,7 @@ const jobSchema = z.object({
   chatId: z.number().int().positive().safe().optional(), threadId: z.number().int().positive().safe().optional(),
   cwd: z.string().trim().min(1).optional(), mode: z.enum(["full", "auto", "accept-edits", "default", "plan"]).default("full"),
   model: z.string().trim().min(1).max(120).optional(), effort: z.string().trim().min(1).max(64).optional(),
-  timeoutSeconds: z.number().int().min(30).max(1800).default(300), heartbeat: z.boolean().default(false),
+  timeoutSeconds: z.number().int().min(30).max(3600).default(300), heartbeat: z.boolean().default(false),
   preflight: z.object({
     command: z.string().trim().min(1).max(1024),
     args: z.array(z.string().max(1024).refine(v => !v.includes("\0"))).max(32).optional(),

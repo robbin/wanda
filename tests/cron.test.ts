@@ -44,9 +44,11 @@ test("missing schedules are empty, strict schema/defaults and updates preserve o
   assert.equal(h.store.setEnabled("DAILY", false), "ok");
   assert.deepEqual(JSON.parse(fs.readFileSync(h.path, "utf8")), { ...original, jobs: [{ ...original.jobs[0], enabled: false }] });
   assert.equal(fs.statSync(h.path).mode & 0o777, 0o600); assert.equal(h.store.setEnabled("none", true), "missing");
+  h.put([{ ...basic, timeoutSeconds: 3600 }]);
+  const maxTimeout = h.store.read(); assert.equal(maxTimeout.kind, "ok"); if (maxTimeout.kind === "ok") assert.equal(maxTimeout.config.jobs[0]!.timeoutSeconds, 3600);
   for (const jobs of [[{ ...basic, chatId: 2 }], [{ ...basic, cwd: h.root }], [{ ...basic, cwd: "/" }], [{ ...basic, everyMinutes: 1 }],
     [{ ...basic, cron: undefined }], [{ ...basic, at: "2026-01-01" }], [{ ...basic, threadId: 0 }], [{ ...basic, extra: true }],
-    [{ ...basic, timezone: "nope" }], [{ ...basic, id: "UPPER" }], [basic, basic], Array.from({ length: 51 }, (_, i) => ({ ...basic, id: "job" + i }))]) {
+    [{ ...basic, timezone: "nope" }], [{ ...basic, id: "UPPER" }], [{ ...basic, timeoutSeconds: 3601 }], [basic, basic], Array.from({ length: 51 }, (_, i) => ({ ...basic, id: "job" + i }))]) {
     h.put(jobs); assert.equal(h.store.read().kind, "invalid");
   }
   h.put([basic], { unknown: true }); assert.equal(h.store.read().kind, "invalid");
