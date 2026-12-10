@@ -46,7 +46,7 @@ export interface IsolatedTaskResult {
   errorKind?: "overloaded" | "rate_limited" | "timeout" | "preflight" | "unknown" | "tool_loop";
   errorCode?: number; kvPatches?: CronKvPatch[];
 }
-interface IsolatedRun { background?: BackgroundTasks; active: boolean; client: CompatibleAgentBackend; chatKey?: string; bgTaskId?: string; readOnly?: boolean; approvalMode?: string; consecutivePermissionDenies: number; guard: ToolLoopGuard; hint(action: ToolLoopAction): void; autoApprovePermissions: boolean; text: string; maxOutputChars: number; textTruncated: boolean; abort(status: "cancelled" | "error", kind?: IsolatedTaskResult["errorKind"]): void }
+interface IsolatedRun { active: boolean; client: CompatibleAgentBackend; chatKey?: string; bgTaskId?: string; readOnly?: boolean; approvalMode?: string; consecutivePermissionDenies: number; guard: ToolLoopGuard; hint(action: ToolLoopAction): void; autoApprovePermissions: boolean; text: string; maxOutputChars: number; textTruncated: boolean; abort(status: "cancelled" | "error", kind?: IsolatedTaskResult["errorKind"]): void }
 export interface PendingApproval {
   token: string; request: PermissionRequest; sessionId: string; chatId: string; messageId?: number;
   text: string; status?: CardStatus; bgTaskId?: string; onceOnly?: boolean; sessionGrantKey?: string;
@@ -212,8 +212,9 @@ export class SessionManager {
   }
   private observeBackground(tasks: BackgroundTasks | undefined, update: Record<string, unknown>, turnId?: string): void {
     if (!tasks || typeof update.toolCallId !== "string" || relayedSubagentToolCallId.test(update.toolCallId)) return;
-    tasks.observe(update.toolCallId, typeof update.name === "string" ? update.name : undefined, update,
-      turnId, typeof update.kind === "string" ? update.kind : undefined);
+    const name = typeof update.name === "string" ? update.name :
+      typeof update.title === "string" && ["run_command", "invoke_subagent", "schedule"].includes(update.title) ? update.title : undefined;
+    tasks.observe(update.toolCallId, name, update, turnId, typeof update.kind === "string" ? update.kind : undefined);
   }
   private queues = new Map<string, Promise<unknown>>();
   private readOnlyInFlight = 0;
@@ -406,8 +407,6 @@ export class SessionManager {
           const run = isolated;
           if (run) {
             if (!run.active) return;
-            if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")
-              this.observeBackground(run.background, update);
             const action = this.config.toolLoopGuardEnabled !== false ? run.guard.observe(update) : undefined;
             if (action?.action === "abort") run.abort("error", "tool_loop");
             else if (action) run.hint(action);
@@ -1515,11 +1514,6 @@ export class SessionManager {
     const isolated = this.isolatedRun(client, req.sessionId);
     const match = client === this.client && !isolated ? this.findSession(req.sessionId) : undefined;
     if (isolated && !isolated.active) { void client.respondPermission(req.rpcId, { outcome: "cancelled" }).catch(() => {}); return; }
-    if (client.capabilities?.kind !== "pi") {
-      const tasks = isolated?.background ?? (match ? this.background(req.sessionId) : undefined);
-      this.observeBackground(tasks, req.toolCall, match?.[1].tracker.activeTurn?.turnId);
-      if (match) this.watch.setBusy(req.sessionId, this.busy(match[1]));
-    }
     if (isolated && !isolated.bgTaskId) {
       const option = isolated.readOnly ? this.autoApproveReadOnlyBrainOption(req) : isolated.autoApprovePermissions
         ? req.options.find(o => o.kind === "allow_once") ?? req.options.find(o => o.kind === "allow_always") : undefined;
@@ -1549,7 +1543,10 @@ export class SessionManager {
       const sessionAllowed = !isolated?.bgTaskId && !!r && !inPlanMode && !classification.sensitive
         && !!classification.sessionKey && r.sessionAllowedPermissions.has(classification.sessionKey);
       if (allowOnce && (relaxedAllowed || sessionAllowed)) {
-        if (r) this.watch.activity(req.sessionId, this.busy(r));
+        if (r) {
+          this.observeBackground(this.background(req.sessionId), req.toolCall, r.tracker.activeTurn?.turnId);
+          this.watch.activity(req.sessionId, this.busy(r));
+        }
         void client.respondPermission(req.rpcId, { outcome: "selected", optionId: allowOnce.optionId }).catch(() => {});
         return;
       }
@@ -1594,11 +1591,16 @@ export class SessionManager {
     this.approvals.delete(token); // Delete before first await: duplicate callbacks cannot reenter.
     if (r) r.tracker.activeTurn?.pendingApprovals.delete(token);
     approval.status = { code: "selected", value: redact(option.name).slice(0, 100) };
-    if (r) this.watch.activity(approval.sessionId, this.busy(r));
+    const rejected = option.kind === "reject_once" || option.kind === "reject_always";
+    if (r) {
+      // Waiting approvals already block recovery. Only an allowed launcher is
+      // evidence of background work; denied/cancelled tools may never emit exit.
+      if (!rejected) this.observeBackground(this.background(approval.sessionId), approval.request.toolCall, r.tracker.activeTurn?.turnId);
+      this.watch.activity(approval.sessionId, this.busy(r));
+    }
     let triggerCircuitBreak = false;
     let triggerBgCircuitBreak = false;
     if (this.backendKind() === "agy") {
-      const rejected = option.kind === "reject_once" || option.kind === "reject_always";
       if (r) {
         if (!rejected) r.consecutivePermissionDenies = 0;
         else {
@@ -1653,6 +1655,7 @@ export class SessionManager {
     }
     r.consecutivePermissionDenies = 0;
     approval.status = { code: "selected", value: redact(option.name + " (session)").slice(0, 100) };
+    this.observeBackground(this.background(approval.sessionId), approval.request.toolCall, r.tracker.activeTurn?.turnId);
     this.watch.activity(approval.sessionId, this.busy(r));
     this.emit({ kind: "approval-end", chatKey, approval });
     await this.client.respondPermission(approval.request.rpcId, { outcome: "selected", optionId: option.optionId });
@@ -1752,7 +1755,7 @@ export class SessionManager {
     const rpcController = new AbortController();
     const rpcOptions = { signal: rpcController.signal, resetOnTimeout: false };
     const approvalMode = options.mode === "full" ? "auto" : options.mode;
-    const run: IsolatedRun = { background: client.capabilities?.kind !== "pi" ? new BackgroundTasks() : undefined, active: true, client, chatKey: side?.info.chatKey, bgTaskId: side?.kind === "bg" ? side.info.id : undefined,
+    const run: IsolatedRun = { active: true, client, chatKey: side?.info.chatKey, bgTaskId: side?.kind === "bg" ? side.info.id : undefined,
       readOnly: side?.kind === "btw", approvalMode, consecutivePermissionDenies: 0, guard: new ToolLoopGuard(), hint: action => {
       if (!sessionId || !run.active) return;
       try {
@@ -1848,7 +1851,7 @@ export class SessionManager {
       try { await Promise.race([work(), interrupted]); }
       catch (error) { failed(error); }
       finally {
-        run.active = false; run.background = undefined;
+        run.active = false;
         clearTimeout(timer); options.signal?.removeEventListener("abort", externalAbort);
         if (sessionId) {
           if (side?.kind === "bg") this.invalidateApprovals(side.info.chatKey, { code: "ended" }, true, side.info.id);

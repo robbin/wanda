@@ -1,3 +1,5 @@
+export const MAX_BACKGROUND_TOOL_IDS = 2048;
+
 const record = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : {};
@@ -30,8 +32,8 @@ export class BackgroundTasks {
   // ACP updates may omit name/kind. Remember only classification metadata so a
   // later file/MCP output cannot be mistaken for an unnamed shell launcher.
   private tools = new Map<string, { name?: string; kind?: string }>();
-  // Retain identities, never payloads, to prevent late launcher echoes from
-  // resurrecting a scope already released at a safe turn boundary/process exit.
+  // Retain a bounded window of identities, never payloads, to prevent recent
+  // late launcher echoes from resurrecting an already released scope.
   private released = new Set<string>();
   get size() { return this.pending.size; }
   has(id: string) { return this.pending.has(id); }
@@ -61,6 +63,15 @@ export class BackgroundTasks {
     this.pending.delete(id);
     this.tools.delete(id);
     this.released.add(id);
+    if (this.released.size > MAX_BACKGROUND_TOOL_IDS) this.released.delete(this.released.values().next().value!);
+  }
+  private pruneTools() {
+    // Evict oldest inactive metadata first. Live guards are never sacrificed to
+    // a cache budget: only their metadata may exceed the limit until they exit.
+    for (const id of this.tools.keys()) {
+      if (this.tools.size <= MAX_BACKGROUND_TOOL_IDS) break;
+      if (!this.pending.has(id)) this.tools.delete(id);
+    }
   }
   observe(
     id: string,
@@ -107,5 +118,6 @@ export class BackgroundTasks {
         releasable: old?.releasable,
       });
     }
+    this.pruneTools();
   }
 }

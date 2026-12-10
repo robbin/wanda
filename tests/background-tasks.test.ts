@@ -1,9 +1,66 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { BackgroundTasks } from "../src/acp/background-tasks.js";
+import { BackgroundTasks, MAX_BACKGROUND_TOOL_IDS } from "../src/acp/background-tasks.js";
 
 const background = { rawOutput: "Tool is running as a background task", status: "completed" };
 const exit = (exit_code: unknown = 0, status = "completed") => ({ status, rawOutput: { exit_code } });
+
+test("tool metadata evicts oldest inactive ids without losing active guard classification", () => {
+  const tasks = new BackgroundTasks();
+  tasks.observe("daemon", "run_command", { rawInput: { IsDaemon: true } }, "one", "execute");
+  tasks.observe("agent", "invoke_subagent", {}, "one", "other");
+  tasks.observe("cron", "schedule", { rawInput: { CronExpression: "* * * * *" } }, "one", "execute");
+  tasks.observe("old-read", "read_file", {});
+  // Updating an existing id does not change insertion order (FIFO, not LRU).
+  tasks.observe("newer-read", "read_file", {});
+  tasks.observe("old-read", "read_file", {});
+  for (let i = 0; i < MAX_BACKGROUND_TOOL_IDS * 2; i++) tasks.observe(`read-${i}`, "read_file", { status: "completed" });
+  assert.equal(tasks["tools"].size, MAX_BACKGROUND_TOOL_IDS);
+  assert.equal(tasks["tools"].has("old-read"), false);
+  assert.equal(tasks["tools"].has("read-0"), false);
+  assert.equal(tasks["tools"].has(`read-${MAX_BACKGROUND_TOOL_IDS * 2 - 1}`), true);
+  assert.deepEqual(tasks["tools"].get("daemon"), { name: "run_command", kind: "execute" });
+  assert.deepEqual(tasks["tools"].get("agent"), { name: "invoke_subagent", kind: "other" });
+  assert.deepEqual(tasks["tools"].get("cron"), { name: "schedule", kind: "execute" });
+  tasks.observe("agent", undefined, exit()); assert.equal(tasks.has("agent"), true);
+  tasks.observe("daemon", undefined, exit()); tasks.observe("cron", undefined, exit());
+  assert.deepEqual(tasks.counts(), { total: 1, turn: 1, transport: 0 });
+  assert.equal(tasks["tools"].has("daemon"), false);
+});
+test("released identity cache is bounded FIFO and recent late echoes cannot resurrect guards", () => {
+  const tasks = new BackgroundTasks();
+  tasks.observe("active", "invoke_subagent", {}, "turn");
+  for (let i = 0; i < MAX_BACKGROUND_TOOL_IDS * 2; i++) {
+    tasks.observe(`done-${i}`, "run_command", background, "turn");
+    tasks.observe(`done-${i}`, undefined, exit());
+  }
+  assert.equal(tasks["released"].size, MAX_BACKGROUND_TOOL_IDS);
+  assert.equal(tasks["released"].has("done-0"), false);
+  assert.equal(tasks["released"].values().next().value, `done-${MAX_BACKGROUND_TOOL_IDS}`);
+  const recent = `done-${MAX_BACKGROUND_TOOL_IDS * 2 - 1}`;
+  tasks.observe(recent, "run_command", { rawInput: { IsDaemon: true } });
+  assert.equal(tasks.has(recent), false);
+  assert.equal(tasks["tools"].has(recent), false);
+  assert.equal(tasks.has("active"), true);
+  assert.equal(tasks["tools"].get("active")?.name, "invoke_subagent");
+  tasks.endTurn("turn"); tasks.startTurn("next");
+  assert.equal(tasks["released"].size, MAX_BACKGROUND_TOOL_IDS);
+  assert.equal(tasks["released"].has("active"), true);
+});
+test("live guards take precedence over the metadata budget and converge after exits", () => {
+  const tasks = new BackgroundTasks();
+  for (let i = 0; i <= MAX_BACKGROUND_TOOL_IDS; i++) tasks.observe(`live-${i}`, "run_command", { rawInput: { IsDaemon: true } });
+  tasks.observe("ordinary", "read_file", {});
+  assert.equal(tasks.size, MAX_BACKGROUND_TOOL_IDS + 1);
+  assert.equal(tasks["tools"].size, tasks.size, "only live metadata may exceed the cache budget");
+  assert.equal(tasks["tools"].has("ordinary"), false);
+  for (let i = 0; i <= MAX_BACKGROUND_TOOL_IDS; i++) {
+    assert.equal(tasks["tools"].get(`live-${i}`)?.name, "run_command");
+    tasks.observe(`live-${i}`, undefined, exit());
+  }
+  assert.equal(tasks.size, 0); assert.equal(tasks["tools"].size, 0);
+  assert.equal(tasks["released"].size, MAX_BACKGROUND_TOOL_IDS);
+});
 
 test("turn launchers survive completion and release only on the next safe turn", () => {
   const tasks = new BackgroundTasks();

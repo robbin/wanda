@@ -51,6 +51,7 @@ for (const kind of ["agy", "pi"] as const) for (const source of ["cron", "bg", "
     if (source === "bg") h.manager.startBackgroundTask("1", "task");
     await until(() => h.prompts.length > 0);
     const id = h.prompts[0]!.id;
+    for (const run of h.manager["isolated"].values()) assert.equal(Object.hasOwn(run, "background"), false);
     if (kind === "agy") for (let i = 0; i < 6; i++) h.update(id, tool(relay + i, "run_command", { rawInput: { command: "same", IsDaemon: true } }));
     assert.equal(h.cancelled.length, 0); assert.equal(h.prompts.length, 1);
     const fault = source === "btw" ? "⚠ quota exceeded" : "⚠ agent executor error: unexpected EOF";
@@ -130,19 +131,81 @@ for (const kind of ["agy", "pi"] as const) test(`${kind}: completed launchers bl
   await settle(h); await h.manager.prompt("1", "next");
   assert.equal(h.manager["backgroundTasks"].get(id)?.size ?? 0, 0);
 });
-test("permission evidence protects before automatic approval/card; session guards are independent", async t => {
-  const h = busySetup(t); h.manager["config"].permissionPolicy = "strict";
-  await h.manager.prompt("1", "task"); await h.manager.prompt("2", "another");
-  const id = h.prompts[0]!.id;
-  h.permission(permission(id));
-  assert.equal(h.manager["backgroundTasks"].get(id)?.size, 1);
-  assert.equal(h.manager["backgroundTasks"].get(h.prompts[1]!.id)?.size, 0);
+const backgroundPermission = (sessionId: string, toolCallId = "daemon", name = "run_command"): PermissionRequest => ({
+  ...permission(sessionId, toolCallId), toolCall: { toolCallId, name, kind: "execute", title: name,
+    rawInput: name === "schedule" ? { CronExpression: "* * * * *" } : { CommandLine: "echo safe", IsDaemon: true } },
+});
+for (const state of ["idle", "canceling"] as const) for (const name of ["run_command", "schedule"]) test(`${state} ${name} permission cancellation never creates a background guard`, async t => {
+  const h = busySetup(t), tick = idleClock(h.manager);
+  if (state === "idle") await h.manager.ensureSession("1");
+  else { await h.manager.prompt("1", "task"); h.manager["runtimes"].get("1")!.tracker.cancel(); }
+  const id = h.manager.snapshot("1").state.activeSessionId!;
+  h.permission(backgroundPermission(id, "denied", name));
+  assert.deepEqual(h.permissions, [{ id: "denied", outcome: { outcome: "cancelled" } }]);
+  assert.equal(h.events.some(e => e.kind === "approval"), false);
+  assert.equal(h.manager["backgroundTasks"].get(id)?.size ?? 0, 0);
+  if (state === "canceling") await settle(h, 0, "cancelled");
+  await tick(); assert.equal(h.manager.snapshot("1").loaded, false);
+});
+for (const rejected of ["reject_once", "reject_always"] as const) for (const name of ["run_command", "schedule"]) test(`${rejected} ${name}: pending approval blocks work but rejection leaves no ghost guard`, async t => {
+  const h = busySetup(t), tick = idleClock(h.manager); h.manager["config"].permissionPolicy = "strict";
+  await h.manager.prompt("1", "task"); const id = h.prompts[0]!.id, r = h.manager["runtimes"].get("1")!;
+  const req = backgroundPermission(id, "denied", name); req.options[1]!.kind = rejected;
+  h.permission(req);
   const approval = h.events.find(e => e.kind === "approval"); assert.ok(approval?.kind === "approval");
-  await h.manager.approve("1", approval.approval.token, 0);
-  assert.equal(h.manager["busy"](h.manager["runtimes"].get("1")!), true);
-  const req = permission(id, "daemon"); req.toolCall = { toolCallId: "daemon", name: "run_command", rawInput: { CommandLine: "echo safe", IsDaemon: true } };
-  h.manager["config"].permissionPolicy = "relaxed"; h.permission(req);
+  assert.equal(h.manager["backgroundTasks"].get(id)?.size, 0);
+  assert.equal(r.tracker.activeTurn!.pendingApprovals.size, 1);
+  assert.equal(h.manager["busy"](r), true);
+  assert.equal(h.manager["recoveryRuntime"]("1", id), undefined);
+  assert.equal(h.manager["canHibernate"]("1", r), false);
+  assert.equal(await h.manager.approve("1", approval.approval.token, 1), true);
+  assert.equal(r.tracker.activeTurn!.pendingApprovals.size, 0);
+  assert.equal(h.manager["backgroundTasks"].get(id)?.size, 0);
+  assert.equal(h.manager["busy"](r), false);
+  assert.equal(h.manager["watch"]["entries"].get(id)?.busy, false);
+  assert.equal(h.manager["recoveryRuntime"]("1", id), r);
+  await settle(h); await tick(); assert.equal(h.manager.snapshot("1").loaded, false);
+});
+for (const mode of ["automatic", "manual", "session"] as const) test(`allowed daemon permission protects before Watch activity: ${mode}`, async t => {
+  const h = busySetup(t); h.manager["config"].permissionPolicy = mode === "automatic" ? "relaxed" : "strict";
+  await h.manager.prompt("1", "task"); await h.manager.prompt("2", "another");
+  const id = h.prompts[0]!.id, r = h.manager["runtimes"].get("1")!;
+  h.permission(backgroundPermission(id));
+  if (mode !== "automatic") {
+    assert.equal(h.manager["backgroundTasks"].get(id)?.size, 0);
+    const approval = h.events.find(e => e.kind === "approval"); assert.ok(approval?.kind === "approval");
+    assert.equal(mode === "manual" ? await h.manager.approve("1", approval.approval.token, 0) :
+      await h.manager.approveSession("1", approval.approval.token), true);
+  }
+  assert.deepEqual(h.permissions, [{ id: "daemon", outcome: { outcome: "selected", optionId: "yes" } }]);
   assert.equal(h.manager["backgroundTasks"].get(id)?.counts().transport, 1);
+  assert.equal(h.manager["backgroundTasks"].get(h.prompts[1]!.id)?.size, 0);
+  assert.equal(r.tracker.activeTurn!.pendingApprovals.size, 0);
+  assert.equal(h.manager["busy"](r), true);
+  assert.equal(h.manager["watch"]["entries"].get(id)?.busy, true);
+  if (mode === "session") {
+    h.update(id, { sessionUpdate: "tool_call_update", toolCallId: "daemon", status: "completed", rawOutput: { exit_code: 0 } });
+    assert.equal(h.manager["backgroundTasks"].get(id)?.size, 0);
+    h.permission(backgroundPermission(id, "next-daemon"));
+    assert.equal(h.events.filter(e => e.kind === "approval").length, 1, "session grant auto-allows without another card");
+    assert.equal(h.manager["backgroundTasks"].get(id)?.counts().transport, 1);
+    assert.equal(h.manager["watch"]["entries"].get(id)?.busy, true);
+  }
+  await settle(h); assert.equal(h.manager["canHibernate"]("1", r), false);
+});
+for (const kind of ["agy", "pi"] as const) test(`${kind}: exact background tool titles supply missing names without overriding explicit names`, async t => {
+  const h = busySetup(t, kind); await h.manager.prompt("1", "task"); const id = h.prompts[0]!.id;
+  for (const title of ["run_command", "invoke_subagent", "schedule"]) {
+    const update = { sessionUpdate: "tool_call", toolCallId: title, title, status: "completed",
+      rawInput: title === "run_command" ? { IsDaemon: true } : title === "schedule" ? { CronExpression: "* * * * *" } : {} };
+    const original = structuredClone(update); h.update(id, update); assert.deepEqual(update, original);
+  }
+  for (const title of ["invoke_subagent ", "schedule daily", "Call invoke_subagent"]) h.update(id, {
+    sessionUpdate: "tool_call", toolCallId: title, title, status: "completed", rawInput: {},
+  });
+  h.update(id, tool("explicit", "read_file", { title: "run_command", rawInput: { IsDaemon: true } }));
+  assert.deepEqual(h.manager["backgroundTasks"].get(id)?.counts(), kind === "agy" ? { total: 3, turn: 1, transport: 2 } : undefined);
+  if (kind === "agy") assert.equal(h.manager["backgroundTasks"].get(id)!["pending"].get("run_command")?.kind, "command");
 });
 for (const ending of ["completed", "user", "recovery", "failed", "unconfirmed", "internal"] as const) test(`background turn release boundary: ${ending}`, async t => {
   const h = busySetup(t); await h.manager.prompt("1", "task");
