@@ -267,7 +267,12 @@ export class CronStateStore {
     } catch { this.writable = false; log("cron_state_invalid"); return false; }
   }
 }
-export interface CronJobView extends CronJob, CronJobState { kvKeyCount: number; pendingDelivery?: PendingCronDeliverySummary; approved: boolean; pendingApproval: boolean; running: boolean; queued: boolean; nextRunAt?: string; expired: boolean; completed: boolean }
+export interface CronJobView extends CronJob, CronJobState {
+  kvKeyCount: number; pendingDelivery?: PendingCronDeliverySummary; approved: boolean; pendingApproval: boolean;
+  running: boolean; queued: boolean; nextRunAt?: string; expired: boolean; completed: boolean;
+  activeKind?: "running" | "delivering" | "queued" | "resending";
+  activeStartedAt?: string; activeElapsedMs?: number;
+}
 export interface CronDeliveryOutcome { messageIds?: number[]; delivered: boolean; mayDuplicate: boolean; archived: boolean; topicNotFound?: boolean; cancelled?: boolean }
 export interface CronDeliveryContext {
   runId?: string; incident?: CronIncident; mirrorToSession?: boolean;
@@ -277,7 +282,7 @@ export interface CronDeliveryContext {
   onAttemptStart?: () => void; onOutcome?: (outcome: CronDeliveryOutcome) => void;
 }
 export type CronDelivery = (job: CronJob, result: IsolatedTaskResult, context: CronDeliveryContext) => Promise<CronRunStatus>;
-interface PendingRun { job: CronJob; source: "manual" | "scheduled"; sourceChatKey?: string; controller: AbortController }
+interface PendingRun { job: CronJob; source: "manual" | "scheduled"; sourceChatKey?: string; controller: AbortController; queuedAt: string }
 export class CronScheduler {
   private schedules: SchedulesStore;
   private state: CronStateStore;
@@ -287,7 +292,7 @@ export class CronScheduler {
   readonly broadcasts: CronBroadcastStore;
   private loggedBackoffUntil?: string;
   private quotaGeneration = 0;
-  private resending = new Map<string, { controller: AbortController; done: Promise<void> }>();
+  private resending = new Map<string, { controller: AbortController; done: Promise<void>; startedAt: string }>();
   private explicitlyCancelled = new WeakSet<AbortController>();
   private now: () => Date;
   private startedAt: number;
@@ -295,7 +300,7 @@ export class CronScheduler {
   private stopped = false;
   private queue: PendingRun[] = [];
   private unapproved = new Map<string, string>();
-  private running = new Map<string, { run: PendingRun; done: Promise<void> }>();
+  private running = new Map<string, { run: PendingRun; done: Promise<void>; runId: string; startedAt: string }>();
   constructor(private config: Pick<Config, "knowledgeRoot" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "allowedIds" | "cronEnabled" | "cronMaxConcurrency">,
     private manager: { runIsolatedTask(options: IsolatedTaskOptions): Promise<IsolatedTaskResult> }, private deliver: CronDelivery,
     private options: { now?: () => Date; tickIntervalMs?: number } = {}) {
@@ -403,7 +408,14 @@ export class CronScheduler {
         : new Date(Math.max(now.getTime(), Date.parse(job.at!)));
     }
     const pending = this.deliveries.get(job.id);
-    return { ...job, ...state, kvKeyCount: this.kv.keyCount(job.id), pendingDelivery: pending ? deliverySummary(pending) : undefined, approved, pendingApproval: job.enabled && !approved, running: this.running.has(job.id) || this.resending.has(job.id), queued: this.queue.some(r => r.job.id === job.id), completed, expired, nextRunAt: next?.toISOString() };
+    const runningEntry = this.running.get(job.id), resendingEntry = this.resending.get(job.id), queuedEntry = this.queue.find(r => r.job.id === job.id);
+    // Persisted statuses may still describe the previous run; only a matching runId belongs to this run.
+    const activeKind = runningEntry ? state.lastRunId === runningEntry.runId ? "delivering" : "running"
+      : resendingEntry ? "resending" : queuedEntry ? "queued" : undefined;
+    const activeStartedAt = runningEntry?.startedAt ?? resendingEntry?.startedAt ?? queuedEntry?.queuedAt;
+    const activeElapsedMs = activeStartedAt === undefined ? undefined : Math.max(0, now.getTime() - Date.parse(activeStartedAt));
+    return { ...job, ...state, kvKeyCount: this.kv.keyCount(job.id), pendingDelivery: pending ? deliverySummary(pending) : undefined, approved, pendingApproval: job.enabled && !approved, running: this.running.has(job.id) || this.resending.has(job.id), queued: this.queue.some(r => r.job.id === job.id), completed, expired, nextRunAt: next?.toISOString(),
+      activeKind, activeStartedAt, activeElapsedMs };
   }
   getJob(id: string): { kind: "ok"; job: CronJobView } | { kind: "missing" | "invalid" } {
     const current = this.readSchedules(); if (current.kind !== "ok") return current;
@@ -439,7 +451,7 @@ export class CronScheduler {
       ...(slot ? { lastTriggeredSlot: slot, recentSlots: [...protectedSlots(this.state.get(job.id), this.now().getTime()), `${Math.floor(Date.parse(time) / 60000)}:${cronSlot(job, slot)}`] } : {}),
       ...(source === "scheduled" && job.at ? { atCompletedAt: time, atCompletedValue: job.at } : {}) });
     if (source === "scheduled" && !saved) return;
-    this.queue.push({ job, source, sourceChatKey, controller: new AbortController() }); this.drain();
+    this.queue.push({ job, source, sourceChatKey, controller: new AbortController(), queuedAt: time }); this.drain();
   }
   private drain(): void {
     while (!this.stopped && this.queue.length && this.running.size < this.config.cronMaxConcurrency) {
@@ -448,13 +460,14 @@ export class CronScheduler {
       const index = this.queue.findIndex(run => !this.skipForBackoff(run.job, run.source));
       if (index < 0) return;
       const run = this.queue.splice(index, 1)[0]!;
-      const done = Promise.resolve().then(() => this.execute(run)).finally(() => { this.running.delete(run.job.id); this.drain(); });
-      this.running.set(run.job.id, { run, done });
+      const runId = randomBytes(8).toString("hex"), startedAt = this.now().toISOString();
+      const done = Promise.resolve().then(() => this.execute(run, runId)).finally(() => { this.running.delete(run.job.id); this.drain(); });
+      this.running.set(run.job.id, { run, done, runId, startedAt });
     }
   }
-  private async execute(run: PendingRun): Promise<void> {
+  private async execute(run: PendingRun, runId: string): Promise<void> {
     const { job, controller } = run; log("cron_run_started");
-    const start = this.now().getTime(), runId = randomBytes(8).toString("hex");
+    const start = this.now().getTime();
     let result: IsolatedTaskResult, preflightPatch: CronKvPatch | undefined, agentRan = false;
     let agentQuotaGeneration = this.quotaGeneration;
     let preflightFailed = false;
@@ -625,7 +638,7 @@ export class CronScheduler {
     const result: IsolatedTaskResult = { status: fenced.execStatus, text: fenced.text, cwd: fenced.cwd, sessionId: fenced.sessionId, durationMs: 0 };
     const done = Promise.resolve().then(() => this.attemptDelivery(target, result, fenced, controller, "resend", undefined, true))
       .finally(() => { this.resending.delete(job.id); });
-    this.resending.set(job.id, { controller, done });
+    this.resending.set(job.id, { controller, done, startedAt: this.now().toISOString() });
     return true;
   }
   resendDelivery(id: string, expectedRunId?: string): "started" | "busy" | "missing" | "no_pending" | "stale" | "invalid" | "state_invalid" | "stopped" {

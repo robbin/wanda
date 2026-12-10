@@ -2,11 +2,12 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { CronScheduler, CronStateStore, SchedulesStore, jobDigest, type CronJob, type CronIncident } from "../src/bridge/cron.js";
+import { CronScheduler, CronStateStore, SchedulesStore, jobDigest, type CronJob, type CronIncident, type CronJobState, type CronJobView } from "../src/bridge/cron.js";
 import { CronKvStore } from "../src/bridge/cron-kv.js";
 import { CronDeliveryStore, createPendingDelivery } from "../src/bridge/cron-delivery.js";
 import type { IsolatedTaskResult } from "../src/bridge/session-manager.js";
-import { t as text } from "../src/i18n.js";
+import { t as text, type Locale } from "../src/i18n.js";
+import { formatCronElapsed } from "../src/telegram/cron-ui.js";
 import { Watch } from "../src/acp/watch.js";
 import { mockTelegram } from "./telegram-helpers.js";
 import { until } from "./helpers.js";
@@ -60,6 +61,153 @@ for (const locale of ["en", "zh"] as const) test("cron bilingual local reads, at
   writeFileSync(resolve(h.cwd, "schedules.json"), "broken"); await h.message("/cron"); assert.ok(last(h).includes(text(locale, "cronInvalid")));
   assert.equal(h.launches(), 0); assert.equal(h.sent.length, 0); assert.deepEqual(readFileSync(h.stateFile), state);
 });
+test("cron elapsed formatting floors milliseconds and includes hours, minutes and seconds", () => {
+  for (const [ms, expected] of [[0, "0s"], [999, "0s"], [45_999, "45s"], [60_000, "1m 0s"], [252_999, "4m 12s"], [3_600_000, "1h 0m 0s"], [3_723_999, "1h 2m 3s"]] as const)
+    assert.equal(formatCronElapsed(ms), expected);
+});
+
+const activeStart = "2026-01-02T12:00:00.000Z";
+const cancelledHistory: CronJobState = {
+  lastRunId: "0123456789abcdef", lastRunAt: "2026-01-01T10:00:00.000Z", lastFinishedAt: "2026-01-01T10:01:00.000Z",
+  lastStatus: "cancelled", lastExecStatus: "cancelled", lastDeliveryStatus: "cancelled",
+};
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+function cronView(scheduler: CronScheduler, id = "daily"): CronJobView {
+  const found = scheduler.getJob(id); assert.equal(found.kind, "ok");
+  if (found.kind !== "ok") throw new Error("missing fixture job");
+  return found.job;
+}
+async function checkCronViews(h: ReturnType<typeof mockTelegram>, id: string, check: (entry: string) => void) {
+  for (const command of ["/cron", `/cron show ${id}`]) {
+    const before = sends(h).length; await h.message(command);
+    const body = sends(h).slice(before).map(c => c.payload.text).join("\n");
+    assert.doesNotMatch(body, /undefined|NaN/);
+    const entry = body.split("\n\n").find(part => part.startsWith(id + " · "));
+    assert.ok(entry, command); check(entry);
+  }
+}
+function assertActiveEntry(body: string, locale: Locale, view: CronJobView, elapsed: string, history: boolean) {
+  const keys = { running: "cronCurrentRunning", queued: "cronCurrentQueued", resending: "cronCurrentResending", delivering: "cronCurrentDelivering" } as const;
+  assert.ok(view.activeKind); assert.ok(view.activeStartedAt); assert.ok(view.nextRunAt);
+  assert.ok(body.includes(text(locale, keys[view.activeKind], { started: view.activeStartedAt, elapsed, next: view.nextRunAt })));
+  // Preserve the original three-line header in both commands, including the target and rule.
+  const header = text(locale, "cronEntry", {
+    id: view.id, name: view.name, state: text(locale, view.running ? "running" : "cronQueued"), approval: text(locale, "cronApproved"),
+    rule: view.cron!, mode: view.mode, chat: view.chatId, thread: text(locale, "mainChat"), last: "", status: "", next: "",
+  }).split("\n").slice(0, 3).join("\n");
+  assert.ok(body.startsWith(header + "\n"));
+  assert.ok(!body.includes(`${view.activeStartedAt}（cancelled）`));
+  assert.ok(!body.includes(`${view.activeStartedAt} (cancelled)`));
+  assert.ok(!body.split("\n").some(line => /^(Execution:|执行：)/.test(line)));
+  const historyLines = body.split("\n").filter(line => /^(Last completed:|上次完成：)/.test(line));
+  assert.equal(historyLines.length, history ? 1 : 0);
+  if (history) assert.equal(historyLines[0], text(locale, "cronLastCompleted", {
+    finished: view.lastFinishedAt ?? text(locale, "none"), exec: view.lastExecStatus ?? view.lastStatus ?? text(locale, "none"),
+    delivery: view.lastDeliveryStatus ?? view.lastStatus ?? text(locale, "none"),
+  }));
+}
+function assertIdleEntry(body: string, locale: Locale, view: CronJobView) {
+  assert.equal(view.activeKind, undefined); assert.equal(view.activeStartedAt, undefined); assert.equal(view.activeElapsedMs, undefined);
+  assert.equal(body, text(locale, "cronEntry", {
+    id: view.id, name: view.name, state: text(locale, "cronEnabled"), approval: text(locale, "cronApproved"),
+    rule: view.cron!, mode: view.mode, chat: view.chatId, thread: text(locale, "mainChat"),
+    last: view.lastRunAt ?? text(locale, "none"), status: view.lastStatus ?? text(locale, "none"), next: view.nextRunAt!,
+  }) + "\n" + text(locale, "cronExecDelivery", {
+    exec: view.lastExecStatus ?? view.lastStatus ?? text(locale, "none"), delivery: view.lastDeliveryStatus ?? view.lastStatus ?? text(locale, "none"),
+  }));
+}
+
+for (const locale of ["en", "zh"] as const) for (const historyKind of ["cancelled", "legacy", "first"] as const)
+  test(`cron list/show separate current execution, delivery and idle history: ${locale}/${historyKind}`, async t => {
+    const h = mockTelegram(t, {}, "normal", { locale, languageCode: locale }); config(h, [job(h)]);
+    const history = historyKind === "cancelled" ? cancelledHistory : historyKind === "legacy" ? { lastStatus: "cancelled" as const } : {};
+    assert.ok(new CronStateStore(h.stateFile).set("daily", history));
+    let now = Date.parse(activeStart), deliveredRunId: string | undefined;
+    const execution = deferred<IsolatedTaskResult>(), delivery = deferred<"ok">();
+    const scheduler = new CronScheduler({ ...h.config, allowedIds: new Set([1]), cronEnabled: true, cronMaxConcurrency: 1 }, {
+      runIsolatedTask: () => execution.promise,
+    }, (_job, _result, context) => { deliveredRunId = context.runId; return delivery.promise; }, { now: () => new Date(now) });
+    t.after(async () => { execution.resolve(result(h)); delivery.resolve("ok"); await scheduler.stop(); });
+    h.ui.setCronScheduler(scheduler); assert.equal(scheduler.approveJob("daily", jobDigest(job(h))).kind, "ok");
+    await h.message("/cron run daily"); assert.equal(last(h), text(locale, "cronStarted", { id: "daily" }));
+    assert.equal(cronView(scheduler).activeStartedAt, activeStart);
+    now += 252_999;
+    let view = cronView(scheduler);
+    assert.equal(view.activeKind, "running"); assert.equal(view.activeElapsedMs, 252_999);
+    assert.equal(view.lastRunAt, activeStart); assert.equal(view.lastFinishedAt, history.lastFinishedAt);
+    await checkCronViews(h, "daily", body => assertActiveEntry(body, locale, view, "4m 12s", historyKind !== "first"));
+    execution.resolve(result(h));
+    await until(() => deliveredRunId !== undefined);
+    view = cronView(scheduler);
+    assert.equal(view.activeKind, "delivering"); assert.equal(view.lastRunId, deliveredRunId);
+    assert.equal(view.lastExecStatus, "ok"); assert.equal(view.lastDeliveryStatus, "delivering");
+    assert.equal(view.activeStartedAt, activeStart);
+    await checkCronViews(h, "daily", body => assertActiveEntry(body, locale, view, "4m 12s", false));
+    delivery.resolve("ok"); await until(() => !cronView(scheduler).running);
+    view = cronView(scheduler);
+    await checkCronViews(h, "daily", body => assertIdleEntry(body, locale, view));
+  });
+
+for (const locale of ["en", "zh"] as const) test("cron list/show queued history uses completion time, not acceptance time: " + locale, async t => {
+  const h = mockTelegram(t, {}, "normal", { locale, languageCode: locale });
+  config(h, [job(h, { id: "blocker" }), job(h)]);
+  assert.ok(new CronStateStore(h.stateFile).set("daily", cancelledHistory));
+  let now = Date.parse(activeStart);
+  const blocker = deferred<IsolatedTaskResult>(), execution = deferred<IsolatedTaskResult>();
+  const scheduler = new CronScheduler({ ...h.config, allowedIds: new Set([1]), cronEnabled: true, cronMaxConcurrency: 1 }, {
+    runIsolatedTask: options => options.id === "blocker" ? blocker.promise : execution.promise,
+  }, async (_job, output) => output.status, { now: () => new Date(now) });
+  t.after(async () => { blocker.resolve(result(h)); execution.resolve(result(h)); await scheduler.stop(); });
+  h.ui.setCronScheduler(scheduler);
+  for (const view of scheduler.listJobs().jobs) assert.equal(scheduler.approveJob(view.id, jobDigest(view)).kind, "ok");
+  await h.message("/cron run blocker"); now += 1000;
+  await h.message("/cron run daily");
+  const queuedAt = new Date(now).toISOString(); now += 252_000;
+  let view = cronView(scheduler);
+  assert.equal(view.running, false); assert.equal(view.queued, true); assert.equal(view.activeKind, "queued");
+  assert.equal(view.activeStartedAt, queuedAt); assert.equal(view.activeElapsedMs, 252_000);
+  assert.equal(view.lastRunAt, queuedAt); assert.equal(view.lastFinishedAt, cancelledHistory.lastFinishedAt);
+  await checkCronViews(h, "daily", body => assertActiveEntry(body, locale, view, "4m 12s", true));
+  blocker.resolve(result(h, { status: "cancelled" })); await until(() => cronView(scheduler).running);
+  view = cronView(scheduler);
+  assert.equal(view.activeKind, "running"); assert.equal(view.queued, false);
+  assert.equal(view.activeStartedAt, new Date(now).toISOString()); assert.equal(view.activeElapsedMs, 0);
+  assert.equal(view.lastRunAt, queuedAt);
+  await checkCronViews(h, "daily", body => assertActiveEntry(body, locale, view, "0s", true));
+  execution.resolve(result(h)); await until(() => !cronView(scheduler).running);
+  view = cronView(scheduler);
+  await checkCronViews(h, "daily", body => assertIdleEntry(body, locale, view));
+});
+
+for (const locale of ["en", "zh"] as const) test("cron list/show resend has its own synchronous start and elapsed time: " + locale, async t => {
+  const h = mockTelegram(t, {}, "normal", { locale, languageCode: locale }); config(h, [job(h)]);
+  let now = Date.parse(activeStart);
+  const old = { ...cancelledHistory, lastExecStatus: "ok" as const };
+  assert.ok(new CronStateStore(h.stateFile).set("daily", old));
+  assert.ok(new CronDeliveryStore(h.stateFile, () => now).set(createPendingDelivery(job(h), result(h), old.lastRunId!, "manual", now - 60_000)));
+  const delivery = deferred<"ok">(); let attempts = 0;
+  const scheduler = new CronScheduler({ ...h.config, allowedIds: new Set([1]), cronEnabled: true, cronMaxConcurrency: 1 }, {
+    runIsolatedTask: async () => { assert.fail("resend must not execute the task"); },
+  }, () => { attempts++; return delivery.promise; }, { now: () => new Date(now) });
+  t.after(async () => { delivery.resolve("ok"); await scheduler.stop(); });
+  h.ui.setCronScheduler(scheduler); assert.equal(scheduler.approveJob("daily", jobDigest(job(h))).kind, "ok");
+  assert.equal(scheduler.resendDelivery("daily"), "started");
+  let view = cronView(scheduler);
+  assert.equal(attempts, 0); assert.equal(view.running, true); assert.equal(view.queued, false);
+  assert.equal(view.activeKind, "resending"); assert.equal(view.activeStartedAt, activeStart); assert.equal(view.activeElapsedMs, 0);
+  await until(() => attempts === 1); now += 45_999;
+  view = cronView(scheduler);
+  assert.equal(view.activeElapsedMs, 45_999); assert.equal(view.lastRunAt, old.lastRunAt);
+  await checkCronViews(h, "daily", body => assertActiveEntry(body, locale, view, "45s", true));
+  delivery.resolve("ok"); await until(() => !cronView(scheduler).running);
+  view = cronView(scheduler);
+  await checkCronViews(h, "daily", body => assertIdleEntry(body, locale, view));
+});
+
 for (const locale of ["en", "zh"] as const) test("cron approval UI rejects corrupt state and unauthorized senders: " + locale, async t => {
   const h = mockTelegram(t, {}, "normal", { locale }); config(h, [job(h)]);
   // Isolated fixture only; never touch real host state.

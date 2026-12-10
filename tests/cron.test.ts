@@ -138,6 +138,29 @@ function scheduling(t: TestContext, concurrency = 1, enabled = true) {
   const approveAll = () => { for (const job of scheduler.listJobs().jobs) assert.equal(scheduler.approveJob(job.id, jobDigest(job)).kind, "ok"); };
   return { ...h, config, manager, starts, finishes, deliveries, scheduler, approveAll, setTime: (value: string | number) => { now = new Date(value); } };
 }
+test("active views are synchronous, use the scheduler clock and do not persist transient fields", async t => {
+  const h = scheduling(t); h.put([basic, { ...basic, id: "second" }]);
+  const start = "2026-01-01T00:00:00.000Z";
+  assert.equal(h.scheduler.triggerJob("daily"), "started");
+  assert.equal(h.scheduler.triggerJob("second"), "started");
+  assert.equal(h.starts.length, 0); // execute() has not reached its first microtask yet.
+  const views = () => h.scheduler.listJobs().jobs;
+  assert.deepEqual(views().map(j => [j.activeKind, j.activeStartedAt, j.activeElapsedMs, j.running, j.queued]), [
+    ["running", start, 0, true, false], ["queued", start, 0, false, true],
+  ]);
+  h.setTime("2026-01-01T00:04:12.000Z");
+  assert.deepEqual(views().map(j => j.activeElapsedMs), [252_000, 252_000]);
+  h.setTime("2025-12-31T23:59:59.000Z");
+  assert.deepEqual(views().map(j => j.activeElapsedMs), [0, 0]);
+  const persisted = new CronStateStore(h.stateFile);
+  for (const id of ["daily", "second"]) assert.deepEqual(persisted.get(id), { lastRunAt: start });
+  await until(() => h.starts.length === 1);
+  h.finishes.shift()!(); await until(() => h.starts.length === 2);
+  const [idle, active] = views();
+  assert.equal(idle!.activeKind, undefined); assert.equal(idle!.activeStartedAt, undefined); assert.equal(idle!.activeElapsedMs, undefined);
+  assert.equal(active!.activeKind, "running"); assert.equal(active!.activeStartedAt, "2025-12-31T23:59:59.000Z");
+  assert.equal(active!.activeElapsedMs, 0); assert.equal(active!.lastRunAt, start);
+});
 test("same-minute persisted dedupe, current-minute only after sleep, restart", async t => {
   const h = scheduling(t); h.put([basic]); h.approveAll(); h.scheduler.tick(); h.scheduler.tick(); await until(() => h.starts.length === 1);
   h.finishes.shift()!(); await until(() => !h.scheduler.listJobs().jobs[0]!.running);
