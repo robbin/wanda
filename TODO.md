@@ -10,10 +10,6 @@ Design principle: rely on native local agent CLIs as the runtime to reuse their 
 
 Focused on multi-session resource efficiency, daily mobile interaction ergonomics, and personal memory/privacy boundaries.
 
-- [ ] Idle session process hibernation & on-demand wake (Idle Session Hibernation)
-  - Introduce configurable idle-timeout reaping (e.g., 30 minutes by default, disableable or tunable) for `pi --mode rpc` subprocess pools and `agy` session processes (especially with `AGY_PROCESS_PER_SESSION=true`), preventing long-lived topics/sessions from accumulating memory usage and easing `pi` pool capacity pressure (`pi_pool_full`).
-  - Strict safety gates: gracefully terminate the underlying subprocess and reap its process group only when the session is idle with no active turn, no pending approvals or questions, and no unfinished background async tasks; preserve persisted session ID, working directory, model/thinking effort, and mode preferences.
-  - Transparent on-demand wake: automatically respawn the process and restore context via native resume APIs (`session/load` / `session/resume` or `--session-dir`) when a hibernated session receives a new message, keeping explicit error reporting on resume failure (never silently falling back to a blank session) and surfacing active vs. hibernated state in `/status`.
 - [ ] Busy-state flow control & event-stream runtime guards
   - Explicit task queueing (`/queue`): queue follow-up messages into a bounded pending queue while a session is busy (dispatched sequentially once the current turn finishes), with inspect, remove, and clear controls distinct from live `steer` interruption.
   - Side-channel quick ask (`/btw`): answer quick one-off questions in a lightweight isolated short session without interrupting an active long task or polluting its conversation context.

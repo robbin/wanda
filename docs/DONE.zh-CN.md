@@ -139,3 +139,10 @@
   - [x] 审批与提问闭环：交互 default 放行已识别只读、`codemode`/`tool_search`、内置护栏的 `wanda-brain` `memory_write`、普通 `write`/`edit` 与非破坏性 `bash`，对敏感写入（含绕过直接改 `MEMORY.md`）、破坏性/敏感 `bash`（仅单次）及未知工具弹审批；accept-edits 对全部 `bash` 与 `memory_write`（仅单次）弹审批，auto 全放行，plan 仅只读与 `codemode`/`tool_search`（嵌套变更仍拒绝）。隔离任务 full→auto，非 auto 含 read 全拒；所有隔离任务拒绝提问。内部模式命令隐藏且普通 prompt/steer 明确拒绝，仅 setConfigOption 可发送；UI 透传且异常、取消、超时与迟到回复 fail-closed，不宣称 OS 沙箱。
   - [x] Review 与用量：Pi 严格禁用工具、扩展、MCP、技能、模板、上下文及动态发现，最小 env 保留 HOME/auth.json、不注入任意 API key，stdin prompt；复用待审提案闭环，不借 agy 代跑。`/usage` 仅活跃会话累计 token／估算费用，不是 quota，与上下文占用独立；`/provider` 提示 `/model`，`/status` 标明后端。
   - [x] 配置与验收：`AGENT_BACKEND`、`PI_BINARY`、`PI_MODEL`、`PI_THINKING`、`PI_APPROVAL_MODE`；doctor 按 profile 探测对应 CLI，离线固件（2739 项全绿）与本机 `pi 1.8.0` 实机冒烟验收通过，保留 agy 回归。MCP 配置 JSON 仅显式大脑设置、不塞密钥，原生 MCP 仍继承已清理的 Pi 环境。
+
+## P5：运行底座与高频日常体验
+
+- [x] 闲置会话进程自动休眠与按需唤醒（Idle Session Hibernation）
+  - [x] 可配置活跃闲置回收：新增 `SESSION_IDLE_TIMEOUT_MINUTES`（默认 120 分钟，`0` 关闭，正值范围 `5–10080`），覆盖 `pi --mode rpc` 子进程池与 `agy` 会话进程（含 `AGY_PROCESS_PER_SESSION=true`）；仅累计系统运行期间的闲置时间，检测到合盖休眠或时钟跳变时跳过该段；纯只读 `/status`、`pi` 的 `/usage`、`/sessions` 与隔离 Cron 不唤醒也不重置计时，且引入 `readOnlyInFlight` 保证只读查询与 `switchProvider` 互斥。
+  - [x] 严格安全门控与无损静默休眠：入队前后双重复核门控（无活跃回合、无待审批／待提问、无 `asyncOutput` 活跃工具或未 flush 缓冲、无活跃 stall recovery 链、无 `instructionsInFlight`、非停机／切换中）；完整保留持久化会话 ID、工作目录、后端／provider 归属及模型／思考强度／模式偏好与 `handoffPending`，关闭操作有界超时且强制 `resetOnTimeout: false`（绝不连坐触发 `agy` 全局重置），全程静默写 `session_hibernated` 日志、不发打扰通知，并在文档中诚实说明无法感知完全静默的 `agy` 原生后台子任务边界。
+  - [x] 透明按需唤醒与状态展示：普通消息、图文文档、命令、`/skills draft`、技能推荐卡片与记忆整理卡片（含重启后直接触发场景）均自动按需恢复原会话并重放偏好，恢复失败显式报错且绝不静默新建空白会话；休眠态 `outboundBaseCwd` 仍保留同归属会话目录；中英文 `/status` 清晰标出运行中／休眠中状态并隐藏异后端遗留 cwd；补齐 2866 项离线全量回归与本机 `agy acp --process-per-session` 实测。
