@@ -1,6 +1,6 @@
 # Wanda 使用边界与日常工作流指南
 
-[English](./usage-guide.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [产品设计哲学](../PHILOSOPHY.zh-CN.md)
+[English](./usage-guide.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [产品设计哲学](../PHILOSOPHY.zh-CN.md) · [演进路线](../TODO.zh-CN.md)
 
 ## 核心原则：按“资产复利”和“上下文纯度”划分入口
 
@@ -40,7 +40,7 @@
 
 很多人担心“默认走 Wanda 会因为携带长期记忆和技能而白白烧掉大量 Token”。按 Wanda 的实际预算与缓存机制算下来，这部分固定开销其实非常克制：
 
-- 硬预算封顶：`acp-proxy` 通道内置指令上限 4.5 KiB（Telegram 通道 7 KiB），`wanda-brain` MCP 三个工具定义约 2.4 KiB，跨目录技能仅注入极简目录索引（上限 4 KiB，绝不注入技能正文），`MEMORY.md` 硬顶 16 KiB（日常精简维护通常在 2–6 KiB）。
+- 硬预算封顶：`acp-proxy` 通道内置指令上限 4.5 KiB（Telegram 通道 7 KiB），`wanda-brain` MCP 基础三个工具定义约 2.4 KiB（配置 `KNOWLEDGE_ROOT` 启用 `knowledge_search` 后四工具总计控制在 3.5 KiB 以内），跨目录技能仅注入极简目录索引（上限 4 KiB，绝不注入技能正文），`MEMORY.md` 硬顶 16 KiB（日常精简维护通常在 2–6 KiB）。
 - 首轮冻结与 Prompt Cache：每次新会话首轮合计仅增加约 3,000–8,000 tokens，不到现代长上下文窗口的 1%。由于 Wanda 严格坚持首轮冻结快照、绝不在中途改写系统前缀，整个会话后续十几轮几乎全部命中 Prompt Cache，边际成本极低。
 - 净收益通常为正：真正消耗 Token 的是大文件读取、长工具日志和反复返工。只要 Wanda 凭着长期记忆和既有技能帮你少走一两轮弯路，省下的 Token 就远超首轮注入的成本。
 

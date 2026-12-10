@@ -135,7 +135,7 @@ wanda -p writing acp-proxy acp      # Desktop sessions share this profile's brai
 
 Processes under the same OS user are not filesystem sandboxes. Profiles can share `KNOWLEDGE_ROOT` and select knowledge skills with `KNOWLEDGE_SKILLS`: empty preserves all existing behavior; `NONE` hides knowledge skills only; a comma-separated allowlist selects up to 50 names. Bot-private skills remain available. Use `BOT.md` and `knowledge_search scope` for role focus, not `DOMAIN_PATHS`.
 
-`wanda doctor --all --quiet-if-clean` prints only `[[NO_NOTIFY]]` when entirely healthy (also supported for a single profile). Three fatal failures within five minutes open a persistent restart circuit; inspect `doctor` / `logs`, then use `start`, `restart`, `install`, or foreground `run` to reset it. Process fingerprints guard against PID reuse. Existing service installations need `wanda [-p <name>] install` to adopt the updated restart policy. See [multi-profile reference](./docs/reference.md#multi-profile-step-1) and the [Step 2 contract](./docs/multi-profile-step2-design.md).
+`wanda doctor --all --quiet-if-clean` prints only `[[NO_NOTIFY]]` when entirely healthy (also supported for a single profile). Three fatal failures within five minutes open a persistent restart circuit; inspect `doctor` / `logs`, then use `start`, `restart`, `install`, or foreground `run` to reset it. Process fingerprints guard against PID reuse. Existing service installations need `wanda [-p <name>] install` to adopt the updated restart policy. See [multi-profile reference](./docs/reference.md#multi-profile) and the [Step 2 contract](./docs/multi-profile-step2-design.md).
 
 ### Development from Source
 
@@ -194,7 +194,8 @@ Full environment variables, service options, and migration steps from `agy-teleg
 | [PHILOSOPHY.md](./PHILOSOPHY.md) | Product philosophy, three-layer boundaries, and engineering tenets |
 | [docs/usage-guide.md](./docs/usage-guide.md) | When to use raw agent CLIs vs. Wanda, plus daily asset-compounding habits |
 | [docs/reference.md](./docs/reference.md) | Complete feature specs, environment variables, ACP proxy, and service ops |
-| [TODO.md](./TODO.md) | Delivered milestones and prioritized Tier 1 / Tier 2 roadmap |
+| [TODO.md](./TODO.md) | Upcoming P0 / P1 / P2 roadmap, backlog, and non-goals |
+| [docs/DONE.md](./docs/DONE.md) | Archive of delivered milestones (P0–P4) |
 | [docs/agent-backend-design.md](./docs/agent-backend-design.md) | agy/Pi Step 1–2 contract, approvals, MCP, review and usage |
 | [docs/multi-profile-design.md](./docs/multi-profile-design.md) | Multi-profile Step 1 layout, CLI, service isolation and acceptance contract |
 | [docs/memory-design.md](./docs/memory-design.md) | Detailed design for memory governance, history schema v2, and review flow |

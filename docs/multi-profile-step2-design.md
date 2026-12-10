@@ -1,6 +1,6 @@
 # Wanda Multi-profile Step 2 设计方案（知识库技能子集与运维韧性）
 
-[返回 README](../README.zh-CN.md) · [演进路线](../TODO.md) · [Step 1 设计契约](./multi-profile-design.md) · [知识库绑定设计](./knowledge-workspace-design.md)
+[返回 README](../README.zh-CN.md) · [演进路线](../TODO.zh-CN.md) · [Step 1 设计契约](./multi-profile-design.md) · [知识库绑定设计](./knowledge-workspace-design.md)
 
 ## 目标与范围
 

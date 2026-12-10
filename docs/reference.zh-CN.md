@@ -1,6 +1,6 @@
 # Wanda 详细参考手册
 
-[English](./reference.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [设计哲学](../PHILOSOPHY.zh-CN.md)
+[English](./reference.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [设计哲学](../PHILOSOPHY.zh-CN.md) · [演进路线](../TODO.zh-CN.md)
 
 本文档收录 Wanda 的完整行为细则、安全边界、环境变量表与后台服务部署说明。
 
@@ -16,13 +16,13 @@
 - [定时任务与主动触达（Cron / Heartbeat）](#定时任务与主动触达cron--heartbeat)
 - [Paseo / 通用 ACP 共享大脑代理](#paseo--通用-acp-共享大脑代理)
 - [环境变量配置](#环境变量配置)
-- [Multi-profile Step 1](#multi-profile-step-1)
+- [Multi-profile 多角色部署](#multi-profile-多角色部署)
 - [后台常驻部署](#后台常驻部署)
 - [安全边界与已知限制](#安全边界与已知限制)
 
 ## 本地 Agent 后端
 
-每个 profile 通过 `AGENT_BACKEND=agy|pi` 选择后端，默认 agy。Pi 需要已完成本机认证的 `pi >= 1.8.0`；后台服务建议把 `PI_BINARY` 设为持久绝对路径。可选 `PI_MODEL=provider/modelId` 与 `PI_THINKING=off|minimal|low|medium|high|xhigh|max`，留空使用 Pi 默认值，档位支持依模型而定。Step 2 实现待最终验收，详见[设计与离线验收契约](./agent-backend-design.md)。
+每个 profile 通过 `AGENT_BACKEND=agy|pi` 选择后端，默认 agy。Pi 需要已完成本机认证的 `pi >= 1.8.0`；后台服务建议把 `PI_BINARY` 设为持久绝对路径。可选 `PI_MODEL=provider/modelId` 与 `PI_THINKING=off|minimal|low|medium|high|xhigh|max`，留空使用 Pi 默认值，档位支持依模型而定。完整协议细节见[设计与验收契约](./agent-backend-design.md)。
 
 Pi 每会话一个 JSONL RPC 进程，进程池有界且故障互相隔离。持久会话位于 `dirname(STATE_FILE)/pi-sessions`，隔离任务使用 `--no-session`。`/sessions` 只读扫描有界元数据，不启动 Pi；`/resume` 严格匹配合法完整 session ID，失败绝不静默新建空会话。会话绑定后端，切换 profile 后端不转换旧会话。`wanda acp-proxy` 仍仅代理 agy，不是 Pi-to-ACP 适配器。
 
@@ -388,7 +388,7 @@ ACP_PROXY_SOURCE=paseo
 
 去重指令不能保证操作恰好执行一次：桥接器只能观测 ACP 活动，无法直接判断上游 SSE 连接或外部副作用。手动重试前也应核对当前状态。
 
-## Multi-profile Step 1
+## Multi-profile 多角色部署
 
 每个 profile 对应独立 Node 进程、dotenv、工作区、状态目录（含 Gemini API profile）、用户服务与大脑 MCP 配置，共享 `<WANDA_HOME>/app`。隔离的是运行态凭据、会话、审批与 Cron，不是 OS 文件系统权限：所有进程仍以同一系统用户运行。
 

@@ -1,6 +1,6 @@
 # Wanda Multi-profile 基础架构设计（Step 1）
 
-[返回 README](../README.zh-CN.md) · [演进路线](../TODO.md) · [知识库绑定设计](./knowledge-workspace-design.md)
+[返回 README](../README.zh-CN.md) · [演进路线](../TODO.zh-CN.md) · [知识库绑定设计](./knowledge-workspace-design.md)
 
 ## 目标与范围
 

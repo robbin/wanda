@@ -1,6 +1,6 @@
 # Wanda 产品设计哲学
 
-[English](./PHILOSOPHY.md) | 简体中文 · [README](./README.zh-CN.md) · [使用边界指南](./docs/usage-guide.zh-CN.md) · [演进路线](./TODO.md)
+[English](./PHILOSOPHY.md) | 简体中文 · [README](./README.zh-CN.md) · [使用边界指南](./docs/usage-guide.zh-CN.md) · [演进路线](./TODO.zh-CN.md)
 
 ## Agent 时代真正有复利的资产
 
@@ -41,7 +41,7 @@ Agent loop (agy / pi)  <--->  Personal Bot 中枢 (Wanda)  <--->  交互入口 (
 
 模型适配、订阅复用、工具调用、沙箱权限、MCP 与通用技能加载，全部交给底层成熟的本机原生 Agent CLI。
 
-当前 Wanda 已完整支持官方 Google Antigravity CLI（`agy acp`），无需等待额外 OAuth 开放，也无需额外 API Key，直接复用本机 Gemini / Antigravity 订阅套餐；下一步接入 Pi Agent（`pi --mode rpc`）后，GPT 订阅、DeepSeek、Grok 等几乎所有常用模型都能统一纳入。Wanda 永远不用追着几十家模型厂商的 SDK 和 OAuth 跑，却能用上你想要的全部模型。
+当前 Wanda 已同时支持官方 Google Antigravity CLI（`agy acp`）与 Pi Agent（`pi --mode rpc`），按 profile 自由选择：前者无需额外 OAuth 或 API Key，直接复用本机 Gemini / Antigravity 订阅套餐；后者将 GPT 订阅、DeepSeek、Grok 等主流模型统一纳入同一套轻量架构。Wanda 永远不用追着几十家模型厂商的 SDK 和 OAuth 跑，却能用上你想要的全部模型。
 
 ### 中间层 Wanda 专注沉淀核心资产
 
@@ -52,7 +52,7 @@ Agent loop (agy / pi)  <--->  Personal Bot 中枢 (Wanda)  <--->  交互入口 (
 - 各角色独立凭据与安全边界：状态目录与工作区严格隔离、路径白名单、敏感路径拦截与完整摘要绑定确认。
 - 定时任务与事件主动触达：隔离执行的 Cron 调度、零成本前置过滤、每任务持久 KV、投递解耦、持久待办与外部事件响应。
 - 个人知识库外挂整合：通过可选 `KNOWLEDGE_ROOT` 挂载本地知识库，保持默认工作区私有不污染知识库，同时自动发现知识库技能、支持 Telegram `/<技能名>` 直达调用，并在处理知识库事务时按需遵循其 `AGENTS.md`。
-- 异构多 Bot 协作（规划中）：多 Bot + 多模型（`agy` + `pi`）+ 知识库子目录绑定，构成个人的超级助理团队。每个 Bot 独立进程运行，可按专长自由选配模型并聚焦知识库的特定子目录（例如写作角色用 DeepSeek 绑定写作目录、咨询角色用 GPT 绑定咨询目录、财务／投资角色用本地模型绑定财富目录、主 Bot 用 Gemini 绑定整个知识库——以上仅为场景示例，具体角色、模型与目录组合完全按需自由编排，不定死模板）。
+- 多角色分身与异构协作：一 profile 一独立进程、per-profile 自由选配 `agy` / `pi` 与 `KNOWLEDGE_ROOT` / `KNOWLEDGE_SKILLS` 领域子集挂载已落地，可按专长自由编排写作、咨询、研究或主控等独立分身；跨 Bot 通信、异构任务委派与共享资源排队仍在演进路线中。
 
 ## 为什么选择深度定制自己的个人 Bot 系统
 
@@ -68,7 +68,7 @@ Agent loop (agy / pi)  <--->  Personal Bot 中枢 (Wanda)  <--->  交互入口 (
 4. 本地明文文件即长期资产：`BOT.md`、`MEMORY.md`、`schedules.json`、`.agents/skills/` 与 `history/YYYY-MM.jsonl` 全是透明可读的本地文件，不绑死在黑盒数据库里，随时可审计、可手改、可迁移。
 5. 清楚什么坚决不做：不做自建 Web／桌面 UI、不做通用 LLM API 路由网关、不做语音转写与播报链路、不做全平台聊天适配器大杂烩，也不做多人团队协作系统。
 
-自动只读复盘默认关闭（`REVIEW_AUTO_ENABLED=false`，须主动开启）。临时工作区、`plan`、`--sandbox`、无 MCP 与拒绝 ACP 权限请求属于纵深防护，并非操作系统级强写隔离沙箱。
+自动只读复盘默认关闭（`REVIEW_AUTO_ENABLED=false`，须主动开启）。`agy` 侧采用临时工作区、`plan`、`--sandbox`、无 MCP 与拒绝 ACP 权限请求；`pi` 侧禁用工具、扩展、MCP、技能与上下文发现并通过最小环境与 stdin 运行。两者均属于纵深防护，并非操作系统级强写隔离沙箱。
 
 ## 可长期演进的数据主权
 

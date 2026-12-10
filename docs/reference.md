@@ -1,6 +1,6 @@
 # Wanda Detailed Reference
 
-English | [简体中文](./reference.zh-CN.md) · [Back to README](../README.md) · [Philosophy](../PHILOSOPHY.md)
+English | [简体中文](./reference.zh-CN.md) · [Back to README](../README.md) · [Philosophy](../PHILOSOPHY.md) · [Roadmap](../TODO.md)
 
 This document holds the full behavioral specifications, security boundaries, environment variables, and service deployment details for Wanda.
 
@@ -16,13 +16,13 @@ This document holds the full behavioral specifications, security boundaries, env
 - [Scheduled tasks and Heartbeat](#scheduled-tasks-and-heartbeat)
 - [Paseo / generic ACP shared-brain proxy](#paseo--generic-acp-shared-brain-proxy)
 - [Configuration](#configuration)
-- [Multi-profile Step 1](#multi-profile-step-1)
+- [Multi-profile](#multi-profile)
 - [Keep It Running](#keep-it-running)
 - [Security & Scope](#security--scope)
 
 ## Local agent backends
 
-Each profile selects `AGENT_BACKEND=agy|pi`; agy remains the default. Pi requires a locally authenticated `pi >= 1.8.0`. Set `PI_BINARY` to a persistent absolute path for background services, optionally `PI_MODEL=provider/modelId` and `PI_THINKING=off|minimal|low|medium|high|xhigh|max` (empty keeps Pi defaults; levels depend on the model). Step 2 implementation awaits final acceptance; see the [design and offline acceptance contract](./agent-backend-design.md).
+Each profile selects `AGENT_BACKEND=agy|pi`; agy remains the default. Pi requires a locally authenticated `pi >= 1.8.0`. Set `PI_BINARY` to a persistent absolute path for background services, optionally `PI_MODEL=provider/modelId` and `PI_THINKING=off|minimal|low|medium|high|xhigh|max` (empty keeps Pi defaults; levels depend on the model). See the [design and acceptance contract](./agent-backend-design.md) for full protocol details.
 
 Pi uses one JSONL RPC process per session, with a bounded pool and failure isolation. Persistent sessions use `dirname(STATE_FILE)/pi-sessions`; isolated tasks use `--no-session`. `/sessions` reads bounded metadata without launching Pi; `/resume` requires an exact valid session ID and never silently creates a blank replacement. Session IDs are backend-bound. Changing a profile's backend does not convert its old sessions. The `wanda acp-proxy` entry remains agy-only, not a Pi-to-ACP adapter.
 
@@ -388,7 +388,7 @@ Guarded stall recovery is off by default: High / Extra High thinking can legitim
 
 This is a best-effort safety instruction, not an exactly-once execution guarantee: the bridge sees ACP activity, not the upstream SSE connection or external side effects. Review state before manually retrying.
 
-## Multi-profile Step 1
+## Multi-profile
 
 One profile is one independent Node process, dotenv file, workspace, state directory (including Gemini API profile), user service and brain MCP configuration. All profiles share `<WANDA_HOME>/app`. This isolates runtime credentials, sessions, approvals and Cron, not OS filesystem access: processes still run as the same OS user.
 

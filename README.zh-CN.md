@@ -1,6 +1,6 @@
 # Wanda
 
-[English](./README.md) | 简体中文 · [产品设计哲学](./PHILOSOPHY.zh-CN.md) · [演进路线](./TODO.md) · [详细参考手册](./docs/reference.zh-CN.md)
+[English](./README.md) | 简体中文 · [产品设计哲学](./PHILOSOPHY.zh-CN.md) · [演进路线](./TODO.zh-CN.md) · [详细参考手册](./docs/reference.zh-CN.md)
 
 面向本机原生 Agent CLI 的轻量 Personal Bot 中枢，专注沉淀 AI 时代真正有复利的个人数据资产：性格与偏好、长期记忆、习惯打磨出的专属技能、脱敏、有界的可检索对话归档（不保存完整工具原始日志或附件全文）、独立凭据、常规定时任务与协作偏好。
 
@@ -135,7 +135,7 @@ wanda -p writing acp-proxy acp      # 桌面会话共享该 profile 的大脑
 
 同一 OS 用户下的进程不是文件系统沙箱。允许共享 `KNOWLEDGE_ROOT`，并用 `KNOWLEDGE_SKILLS` 选择知识库技能：留空完全沿用原行为，`NONE` 只隐藏知识库技能，逗号分隔白名单最多 50 项；Bot 私有技能不受影响。角色关注目录由 `BOT.md` 与 `knowledge_search scope` 软约定，不新增 `DOMAIN_PATHS`。
 
-`wanda doctor --all --quiet-if-clean` 全部健康时仅输出 `[[NO_NOTIFY]]`，单 profile 同样支持。5 分钟内累计 3 次致命异常会持久熔断自动恢复；先检查 `doctor` / `logs`，再用 `start`、`restart`、`install` 或前台 `run` 重置。进程指纹防止 PID 复用误杀。已有服务需执行 `wanda [-p <name>] install` 才能更新服务重启策略。详见[多 profile 参考](./docs/reference.zh-CN.md#multi-profile-step-1)与 [Step 2 契约](./docs/multi-profile-step2-design.md)。
+`wanda doctor --all --quiet-if-clean` 全部健康时仅输出 `[[NO_NOTIFY]]`，单 profile 同样支持。5 分钟内累计 3 次致命异常会持久熔断自动恢复；先检查 `doctor` / `logs`，再用 `start`、`restart`、`install` 或前台 `run` 重置。进程指纹防止 PID 复用误杀。已有服务需执行 `wanda [-p <name>] install` 才能更新服务重启策略。详见[多 profile 参考](./docs/reference.zh-CN.md#multi-profile-多角色部署)与 [Step 2 契约](./docs/multi-profile-step2-design.md)。
 
 ### 从源码开发运行
 
@@ -194,7 +194,8 @@ wanda mcp
 | [PHILOSOPHY.zh-CN.md](./PHILOSOPHY.zh-CN.md) | 产品设计哲学、三层边界与工程铁律 |
 | [docs/usage-guide.zh-CN.md](./docs/usage-guide.zh-CN.md) | 裸用 Agent CLI 与 Wanda 的使用边界及日常资产沉淀节奏 |
 | [docs/reference.zh-CN.md](./docs/reference.zh-CN.md) | 全部功能规格、环境变量表、ACP 代理与后台运维细则 |
-| [TODO.md](./TODO.md) | 已完成里程碑与第一、第二梯队演进清单 |
+| [TODO.zh-CN.md](./TODO.zh-CN.md) | 接下来要实现的 P0 / P1 / P2 演进路线、远期观察与边界 |
+| [docs/DONE.zh-CN.md](./docs/DONE.zh-CN.md) | 已完成交付的历史里程碑归档（P0–P4） |
 | [docs/agent-backend-design.md](./docs/agent-backend-design.md) | agy/Pi Step 1–2 契约、审批、MCP、复盘与用量 |
 | [docs/multi-profile-design.md](./docs/multi-profile-design.md) | Multi-profile Step 1 目录、CLI、服务隔离与验收契约 |
 | [docs/memory-design.md](./docs/memory-design.md) | 记忆治理、历史 schema v2 与增量复盘详细设计 |

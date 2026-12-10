@@ -1,6 +1,6 @@
 # Wanda 知识库绑定与资产分工设计（Knowledge Workspace Binding）
 
-[返回 README](../README.zh-CN.md) · [产品设计哲学](../PHILOSOPHY.zh-CN.md) · [演进路线](../TODO.md) · [记忆治理设计](./memory-design.md)
+[返回 README](../README.zh-CN.md) · [产品设计哲学](../PHILOSOPHY.zh-CN.md) · [演进路线](../TODO.zh-CN.md) · [记忆治理设计](./memory-design.md)
 
 ## 问题背景：为什么 Bot 大脑和个人知识库必须“解耦又绑定”
 

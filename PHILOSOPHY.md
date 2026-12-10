@@ -41,7 +41,7 @@ Telegram owns mobile life—daily check-ins, proactive notifications, quick exch
 
 Model adapters, subscription reuse, tool calling, sandboxing, MCP servers, and general skill loading belong to native local coding agent CLIs.
 
-Today, Wanda integrates natively with the official Google Antigravity CLI (`agy acp`), letting you use your local Gemini / Antigravity subscription directly with zero extra API keys or unofficial protocols. Next, adding Pi Agent (`pi --mode rpc`) brings GPT subscriptions, DeepSeek, Grok, and nearly every other mainstream model into the same thin architecture. Wanda never has to chase dozens of vendor SDKs and OAuth flows, yet still gives you every model you want.
+Today, Wanda integrates natively with both the official Google Antigravity CLI (`agy acp`) and Pi Agent (`pi --mode rpc`), selectable per profile: `agy` reuses your local Gemini / Antigravity subscription with zero extra API keys or unofficial protocols, while `pi` brings GPT subscriptions, DeepSeek, Grok, and nearly every other mainstream model into the same thin architecture. Wanda never has to chase dozens of vendor SDKs and OAuth flows, yet still gives you every model you want.
 
 ### What Wanda Owns in the Middle
 
@@ -52,7 +52,7 @@ With the fast-moving outer layers delegated to specialized tools, Wanda invests 
 - Per-role credentials and safety boundaries: strict state/workspace separation, path allowlists, sensitive-file guards, and full-digest confirmation flows.
 - Proactive schedules and event response: isolated Cron jobs, zero-cost preflight filtering, per-job KV state, decoupled delivery, durable tasks, and local event triggers.
 - Optional knowledge workspace integration: mount an existing local knowledge base via `KNOWLEDGE_ROOT` while keeping the default working directory private; automatically surface knowledge skills as direct Telegram `/<skill>` slash commands and follow the vault's `AGENTS.md` on demand.
-- Heterogeneous multi-bot collaboration (roadmap): multi-bot + multi-model (`agy` + `pi`) + per-subdomain knowledge binding forms a personal super-assistant team. Each bot runs in its own process, pairs with a chosen model, and focuses on a chosen slice of the knowledge base (for example, a writing bot on DeepSeek bound to a writing folder, a consulting bot on GPT bound to a consulting folder, an investing bot on a local model bound to a wealth folder, and a main bot on Gemini bound to the full vault—purely illustrative scenarios; roles, models, and directory bindings are completely flexible rather than fixed templates).
+- Multi-role profiles & heterogeneous collaboration: one-process-per-profile isolation, per-profile `agy` / `pi` backend selection, and `KNOWLEDGE_ROOT` / `KNOWLEDGE_SKILLS` domain subsets are already in place for composing specialized personal bots; cross-bot messaging, task delegation, and shared-resource queueing remain on the roadmap.
 
 ## Why Build a Custom Personal Bot System
 
@@ -68,7 +68,7 @@ With the fast-moving outer layers delegated to specialized tools, Wanda invests 
 4. Plain local files are durable assets: `BOT.md`, `MEMORY.md`, `schedules.json`, `.agents/skills/`, and `history/YYYY-MM.jsonl` remain readable, auditable, hand-editable, and portable—never locked inside an opaque database.
 5. Know what not to build: no custom web/desktop UIs, no general-purpose LLM API routing gateways, no audio transcription/TTS pipelines, no multi-platform chat sprawl, and no team collaboration boards.
 
-Automatic read-only review is opt-in (`REVIEW_AUTO_ENABLED=false` by default). Its temporary workspace, `plan` mode, `--sandbox`, no MCP servers and denial of ACP permission requests are defense in depth, not an OS-enforced write-isolation sandbox.
+Automatic read-only review is opt-in (`REVIEW_AUTO_ENABLED=false` by default). On `agy`, it uses a temporary workspace, `plan` mode, `--sandbox`, no MCP servers, and denied ACP permission requests; on `pi`, it disables tools, extensions, MCP, skills, and context discovery over stdin in a minimal environment. Both are defense in depth, not an OS-enforced write-isolation sandbox.
 
 ## Built to Evolve Over Years
 
