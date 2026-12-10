@@ -5,7 +5,7 @@ import { z } from "zod";
 import { canonicalPath, validateCwd, within, type Config } from "../config.js";
 import { log } from "../logger.js";
 import { extractOutboundFiles, isSensitivePath } from "./outbound-files.js";
-import { CronKvStore, applyCronKvPatch, type CronKvPatch } from "./cron-kv.js";
+import { CronKvStore, applyCronKvPatch, type CronKvPatch, type CronKvCommitError } from "./cron-kv.js";
 import { CronOutputStore } from "./cron-outputs.js";
 import { CronBroadcastStore } from "./cron-broadcasts.js";
 import { runCronPreflight } from "./cron-preflight.js";
@@ -32,6 +32,7 @@ export interface CronJobState {
   lastRunAt?: string; lastFinishedAt?: string; lastDurationMs?: number; lastStatus?: CronRunStatus;
   lastTriggeredSlot?: string; atCompletedAt?: string; atCompletedValue?: string;
   approvedDigest?: string; recentSlots?: string[]; incident?: CronIncident;
+  lastKvError?: CronKvCommitError; lastKvErrorAt?: string;
 }
 export interface CronOptions {
   knowledgeRoot?: string;
@@ -170,6 +171,7 @@ export type CronIncident = z.infer<typeof incidentSchema>;
 export type CronQuotaBackoff = z.infer<typeof quotaBackoffSchema>;
 const jobStateSchema = z.object({
   incident: incidentSchema.optional(),
+  lastKvError: z.enum(["budget", "invalid", "state_invalid"]).optional(), lastKvErrorAt: timestamp.optional(),
   lastRunId: z.string().regex(/^[a-f0-9]{16}$/).optional(),
   lastExecStatus: z.enum(["ok", "silent", "error", "timeout", "cancelled"]).optional(),
   lastDeliveryStatus: z.enum(["pending", "delivering", "delivered", "silent", "failed", "uncertain", "topic_not_found", "cancelled"]).optional(),
@@ -275,7 +277,7 @@ export interface CronJobView extends CronJob, CronJobState {
 }
 export interface CronDeliveryOutcome { messageIds?: number[]; delivered: boolean; mayDuplicate: boolean; archived: boolean; topicNotFound?: boolean; cancelled?: boolean }
 export interface CronDeliveryContext {
-  runId?: string; incident?: CronIncident; mirrorToSession?: boolean;
+  runId?: string; incident?: CronIncident; mirrorToSession?: boolean; kvError?: CronKvCommitError;
   source: "manual" | "scheduled" | "resend"; sourceChatKey?: string; signal: AbortSignal;
   recoveryNotice?: "interrupted"; textTruncated?: boolean; alreadyArchived?: boolean;
   preExtracted?: { text: string; requests: OutboundFileRequest[]; truncated: number };
@@ -316,13 +318,15 @@ export class CronScheduler {
     if (this.timer || this.stopped) return;
     this.tick(); this.timer = setInterval(() => this.tick(), this.options.tickIntervalMs ?? 15000); this.timer.unref();
   }
-  private readSchedules(): SchedulesResult {
+  private readSchedules(kvCounts?: Map<string, number>): SchedulesResult {
     const current = this.schedules.read();
     if (current.kind === "ok") {
       const ids = new Set(current.config.jobs.map(job => job.id));
       this.state.prune(ids, this.now().getTime());
       this.deliveries.prune(ids);
-      this.kv.prune(ids); this.outputs.prune(ids);
+      const counts = this.kv.prune(ids);
+      if (kvCounts) for (const [id, count] of counts) kvCounts.set(id, count);
+      this.outputs.prune(ids);
       for (const record of this.deliveries.list()) {
         const state = this.state.get(record.jobId);
         if (this.state.isWritable() && state.lastRunId === record.runId &&
@@ -374,7 +378,8 @@ export class CronScheduler {
   clearJobKvDetailed(id: string): "ok" | "missing" | "invalid" | "state_invalid" {
     const found = this.getJob(id); if (found.kind !== "ok") return found.kind;
     if (!this.kv.isWritable()) return "state_invalid";
-    return this.kv.clear(found.job.id) ? "ok" : "state_invalid";
+    if (!this.kv.clear(found.job.id)) return "state_invalid";
+    return this.state.set(found.job.id, { lastKvError: undefined, lastKvErrorAt: undefined }) ? "ok" : "state_invalid";
   }
   ackIncident(id: string): boolean { return this.ackIncidentDetailed(id) === "ok"; }
   ackIncidentDetailed(id: string, expectedSignature?: string): "ok" | "missing" | "no_incident" | "stale" | "invalid" | "state_invalid" {
@@ -394,10 +399,10 @@ export class CronScheduler {
   }
   private busy(id: string): boolean { return this.running.has(id) || this.resending.has(id) || this.queue.some(r => r.job.id === id); }
   listJobs(): { enabled: boolean; configStatus: "ok" | "invalid"; jobs: CronJobView[] } {
-    const current = this.readSchedules();
-    return { enabled: this.config.cronEnabled, configStatus: current.kind, jobs: current.kind === "ok" ? current.config.jobs.map(j => this.view(j)) : [] };
+    const counts = new Map<string, number>(), current = this.readSchedules(counts);
+    return { enabled: this.config.cronEnabled, configStatus: current.kind, jobs: current.kind === "ok" ? current.config.jobs.map(j => this.view(j, counts.get(j.id) ?? 0)) : [] };
   }
-  private view(job: CronJob): CronJobView {
+  private view(job: CronJob, kvCount = this.kv.keyCount(job.id)): CronJobView {
     const state = this.state.get(job.id), now = this.now();
     const approved = this.state.isWritable() && state.approvedDigest === jobDigest(job);
     const completed = !!job.at && state.atCompletedValue === job.at, expired = !!job.at && !completed && now.getTime() - Date.parse(job.at) > AT_MISFIRE_GRACE_MS;
@@ -414,7 +419,7 @@ export class CronScheduler {
       : resendingEntry ? "resending" : queuedEntry ? "queued" : undefined;
     const activeStartedAt = runningEntry?.startedAt ?? resendingEntry?.startedAt ?? queuedEntry?.queuedAt;
     const activeElapsedMs = activeStartedAt === undefined ? undefined : Math.max(0, now.getTime() - Date.parse(activeStartedAt));
-    return { ...job, ...state, kvKeyCount: this.kv.keyCount(job.id), pendingDelivery: pending ? deliverySummary(pending) : undefined, approved, pendingApproval: job.enabled && !approved, running: this.running.has(job.id) || this.resending.has(job.id), queued: this.queue.some(r => r.job.id === job.id), completed, expired, nextRunAt: next?.toISOString(),
+    return { ...job, ...state, kvKeyCount: kvCount, pendingDelivery: pending ? deliverySummary(pending) : undefined, approved, pendingApproval: job.enabled && !approved, running: this.running.has(job.id) || this.resending.has(job.id), queued: this.queue.some(r => r.job.id === job.id), completed, expired, nextRunAt: next?.toISOString(),
       activeKind, activeStartedAt, activeElapsedMs };
   }
   getJob(id: string): { kind: "ok"; job: CronJobView } | { kind: "missing" | "invalid" } {
@@ -507,9 +512,16 @@ export class CronScheduler {
       result = { ...scriptResult(controller.signal.aborted ? "cancelled" : "error"), errorKind: preflightFailed ? "preflight" : "unknown" };
     }
     const execStatus = controller.signal.aborted ? "cancelled" : result.status;
+    let kvError: CronKvCommitError | undefined;
+    const kvState: Pick<CronJobState, "lastKvError" | "lastKvErrorAt"> = {};
     if (execStatus === "ok" || execStatus === "silent") {
-      if (preflightPatch) this.kv.applyPatch(job.id, preflightPatch);
-      for (const patch of result.kvPatches ?? []) this.kv.applyPatch(job.id, patch);
+      const patches = [...(preflightPatch ? [preflightPatch] : []), ...(result.kvPatches ?? [])];
+      const committed = this.kv.applyPatches(job.id, patches);
+      if (!committed.ok) { kvError = committed.reason; log("cron_kv_commit_failed"); }
+      // A run that did not update KV is not evidence that the failed cursor commit recovered.
+      if (!committed.ok || patches.length) {
+        kvState.lastKvError = kvError; kvState.lastKvErrorAt = kvError ? this.now().toISOString() : undefined;
+      }
       // Script-only health is not evidence that the backend's quota has recovered.
       if (agentRan && agentQuotaGeneration === this.quotaGeneration && this.state.getQuotaBackoff()) this.state.setQuotaBackoff(undefined);
       this.state.clearIncident(job.id);
@@ -539,18 +551,18 @@ export class CronScheduler {
       if (!suppressed) incident.lastNotifiedAt = time;
       this.state.set(job.id, { incident });
     }
-    this.state.set(job.id, { lastRunId: runId, lastFinishedAt: this.now().toISOString(), lastDurationMs: result.durationMs,
+    this.state.set(job.id, { ...kvState, lastRunId: runId, lastFinishedAt: this.now().toISOString(), lastDurationMs: result.durationMs,
       lastExecStatus: execStatus, lastDeliveryStatus: execStatus === "silent" || suppressed ? "silent" : execStatus === "cancelled" ? "cancelled" : "pending",
       lastStatus: execStatus, lastDeliveryAt: undefined });
     if (execStatus === "cancelled") { log("cron_run_cancelled"); return; }
     if (suppressed) { log("cron_incident_suppressed"); return; }
     if (execStatus === "silent") {
       // Retain any older undelivered result; a silent heartbeat is not a replacement.
-      try { await this.deliver(job, result, { source: run.source, sourceChatKey: run.sourceChatKey, signal: controller.signal, runId, mirrorToSession: job.mirrorToSession }); } catch { /* Best effort manual acknowledgement. */ }
+      try { await this.deliver(job, result, { source: run.source, sourceChatKey: run.sourceChatKey, signal: controller.signal, runId, mirrorToSession: job.mirrorToSession, kvError }); } catch { /* Best effort manual acknowledgement. */ }
       if (controller.signal.aborted) this.setDeliveryState(job.id, runId, { lastStatus: "cancelled" });
       log("cron_run_silent"); return;
     }
-    const record = createPendingDelivery(job, result, runId, run.source, this.now().getTime());
+    const record = { ...createPendingDelivery(job, result, runId, run.source, this.now().getTime()), kvError };
     await this.attemptDelivery(job, result, record, controller, run.source, run.sourceChatKey);
     const status = this.state.get(job.id).lastStatus;
     log(status === "ok" ? "cron_run_completed" : status === "timeout" ? "cron_run_timeout" : status === "cancelled" ? "cron_run_cancelled" : "cron_run_failed");
@@ -585,7 +597,7 @@ export class CronScheduler {
         // A stale resend must not present confirmation controls for a newer incident.
         incident: (record.execStatus === "error" || record.execStatus === "timeout") && this.state.get(job.id).lastRunId === record.runId
           ? this.state.get(job.id).incident : undefined,
-        mirrorToSession: job.mirrorToSession,
+        mirrorToSession: record.mirrorToSession === true, kvError: record.kvError,
         ...(source === "resend" ? { recoveryNotice: record.mayDuplicate ? "interrupted" as const : undefined,
           alreadyArchived: record.archived, textTruncated: record.textTruncated,
           preExtracted: { text: record.text, requests: record.files ?? [], truncated: record.filesTruncated ?? 0 } } : {}),
@@ -634,7 +646,7 @@ export class CronScheduler {
     // Persist the durable delivering fence synchronously before reporting "started" or consuming autoRetries.
     if (this.deliveries.get(fenced.jobId)?.runId !== fenced.runId || !this.deliveries.set(fenced)) return false;
     const controller = new AbortController();
-    const target = { ...job, name: fenced.jobName, chatId: fenced.chatId, threadId: fenced.threadId, cwd: fenced.cwd };
+    const target = { ...job, name: fenced.jobName, chatId: fenced.chatId, threadId: fenced.threadId, cwd: fenced.cwd, mirrorToSession: fenced.mirrorToSession === true };
     const result: IsolatedTaskResult = { status: fenced.execStatus, text: fenced.text, cwd: fenced.cwd, sessionId: fenced.sessionId, durationMs: 0 };
     const done = Promise.resolve().then(() => this.attemptDelivery(target, result, fenced, controller, "resend", undefined, true))
       .finally(() => { this.resending.delete(job.id); });

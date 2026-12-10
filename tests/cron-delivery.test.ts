@@ -551,3 +551,34 @@ test("saved text and preview preserve ZWJ compound emoji while stripping U+034F/
   t.after(() => scheduler.stop());
   assert.equal(scheduler.listJobs().jobs[0]!.lastDeliveryStatus, "uncertain");
 });
+
+
+for (const original of [false, true, undefined]) for (const mode of ["manual", "automatic"] as const)
+  for (const restart of original === undefined ? [true] : [false, true]) {
+    test(`resend mirror policy is frozen: original=${original}, ${mode}, restart=${restart}`, async t => {
+      const h = fixture(t), contexts: CronDeliveryContext[] = [], targets: CronJob[] = [];
+      const originalJob = { ...h.job, mirrorToSession: original };
+      fs.writeFileSync(resolve(h.cwd, "schedules.json"), JSON.stringify({ version: 1, jobs: [originalJob] }));
+      let runs = 0, success = false;
+      const manager = { runIsolatedTask: async () => { runs++; return h.result; } };
+      const deliver: CronDelivery = async (job, result, context) => {
+        contexts.push(context); targets.push(job);
+        context.onOutcome?.({ delivered: success, mayDuplicate: false, archived: false }); return result.status;
+      };
+      let scheduler = new CronScheduler(h.config, manager, deliver, { now: h.now });
+      t.after(() => scheduler.stop());
+      assert.equal(scheduler.triggerJob("daily"), "started"); await until(() => !scheduler.listJobs().jobs[0]!.running);
+      const data = JSON.parse(fs.readFileSync(h.file, "utf8"));
+      assert.equal(data.deliveries.daily.mirrorToSession, original === true);
+      if (original === undefined) { delete data.deliveries.daily.mirrorToSession; fs.writeFileSync(h.file, JSON.stringify(data)); }
+      fs.writeFileSync(resolve(h.cwd, "schedules.json"), JSON.stringify({ version: 1, jobs: [{ ...h.job, mirrorToSession: original !== true }] }));
+      if (restart) { await scheduler.stop(); scheduler = new CronScheduler(h.config, manager, deliver, { now: h.now }); }
+      success = true;
+      if (mode === "manual") assert.equal(scheduler.resendDelivery("daily"), "started");
+      else { h.advance(60_000); scheduler.tick(); }
+      await until(() => contexts.length === 2 && !scheduler.listJobs().jobs[0]!.running);
+      assert.equal(contexts[1]!.mirrorToSession, original === true);
+      assert.equal(targets[1]!.mirrorToSession, original === true);
+      assert.equal(runs, 1); assert.equal(scheduler.listJobs().jobs[0]!.pendingDelivery, undefined);
+    });
+  }

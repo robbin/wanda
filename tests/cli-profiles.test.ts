@@ -649,3 +649,25 @@ test("foreground instance appearing during service uninstall prevents profile de
   assert.equal((await h.cli(["profile", "remove", "writing", "--force", "--yes"])).code, 1);
   assert.equal(fs.existsSync(p.envFile), true); lock!.verify();
 });
+
+
+for (const form of ["absolute", "tilde", "relative"] as const) test(`profile remove probes custom ${form} STATE_FILE without acquiring it`, async t => {
+  const { acquireInstanceLock } = await import("../src/ops/instance-lock.js");
+  const h = fixture(t), external = resolve(form === "tilde" ? h.home : h.root, "external/state.json");
+  const value = form === "absolute" ? external : form === "tilde" ? "~/external/state.json" : "external/state.json";
+  const p = h.configure("writing", "STATE_FILE=" + value + "\n"), original = fs.readFileSync(p.envFile);
+  const lock = acquireInstanceLock(external); t.after(() => lock.release());
+  assert.equal((await h.cli(["profile", "remove", "writing", "--force", "--yes"])).code, 1);
+  assert.deepEqual(fs.readFileSync(p.envFile), original); lock.verify(); lock.release();
+  assert.equal((await h.cli(["profile", "remove", "writing", "--force", "--yes"])).code, 0);
+  assert.equal(fs.existsSync(dirname(external)), true);
+});
+test("custom state probe refuses unknown locks and never creates an absent external directory", async t => {
+  const h = fixture(t), external = resolve(h.root, "external/state.json"), p = h.configure("writing", "STATE_FILE=" + external + "\n");
+  fs.mkdirSync(dirname(external)); const lock = resolve(dirname(external), "wanda.lock"); fs.writeFileSync(lock, "{broken");
+  assert.equal((await h.cli(["profile", "remove", "writing", "--force", "--yes"])).code, 1);
+  assert.equal(fs.existsSync(p.envFile), true); assert.equal(fs.readFileSync(lock, "utf8"), "{broken");
+  fs.rmSync(dirname(external), { recursive: true });
+  assert.equal((await h.cli(["profile", "remove", "writing", "--force", "--yes"])).code, 0);
+  assert.equal(fs.existsSync(dirname(external)), false);
+});

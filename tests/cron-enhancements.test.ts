@@ -418,3 +418,80 @@ test("cancelled preflight never delivers or commits patches", async t => {
   await new Promise(resolve => setTimeout(resolve, 80)); assert.equal(h.scheduler.cancelJob("daily"), true); await h.idle();
   assert.equal(h.starts.length, 0); assert.equal(h.delivered.length, 0); assert.equal(h.scheduler.listJobs().jobs[0]!.lastExecStatus, "cancelled");
 });
+
+
+for (const status of ["ok", "silent"] as const) test(`whole-turn preflight and Agent KV patches roll back on budget failure (${status})`, async t => {
+  const h = fixture(t), kv = new CronKvStore(h.stateFile), logs: string[] = [];
+  const initial = { cursor: 10, ...Object.fromEntries(Array.from({ length: 62 }, (_, i) => ["k" + i, i])) };
+  kv.applyPatch("daily", { set: initial }); const before = readFileSync(kv.file);
+  const command = h.script('console.log(JSON.stringify({context:"continue",kvPatch:{set:{cursor:11,added:1}}}))');
+  h.put([{ ...basic, preflight: { command } }]);
+  h.response({ status, text: status === "ok" ? "done" : "[[NO_NOTIFY]]", kvPatches: [{ set: { overflow: 1 } }] });
+  t.mock.method(console, "log", (line: string) => logs.push(line));
+  await h.manual();
+  assert.equal(h.starts.length, 1); assert.equal(h.starts[0]!.kv!.cursor, 11);
+  assert.deepEqual(readFileSync(kv.file), before); assert.deepEqual(h.scheduler.getJobKv("daily"), initial);
+  const state = new CronStateStore(h.stateFile).get("daily");
+  assert.equal(state.lastKvError, "budget"); assert.equal(state.lastKvErrorAt, new Date(h.now()).toISOString());
+  assert.equal(state.lastExecStatus, status); assert.equal(h.delivered[0]!.context.kvError, "budget");
+  assert.equal(logs.filter(line => JSON.parse(line).event === "cron_kv_commit_failed").length, 1);
+  assert.match(safeLogs(logs.join("\n"), 100), /cron_kv_commit_failed/);
+  assert.equal(h.scheduler.listJobs().jobs[0]!.lastKvError, "budget");
+  h.response({ status, kvPatches: [{ del: ["k0"] }] }); await h.manual();
+  assert.equal(h.scheduler.getJobKv("daily").cursor, 11);
+  assert.equal(h.scheduler.listJobs().jobs[0]!.lastKvError, undefined);
+  assert.equal(new CronStateStore(h.stateFile).get("daily").lastKvErrorAt, undefined);
+  h.response({ status, kvPatches: [{ set: { extra1: 1, extra2: 2 } }] }); await h.manual();
+  assert.equal(h.scheduler.listJobs().jobs[0]!.lastKvError, "budget");
+  assert.equal(h.scheduler.clearJobKvDetailed("daily"), "ok");
+  assert.equal(new CronStateStore(h.stateFile).get("daily").lastKvError, undefined);
+});
+test("KV disk failure retains the cursor and is visible without replaying an accepted at task", async t => {
+  const h = fixture(t), kv = new CronKvStore(h.stateFile); kv.applyPatch("daily", { set: { cursor: 10 } });
+  const before = readFileSync(kv.file), rename = fs.renameSync;
+  h.put([{ id: "daily", at: new Date(h.now()).toISOString(), prompt: "one external effect" }]); h.approve();
+  h.response({ kvPatches: [{ set: { cursor: 11 } }, { set: { added: 1 } }] });
+  t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    if (String(to) === kv.file) throw new Error("injected disk failure"); return rename(from, to);
+  });
+  syncBuiltinESMExports(); t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  h.scheduler.tick(); await h.idle();
+  assert.deepEqual(readFileSync(kv.file), before); assert.deepEqual(h.scheduler.getJobKv("daily"), { cursor: 10 });
+  assert.equal(h.scheduler.listJobs().jobs[0]!.lastKvError, "state_invalid");
+  assert.equal(h.delivered[0]!.context.kvError, "state_invalid");
+  h.scheduler.tick(); await h.idle(); assert.equal(h.starts.length, 1);
+});
+test("50-job list reads one fresh KV snapshot, including external edits on the next request", t => {
+  const h = fixture(t), jobs = Array.from({ length: 50 }, (_, i) => ({ ...basic, id: "job" + i }));
+  h.put(jobs);
+  const kv = new CronKvStore(h.stateFile), values = Object.fromEntries(jobs.map((job, i) =>
+    [job.id, Object.fromEntries(Array.from({ length: i + 1 }, (_, n) => ["k" + n, n]))]));
+  writeFileSync(kv.file, JSON.stringify({ version: 1, jobs: values }) + "\n");
+  let opens = 0; const open = fs.openSync;
+  t.mock.method(fs, "openSync", ((path: fs.PathLike, flags: string | number, mode?: fs.Mode) => {
+    if (String(path) === kv.file) opens++; return open(path, flags, mode);
+  }) as typeof fs.openSync);
+  syncBuiltinESMExports(); t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  assert.deepEqual(h.scheduler.listJobs().jobs.map(j => j.kvKeyCount), jobs.map((_, i) => i + 1));
+  assert.equal(opens, 1);
+  values.job0!.external = 1; writeFileSync(kv.file, JSON.stringify({ version: 1, jobs: values }) + "\n");
+  opens = 0;
+  assert.deepEqual(h.scheduler.listJobs().jobs.map(j => j.kvKeyCount), jobs.map((_, i) => i === 0 ? 2 : i + 1));
+  assert.equal(opens, 1);
+  values.job0!.again = 2; writeFileSync(kv.file, JSON.stringify({ version: 1, jobs: values }) + "\n");
+  const one = h.scheduler.getJob("job0"); assert.equal(one.kind, "ok");
+  if (one.kind === "ok") assert.equal(one.job.kvKeyCount, 3);
+});
+
+
+test("a successful run without KV updates does not erase an unresolved cursor commit warning", async t => {
+  const h = fixture(t), kv = new CronKvStore(h.stateFile);
+  const initial = Object.fromEntries(Array.from({ length: 63 }, (_, i) => ["k" + i, i]));
+  kv.applyPatch("daily", { set: initial });
+  h.response({ kvPatches: [{ set: { first: 1 } }, { set: { second: 2 } }] }); await h.manual();
+  assert.equal(h.scheduler.listJobs().jobs[0]!.lastKvError, "budget");
+  h.response({ status: "ok", text: "no cursor update" }); await h.manual();
+  assert.equal(h.scheduler.listJobs().jobs[0]!.lastKvError, "budget");
+  h.response({ kvPatches: [{ set: { k0: 100 } }] }); await h.manual();
+  assert.equal(h.scheduler.listJobs().jobs[0]!.lastKvError, undefined);
+});

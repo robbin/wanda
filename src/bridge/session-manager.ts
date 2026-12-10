@@ -197,9 +197,6 @@ export class SessionManager {
       catch (error) { if (error instanceof StaleChatOperation || this.generation(chatKey) !== gen) return expired; throw error; }
     });
   }
-  private closeLateSession(id: string): void {
-    void this.client.closeSession(id, { timeoutMs: this.config.cancelTimeoutMs, resetOnTimeout: false }).catch(() => {});
-  }
   private deletingChats = new Map<string, number>();
   private sideRuns = new Map<string, SideRun>();
   private isFrontendClient(client: CompatibleAgentBackend): boolean { return client === (this.provider === "subscription" ? this.subscriptionClient : this.apiClient); }
@@ -796,47 +793,72 @@ export class SessionManager {
     await this.openSession(chatKey, r, cwd, gen, r.state.activeSessionId);
     this.checkGeneration(chatKey, gen);
   }
-  private async openSession(chatKey: string, r: Runtime, cwd: string, gen: number, sessionId?: string): Promise<void> {
+  private async openSession(chatKey: string, r: Runtime, cwd: string, gen: number, sessionId?: string, explicitResume = false): Promise<void> {
     this.checkGeneration(chatKey, gen);
     // Reserve synchronously before the RPC await: different chat queues may resume concurrently.
     if (sessionId) {
       if (this.isSessionInUse(chatKey, sessionId)) throw new UiError(UiErrorCode.SessionInUse);
       this.resumingSessions.set(sessionId, chatKey);
     }
+    const client = this.client;
+    // Detached candidate doubles as the pre-adoption snapshot. Never expose a tentative
+    // ID/options/metadata through r, even while replay awaits backend configuration.
+    const candidate: Runtime = { ...r, state: { ...r.state }, options: structuredClone(r.options),
+      contextUsage: r.contextUsage && { ...r.contextUsage }, availableCommands: new Map(r.availableCommands),
+      sessionAllowedPermissions: new Set(r.sessionAllowedPermissions), commandsWaiters: new Set() };
+    // Explicit /resume never re-injects first-turn instructions; lazy wake-up preserves them.
+    // Clear only the candidate so a failed resume retains the original retryable state.
+    if (explicitResume) delete candidate.state.sessionInstructionsPending;
     this.asyncOutput.resetSession(chatKey);
-    r.loaded = false;
-    this.clearMetadata(r); this.openingSessions++;
+    r.loaded = false; this.openingSessions++;
     try {
-      const session = sessionId ? await this.client.resumeSession(sessionId, cwd) : await this.client.newSession(cwd);
+      const session = sessionId ? await client.resumeSession(sessionId, cwd) : await client.newSession(cwd);
       try {
         this.checkGeneration(chatKey, gen);
-        await this.adopt(chatKey, r, session, cwd, !sessionId, gen);
-        this.checkGeneration(chatKey, gen);
+        if (this.isSessionInUse(chatKey, session.sessionId)) throw new UiError(UiErrorCode.SessionInUse);
+        this.resumingSessions.set(session.sessionId, chatKey);
+        await this.adopt(chatKey, r, candidate, session, cwd, !sessionId, gen);
       } catch (error) {
-        if (this.generation(chatKey) !== gen) this.closeLateSession(session.sessionId);
+        // The original binding was never changed: failed new stays unbound, failed
+        // resume retains its retryable ID. Do not release another chat's live handle.
+        r.loaded = false;
+        if (!this.isSessionInUse(chatKey, session.sessionId) && !this.isolatedRun(client, session.sessionId)) {
+          try { await client.closeSession(session.sessionId, { timeoutMs: this.config.cancelTimeoutMs, resetOnTimeout: false }); }
+          catch { /* Cleanup is scoped to this handle, never reset the shared backend. */ }
+        }
         throw error;
+      } finally {
+        this.earlyMetadata.delete(session.sessionId);
+        if (this.resumingSessions.get(session.sessionId) === chatKey) this.resumingSessions.delete(session.sessionId);
       }
     } finally {
-      if (sessionId) this.resumingSessions.delete(sessionId);
+      if (sessionId && this.resumingSessions.get(sessionId) === chatKey) this.resumingSessions.delete(sessionId);
       this.openingSessions--; if (!this.openingSessions) this.earlyMetadata.clear();
     }
   }
-  private async adopt(chatKey: string, r: Runtime, session: { sessionId: string; configOptions: AcpConfigOption[] }, cwd: string, isNew: boolean, gen: number): Promise<void> {
+  private async adopt(chatKey: string, r: Runtime, candidate: Runtime,
+    session: { sessionId: string; configOptions: AcpConfigOption[] }, cwd: string, isNew: boolean, gen: number): Promise<void> {
     this.checkGeneration(chatKey, gen);
-    r.state.activeSessionId = session.sessionId; r.state.activeSessionCwd = cwd; r.state.activeSessionProvider = this.provider;
-    r.state.activeSessionBackend = this.backendKind();
-    if (isNew && this.sessionInstructionsEnabled) r.state.sessionInstructionsPending = true;
-    r.options = session.configOptions; r.version++;
-    // Keep history replay gated until the entire open operation (including preferences) completes.
-    // Other loaded chats remain eligible while openingSessions is nonzero.
-    try {
-      await this.replay(r, chatKey, gen); this.checkGeneration(chatKey, gen);
-      for (const update of this.earlyMetadata.get(session.sessionId)?.values() ?? []) this.metadata(r, update);
-      this.earlyMetadata.delete(session.sessionId);
-      this.save(chatKey, r); r.loaded = true; r.idleMs = 0;
-      r.skillSnapshot = !isNew && this.sessionInstructionsEnabled ? snapshotBotSkills(this.memoryOptions()) : undefined;
-    }
-    catch (error) { r.loaded = false; throw error; }
+    const epoch = candidate.sessionEpoch;
+    this.clearMetadata(candidate);
+    candidate.state.activeSessionId = session.sessionId; candidate.state.activeSessionCwd = cwd; candidate.state.activeSessionProvider = this.provider;
+    candidate.state.activeSessionBackend = this.backendKind();
+    if (isNew && this.sessionInstructionsEnabled) candidate.state.sessionInstructionsPending = true;
+    candidate.options = session.configOptions; candidate.version++;
+    // Stage replay and early metadata; loaded chats remain eligible for normal updates.
+    await this.replay(candidate, chatKey, gen); this.checkGeneration(chatKey, gen);
+    if (this.runtimes.get(chatKey) !== r || r.sessionEpoch !== epoch) throw new StaleChatOperation();
+    for (const update of this.earlyMetadata.get(session.sessionId)?.values() ?? []) this.metadata(candidate, update);
+    candidate.skillSnapshot = !isNew && this.sessionInstructionsEnabled ? snapshotBotSkills(this.memoryOptions()) : undefined;
+    this.save(chatKey, candidate);
+    this.checkGeneration(chatKey, gen);
+    // Publish only session binding/metadata, not mutable turn/queue/input bookkeeping.
+    const keys = ["state", "options", "version", "compactFlushPending", "idleMs", "lastSkillNudgeAt", "lastSkillNudgeSkill",
+      "skillSnapshot", "skillSnapshotPending", "sessionEpoch", "instructionsInFlight", "contextWarnTier", "contextUsage",
+      "lastTurnUsage", "availableCommands", "commandsReady", "sessionAllowedPermissions", "consecutivePermissionDenies", "modeRevision"] as const;
+    Object.assign(r, Object.fromEntries(keys.map(key => [key, candidate[key]])));
+    r.loaded = true; r.idleMs = 0;
+    for (const done of [...r.commandsWaiters]) done();
   }
   private async replay(r: Runtime, chatKey: string, gen: number): Promise<void> {
     const model = this.provider === "gemini_api" ? r.state.apiPreferredModel ?? this.config.geminiFallbackModel ?? "gemini-4-neon" : r.state.preferredModel;
@@ -1242,7 +1264,7 @@ export class SessionManager {
       });
     });
   }
-  private async closeCurrent(chatKey: string, r: Runtime, gen: number): Promise<void> {
+  private async closeCurrent(chatKey: string, r: Runtime, gen: number, preserveBinding = false): Promise<void> {
     this.checkGeneration(chatKey, gen);
     this.clearQueue(chatKey, true);
     this.asyncOutput.flush(chatKey);
@@ -1252,11 +1274,12 @@ export class SessionManager {
     r.loaded = false; // Ignore late updates while session/close is in flight.
     this.invalidateApprovals(chatKey, { code: "closed" });
     this.invalidateQuestions(chatKey, { code: "closed" });
-    this.clearMetadata(r);
+    if (!preserveBinding) this.clearMetadata(r);
     if (r.state.activeSessionId && wasLoaded) {
       try { await this.client.closeSession(r.state.activeSessionId); } catch { /* already closed is idempotent */ }
     }
     this.checkGeneration(chatKey, gen);
+    if (preserveBinding) return; // Keep the original retryable binding until adoption commits.
     r.loaded = false; r.options = []; r.version++;
     delete r.state.activeSessionId; delete r.state.activeSessionCwd; delete r.state.activeSessionBackend; delete r.state.sessionInstructionsPending;
     this.save(chatKey, r);
@@ -1292,8 +1315,8 @@ export class SessionManager {
         throw new UiError(UiErrorCode.SessionInUse);
       const cwd = this.cwd(session.cwd ?? r.state.defaultCwd);
       await this.client.ensureConnected(); this.checkGeneration(chatKey, gen);
-      await this.closeCurrent(chatKey, r, gen); this.checkGeneration(chatKey, gen);
-      await this.openSession(chatKey, r, cwd, gen, session.sessionId);
+      await this.closeCurrent(chatKey, r, gen, true); this.checkGeneration(chatKey, gen);
+      await this.openSession(chatKey, r, cwd, gen, session.sessionId, true);
     }, undefined);
   }
   private async providerSessions(cwd: string): Promise<SessionInfo[]> {

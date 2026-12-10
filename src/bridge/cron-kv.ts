@@ -10,6 +10,8 @@ export const MAX_CRON_KV_KEYS = 64;
 export type KvScalar = string | number | boolean | null;
 export type KvValue = KvScalar | KvScalar[];
 export interface CronKvPatch { set?: Record<string, KvValue>; del?: string[] }
+export type CronKvCommitError = "budget" | "invalid" | "state_invalid";
+export type CronKvCommitResult = { ok: true } | { ok: false; reason: CronKvCommitError };
 type View = Record<string, KvValue>;
 const keyOK = (key: string) => /^[a-zA-Z0-9._:-]{1,64}$/.test(key) && !/\s/.test(key);
 const idOK = (id: string) => /^[a-z0-9](?:[a-z0-9_-]{0,46}[a-z0-9])?$/.test(id) && !/\s/.test(id);
@@ -89,7 +91,11 @@ export class CronKvStore {
     try { if (canonicalPath(this.file) === canonicalPath(stateFile)) throw new Error("state_collision"); this.refresh(); }
     catch { this.invalid(); }
   }
-  private invalid(): void { if (this.writable) log("cron_kv_state_invalid"); this.writable = false; this.jobs = {}; }
+  private invalid(preserveJobs = false): void {
+    if (this.writable) log("cron_kv_state_invalid");
+    this.writable = false;
+    if (!preserveJobs) this.jobs = {};
+  }
   private refresh(): boolean {
     if (!this.writable) return false;
     try { this.jobs = optionalStat(this.file) ? parseState(JSON.parse(readSafe(this.file, MAX_CRON_KV_BYTES).data.toString("utf8"))) : {}; return true; }
@@ -98,23 +104,36 @@ export class CronKvStore {
   isWritable(): boolean { return this.refresh(); }
   get(id: string): View { this.refresh(); return Object.hasOwn(this.jobs, id) ? structuredClone(this.jobs[id]!) : {}; }
   keyCount(id: string): number { return Object.keys(this.get(id)).length; }
-  applyPatch(id: string, patch: CronKvPatch): boolean {
-    if (!this.refresh() || !idOK(id) || this.activeIds && !this.activeIds.has(id)) return false;
-    const next = applyCronKvPatch(Object.hasOwn(this.jobs, id) ? this.jobs[id]! : {}, patch);
-    if (!next) return false;
+  applyPatch(id: string, patch: CronKvPatch): boolean { return this.applyPatches(id, [patch]).ok; }
+  /** One turn is a transaction: no patch becomes durable unless every patch fits. */
+  applyPatches(id: string, patches: readonly CronKvPatch[]): CronKvCommitResult {
+    if (!this.refresh()) return { ok: false, reason: "state_invalid" };
+    if (!idOK(id) || this.activeIds && !this.activeIds.has(id) || !Array.isArray(patches)) return { ok: false, reason: "invalid" };
+    let next = Object.hasOwn(this.jobs, id) ? this.jobs[id]! : {};
+    for (const input of patches) {
+      const patch = parseCronKvPatch(input);
+      if (!patch) return { ok: false, reason: "invalid" };
+      const merged = applyCronKvPatch(next, patch);
+      if (!merged) return { ok: false, reason: "budget" };
+      next = merged;
+    }
+    if (!patches.length) return { ok: true };
     const jobs = { ...this.jobs };
     if (Object.keys(next).length) put(jobs, id, next); else delete jobs[id];
-    return this.persist(jobs);
+    if (bytes({ version: 1, jobs }) + 1 > MAX_CRON_KV_BYTES) return { ok: false, reason: "budget" };
+    return this.persist(jobs) ? { ok: true } : { ok: false, reason: "state_invalid" };
   }
   clear(id: string): boolean {
     if (!this.refresh() || !idOK(id)) return false;
     const next = { ...this.jobs }; delete next[id]; return this.persist(next);
   }
-  prune(activeIds: Set<string>): void {
+  /** Counts belong to this read only; callers must not reuse them across requests. */
+  prune(activeIds: Set<string>): ReadonlyMap<string, number> {
     this.activeIds = new Set(activeIds);
-    if (!this.refresh()) return;
+    if (!this.refresh()) return new Map();
     const next = Object.fromEntries(Object.entries(this.jobs).filter(([id]) => activeIds.has(id)));
     if (Object.keys(next).length !== Object.keys(this.jobs).length) this.persist(next);
+    return new Map(Object.entries(this.jobs).map(([id, values]) => [id, Object.keys(values).length]));
   }
   private persist(jobs: Record<string, View>): boolean {
     if (!this.writable) return false;
@@ -124,7 +143,7 @@ export class CronKvStore {
       const current = optionalStat(this.file) ? readSafe(this.file, MAX_CRON_KV_BYTES) : undefined;
       if (current) parseState(JSON.parse(current.data.toString("utf8")));
       writePrivateJson(this.file, data, { stat: current?.stat }); this.jobs = jobs; return true;
-    } catch { this.invalid(); return false; }
+    } catch { this.invalid(true); return false; } // Retain the last validated cursor, never a partially merged view.
   }
 }
 

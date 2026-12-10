@@ -614,3 +614,37 @@ for (const locale of ["en", "zh"] as const) test("cron redacts credentials after
   assert.doesNotMatch(last(h), /delivery-secret|\u200b/);
   assert.equal(h.launches(), 0); assert.equal(existsSync(h.stateFile), false);
 });
+
+for (const locale of ["en", "zh"] as const) for (const status of ["ok", "silent"] as const)
+  test(`KV commit warning is bilingual in delivery and views, without scheduled silent noise: ${locale}/${status}`, async t => {
+    const h = mockTelegram(t, {}, "normal", { locale, languageCode: locale }), now = new Date("2026-01-01T00:00:00Z");
+    const definition = job(h, { cron: undefined, at: now.toISOString() }); config(h, [definition]);
+    const kv = new CronKvStore(h.stateFile), initial = { cursor: 10, ...Object.fromEntries(Array.from({ length: 62 }, (_, i) => ["k" + i, i])) };
+    assert.equal(kv.applyPatch("daily", { set: initial }), true); const before = readFileSync(kv.file);
+    let executions = 0;
+    const scheduler = new CronScheduler({ ...h.config, allowedIds: new Set([1]), cronEnabled: true, cronMaxConcurrency: 1 }, {
+      runIsolatedTask: async () => { executions++; return result(h, { status, text: status === "silent" ? "[[NO_NOTIFY]]" : "report",
+        kvPatches: [{ set: { cursor: 11, added: 1 } }, { set: { overflow: 2 } }] }); },
+    }, h.ui.deliverScheduledResult, { now: () => now });
+    t.after(() => scheduler.stop()); h.ui.setCronScheduler(scheduler);
+    assert.equal(scheduler.approveJob("daily", jobDigest(scheduler.listJobs().jobs[0]!)).kind, "ok");
+    scheduler.tick(); await until(() => !scheduler.listJobs().jobs[0]!.running);
+    assert.equal(executions, 1); assert.deepEqual(readFileSync(kv.file), before);
+    const warning = text(locale, "cronKvCommitFailed", { reason: text(locale, "cronKvErrorBudget") });
+    if (status === "silent") assert.equal(sends(h).length, 0);
+    else assert.ok(last(h).includes(warning));
+    scheduler.tick(); await new Promise(done => setImmediate(done)); assert.equal(executions, 1);
+    for (const command of ["/cron", "/cron show daily"]) {
+      await h.message(command); assert.ok(last(h).includes(warning));
+      assert.ok(last(h).includes(text(locale, "cronKvErrorAt", { time: now.toISOString() })));
+    }
+    if (status === "silent") {
+      await h.ui.deliverScheduledResult(definition, result(h, { status }), {
+        source: "manual", sourceChatKey: "1", signal: new AbortController().signal, kvError: "budget",
+      });
+      assert.ok(last(h).includes(warning)); assert.ok(last(h).includes(text(locale, "cronSilent", { name: "Daily" })));
+    }
+    await h.message("/cron kv-clear daily"); assert.equal(last(h), text(locale, "cronKvCleared", { id: "daily" }));
+    await h.message("/cron"); assert.ok(!last(h).includes(warning));
+    assert.equal(new CronStateStore(h.stateFile).get("daily").lastKvError, undefined);
+  });

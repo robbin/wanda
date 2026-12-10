@@ -687,3 +687,12 @@ test("Linux disable --now failure retains the unit, including ambiguous not-load
 test("Linux already absent service uninstalls idempotently after successful disable", async t => {
   const h = fixture(t, "linux"); assert.equal((await h.call("uninstall")).exitCode, 0); assert.equal(fs.existsSync(h.target), false);
 });
+
+
+test("macOS stop accepts unrelated launchctl labels with spaces and compares the entire label", async t => {
+  const h = fixture(t); fs.mkdirSync(dirname(h.target), { recursive: true }); fs.writeFileSync(h.target, "original");
+  h.deps.run = (_binary, args) => args[0] === "list" && args.length === 1
+    ? { code: 0, stdout: "PID\tStatus\tLabel\n42\t0\tThird Party App\n-\t0\tOther App " + h.label + "\n" }
+    : { code: 3, stdout: "" };
+  assert.equal((await h.call("uninstall")).exitCode, 0); assert.equal(fs.existsSync(h.target), false);
+});

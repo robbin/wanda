@@ -116,6 +116,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
     } finally { cronShows.delete(flight); }
   };
 
+  const kvErrorKeys = { budget: "cronKvErrorBudget", invalid: "cronKvErrorInvalid", state_invalid: "cronKvErrorStateInvalid" } as const;
   const deliverScheduledResult: CronDelivery = (job, result, context) => host.withShutdownSignal(context.signal, async signal => {
     let attempted = false, archived = !!context.alreadyArchived;
     const messageIds: number[] = [];
@@ -126,13 +127,14 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
     };
     if (signal.aborted) return outcome("cancelled");
     const chatKey = encodeChatKey(job.chatId, job.threadId), name = cronSafe(job.name);
+    const kvWarning = (key: string) => context.kvError ? "\n\n" + host.tr(key, "cronKvCommitFailed", { reason: host.tr(key, kvErrorKeys[context.kvError]) }) : "";
     if (host.isTopicDeleted(chatKey)) { log("topic_not_found"); return outcome("topic_not_found"); }
     const flight = { chatKey, invalidated: false, controller: new AbortController() }; cronShows.add(flight);
     signal = AbortSignal.any([signal, flight.controller.signal]);
     try {
       if (result.status === "silent") {
         if (context.source === "manual" && context.sourceChatKey) {
-          try { await host.ordered(context.sourceChatKey, () => host.send(context.sourceChatKey!, host.tr(context.sourceChatKey!, "cronSilent", { name }), undefined, signal), { signal }); }
+          try { await host.ordered(context.sourceChatKey, () => host.send(context.sourceChatKey!, host.tr(context.sourceChatKey!, "cronSilent", { name }) + kvWarning(context.sourceChatKey!), undefined, signal), { signal }); }
           catch (error) { checkAbort(signal); host.deliveryError(error); }
         }
         return outcome("silent");
@@ -148,7 +150,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
         if (result.status === "ok") {
           const { text: cleanText, requests, truncated } = context.preExtracted ?? extractOutboundFiles(redactSecrets(result.text));
           const body = recovery + "⏰ " + name + "\n\n" + (cleanText.trim() ? cleanText : requests.length > 0
-            ? host.tr(chatKey, "outboundCompleted", { count: requests.length }) : host.tr(chatKey, "cronEmptyOutput")) + truncation;
+            ? host.tr(chatKey, "outboundCompleted", { count: requests.length }) : host.tr(chatKey, "cronEmptyOutput")) + truncation + kvWarning(chatKey);
           for (const chunk of splitText(renderTables(redactSecrets(body)))) {
             if (flight.invalidated) return;
             await host.sendFormatted(chunk, async (text, mode) => {
@@ -240,6 +242,8 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
           last: job.lastRunAt ?? none, status: job.lastStatus ?? none, next, current,
         }) + history +
           (job.kvKeyCount > 0 ? "\n" + host.ct(ctx, "cronKvCount", { count: job.kvKeyCount }) : "") +
+          (job.lastKvError ? "\n" + host.ct(ctx, "cronKvCommitFailed", { reason: host.ct(ctx, kvErrorKeys[job.lastKvError]) }) +
+            "\n" + host.ct(ctx, "cronKvErrorAt", { time: job.lastKvErrorAt ?? none }) : "") +
           (job.incident ? "\n" + incidentDetails(job) : "") +
           (job.approved ? "" : "\n" + host.ct(ctx, "cronApprovalHint", { id: job.id })) +
           (job.pendingDelivery ? "\n" + host.ct(ctx, "cronPendingDelivery", { id: job.id,

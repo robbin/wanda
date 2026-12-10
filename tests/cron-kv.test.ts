@@ -154,3 +154,32 @@ test("KV extraction strips malformed and oversized directives without an arbitra
   assert.equal(result.text, ""); assert.equal(result.patches.length, 100); assert.equal(result.invalid, 0);
   assert.deepEqual(extractCronKvDirectives(""), { text: "", patches: [], invalid: 0 });
 });
+
+
+test("applyPatches commits ordered set/delete merges once and returns structured failures without partial writes", t => {
+  const { store } = fixture(t);
+  assert.equal(store.applyPatch("daily", { set: { cursor: 1, remove: true } }), true);
+  const persist = t.mock.method(store as unknown as { persist: typeof store["persist"] }, "persist");
+  assert.deepEqual(store.applyPatches("daily", [{ set: { cursor: 2, next: "first" } }, { del: ["remove", "next"], set: { cursor: 3 } }]), { ok: true });
+  assert.equal(persist.mock.callCount(), 1); assert.deepEqual(store.get("daily"), { cursor: 3 });
+  const full = Object.fromEntries(Array.from({ length: 63 }, (_, i) => ["k" + i, i]));
+  assert.equal(store.clear("daily"), true); assert.equal(store.applyPatch("daily", { set: full }), true);
+  persist.mock.resetCalls(); const before = fs.readFileSync(store.file);
+  assert.deepEqual(store.applyPatches("daily", [{ set: { added: 1 } }, { set: { overflow: 2 } }]), { ok: false, reason: "budget" });
+  assert.equal(persist.mock.callCount(), 0); assert.deepEqual(fs.readFileSync(store.file), before); assert.deepEqual(store.get("daily"), full);
+  assert.deepEqual(store.applyPatches("daily", [{ del: ["k0"] }, { set: { bad: {} } } as unknown as CronKvPatch]), { ok: false, reason: "invalid" });
+  assert.deepEqual(fs.readFileSync(store.file), before);
+});
+test("applyPatches rejects a cumulative job byte budget and total file budget atomically", t => {
+  const { store } = fixture(t), initial = { a: "x".repeat(4096), b: "x".repeat(4096) };
+  store.applyPatch("daily", { set: initial }); const before = fs.readFileSync(store.file);
+  assert.deepEqual(store.applyPatches("daily", [{ set: { c: "x".repeat(4096) } }, { set: { d: "x".repeat(4096) } }]), { ok: false, reason: "budget" });
+  assert.deepEqual(fs.readFileSync(store.file), before); assert.deepEqual(store.get("daily"), initial);
+  const set = { a: "x".repeat(4096), b: "x".repeat(4096), c: "x".repeat(4096), d: "x".repeat(3500) };
+  for (let i = 0; i < 30; i++) {
+    const previous = fs.readFileSync(store.file);
+    const result = store.applyPatches("job" + i, [{ set }]);
+    if (!result.ok) { assert.equal(result.reason, "budget"); assert.deepEqual(fs.readFileSync(store.file), previous); return; }
+  }
+  assert.fail("expected total budget rejection");
+});

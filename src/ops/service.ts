@@ -351,9 +351,9 @@ export async function runService(args: string[], deps = createDependencies()): P
       if (probe.code !== 0 && !launchdHasRunningPid(probe.stdout)) {
         const listing = call("launchctl", ["list"]);
         const rows = listing.stdout.trim().split(/\r?\n/);
+        const entries = rows.slice(1).map(row => /^(?:-|\d+)\s+-?\d+\s+(\S.*)$/.exec(row.trim()));
         if (listing.code === 0 && /^PID\s+Status\s+Label$/.test(rows[0] ?? "") &&
-          rows.slice(1).every(row => /^(?:-|\d+)\s+-?\d+\s+\S+$/.test(row.trim())) &&
-          !rows.slice(1).some(row => row.trim().split(/\s+/).at(-1) === label)) return;
+          entries.every(match => match !== null) && !entries.some(match => match?.[1] === label)) return;
       }
       fail("Service still loaded or stop status unknown; configuration retained.");
     };

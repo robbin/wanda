@@ -129,3 +129,102 @@ test("SessionManager Pi disables Gemini fallback even with a key; preserves erro
   const end = h.events.find(e => e.kind === "turn-end")!;
   assert.equal(end.kind, "turn-end"); if (end.kind === "turn-end") assert.equal(end.turn.failureKind, "rate_limited");
 });
+
+
+for (const operation of ["new", "resume"] as const) for (const failure of ["save", "replay"] as const) {
+  test(`Pi ${operation} adoption rolls back ${failure} failure and releases only its newly opened process`, async t => {
+    const h = piSetup(t);
+    await h.manager.prompt("2", "hold"); const other = h.manager.snapshot("2"), otherPid = h.launches[0]!.pid;
+    if (operation === "resume") {
+      await h.manager.ensureSession("1");
+      await h.manager.setConfig("1", "model", "provider-b/two");
+    } else h.store.set("1", { defaultCwd: h.cwd, preferredModel: "provider-b/two", updatedAt: new Date().toISOString() });
+    const before = h.manager.snapshot("1"), stored = h.store.get("1");
+    const set = h.store.set.bind(h.store), configure = h.client.setConfigOption.bind(h.client);
+    let failed = false;
+    if (failure === "save") t.mock.method(h.store, "set", (...[key, state]: Parameters<typeof set>) => {
+      if (key === "1" && state.activeSessionId && !failed) { failed = true; throw new Error("injected save failure"); }
+      return set(key, state);
+    });
+    else t.mock.method(h.client, "setConfigOption", async (...args: Parameters<typeof configure>) => {
+      if (!failed) { failed = true; throw new Error("injected replay failure"); }
+      return configure(...args);
+    });
+    await assert.rejects(operation === "new" ? h.manager.ensureSession("1") :
+      h.manager.resumeSession("1", { sessionId: before.state.activeSessionId!, cwd: h.cwd }), /injected/);
+    assert.equal(failed, true);
+    const after = h.manager.snapshot("1"), failedPid = h.launches.at(-1)!.pid;
+    assert.equal(after.loaded, false); assert.deepEqual(after.state, before.state);
+    assert.deepEqual(after.options, before.options); assert.equal(after.version, before.version);
+    assert.deepEqual(after.contextUsage, before.contextUsage); assert.deepEqual(after.availableCommandList, before.availableCommandList);
+    assert.deepEqual(h.store.get("1"), stored);
+    assert.ok(h.stops.some(stop => stop.pid === failedPid));
+    assert.throws(() => process.kill(failedPid!, 0), (error: unknown) => (error as NodeJS.ErrnoException).code === "ESRCH");
+    assert.ok(!h.stops.some(stop => stop.pid === otherPid));
+    assert.equal(h.manager.snapshot("2").state.activeSessionId, other.state.activeSessionId);
+    assert.equal(h.manager.snapshot("2").loaded, true); assert.ok(h.manager.snapshot("2").turn);
+    await h.manager.prompt("1", "retry immediately"); await until(() => !h.manager.snapshot("1").turn);
+    assert.equal(h.manager.snapshot("1").loaded, true);
+    if (operation === "resume") assert.equal(h.manager.snapshot("1").state.activeSessionId, before.state.activeSessionId);
+    await h.manager.cancel("2");
+  });
+}
+test("Pi deletion during replay never publishes a tentative binding and waits for handle release", async t => {
+  const h = piSetup(t); await h.manager.prompt("2", "hold");
+  h.store.set("1", { defaultCwd: h.cwd, preferredModel: "provider-b/two", updatedAt: new Date().toISOString() });
+  const before = h.manager.snapshot("1"), configure = h.client.setConfigOption.bind(h.client);
+  let entered = false, release!: () => void;
+  t.mock.method(h.client, "setConfigOption", async (...args: Parameters<typeof configure>) => {
+    if (!entered) { entered = true; await new Promise<void>(done => { release = done; }); }
+    return configure(...args);
+  });
+  const opening = h.manager.ensureSession("1"); await until(() => entered);
+  assert.deepEqual(h.manager.snapshot("1").state, before.state);
+  assert.deepEqual(h.manager.snapshot("1").options, before.options);
+  assert.equal(h.manager.snapshot("1").loaded, false);
+  const pid = h.launches.at(-1)!.pid, deleting = h.manager.deleteChat("1");
+  release(); await opening; await deleting;
+  assert.equal(h.store.get("1"), undefined); assert.equal(h.manager["runtimes"].has("1"), false);
+  assert.ok(h.stops.some(stop => stop.pid === pid)); assert.ok(h.manager.snapshot("2").turn);
+  await h.manager.prompt("1", "after deletion"); await until(() => !h.manager.snapshot("1").turn);
+  assert.equal(h.manager.snapshot("1").loaded, true); await h.manager.cancel("2");
+});
+test("Pi queued session switch after adoption failure does not inherit the failed binding", async t => {
+  const h = piSetup(t);
+  h.store.set("1", { defaultCwd: h.cwd, preferredModel: "provider-b/two", updatedAt: new Date().toISOString() });
+  const configure = h.client.setConfigOption.bind(h.client);
+  let entered = false, release!: () => void;
+  t.mock.method(h.client, "setConfigOption", async (...args: Parameters<typeof configure>) => {
+    if (!entered) { entered = true; await new Promise<void>(done => { release = done; }); throw new Error("injected"); }
+    return configure(...args);
+  });
+  const opening = assert.rejects(h.manager.ensureSession("1"), /injected/); await until(() => entered);
+  const pid = h.launches.at(-1)!.pid, switching = h.manager.newSession("1");
+  release(); await opening; await switching;
+  assert.ok(h.stops.some(stop => stop.pid === pid)); assert.equal(h.manager.snapshot("1").loaded, true);
+  await h.manager.prompt("1", "next"); await until(() => !h.manager.snapshot("1").turn);
+});
+test("Pi failed adoption never closes a returned ID already owned by a parallel chat", async t => {
+  const h = piSetup(t); await h.manager.prompt("2", "hold");
+  const other = h.manager.snapshot("2");
+  t.mock.method(h.client, "newSession", async () => ({ sessionId: other.state.activeSessionId!, configOptions: other.options }));
+  await assert.rejects(h.manager.ensureSession("1"), error => error instanceof UiError && error.code === UiErrorCode.SessionInUse);
+  assert.equal(h.stops.length, 0); assert.ok(h.manager.snapshot("2").turn); assert.equal(h.manager.snapshot("1").state.activeSessionId, undefined);
+  await h.manager.cancel("2");
+});
+
+
+test("Pi generation change during save closes the acquired handle before queued deletion", async t => {
+  const h = piSetup(t), set = h.store.set.bind(h.store);
+  let deletion: Promise<void> | undefined, changed = false;
+  t.mock.method(h.store, "set", (...[key, state]: Parameters<typeof set>) => {
+    set(key, state);
+    if (key === "1" && state.activeSessionId && !changed) { changed = true; deletion = h.manager.deleteChat("1"); }
+  });
+  await h.manager.ensureSession("1"); await deletion;
+  assert.equal(changed, true); assert.equal(h.store.get("1"), undefined);
+  assert.equal(h.manager["runtimes"].has("1"), false);
+  assert.ok(h.stops.some(stop => stop.pid === h.launches[0]!.pid));
+  await h.manager.prompt("1", "retry"); await until(() => !h.manager.snapshot("1").turn);
+  assert.equal(h.manager.snapshot("1").loaded, true);
+});

@@ -27,7 +27,8 @@ const recordSchema = z.object({
   chatId: z.number().int().positive().safe(), threadId: z.number().int().positive().safe().optional(),
   cwd: z.string().min(1).max(4096), sessionId: z.string().max(1024).optional(),
   text: z.string().refine(value => value.isWellFormed() && Buffer.byteLength(value) <= MAX_CRON_DELIVERY_TEXT_BYTES),
-  textTruncated: z.boolean().optional(),
+  textTruncated: z.boolean().optional(), mirrorToSession: z.boolean().optional(),
+  kvError: z.enum(["budget", "invalid", "state_invalid"]).optional(),
   files: z.array(z.object({ rawPath: z.string().min(1).max(4096), caption: z.string().max(1024).optional() }).strict()).max(10).optional(),
   filesTruncated: z.number().int().nonnegative().safe().optional(),
 }).strict().refine(r => Date.parse(r.expiresAt) > Date.parse(r.createdAt) && Date.parse(r.expiresAt) - Date.parse(r.createdAt) <= CRON_DELIVERY_TTL_MS);
@@ -64,7 +65,7 @@ export function createPendingDelivery(job: CronJob, result: IsolatedTaskResult, 
   return { runId, jobId: job.id, jobName: job.name, source, execStatus: result.status,
     deliveryStatus: "pending", mayDuplicate: false, archived: false, createdAt: new Date(nowMs).toISOString(),
     expiresAt: new Date(nowMs + CRON_DELIVERY_TTL_MS).toISOString(), attempts: 0, autoRetries: 0,
-    chatId: job.chatId, threadId: job.threadId, cwd: result.cwd,
+    chatId: job.chatId, threadId: job.threadId, cwd: result.cwd, mirrorToSession: job.mirrorToSession === true,
     sessionId: result.sessionId && result.sessionId.length <= 1024 ? result.sessionId : undefined, text,
     textTruncated: text.length !== clean.length, files, filesTruncated: extracted.truncated + extracted.requests.length - files.length };
 }

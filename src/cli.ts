@@ -377,7 +377,8 @@ async function runProfiles(args: string[], ctx: CliContext): Promise<number> {
   // realpath equality + ancestor lstat ensure deletion cannot escape the physical profiles root.
   if (fs.realpathSync(profile.profileDir) !== resolve(fs.realpathSync(resolve(wandaHome, "profiles")), name))
     throw new ProfileError("Unsafe profile removal path.");
-  try { readProfileEnv(profile, { secrets: ctx.secrets }); } catch { /* Removal does not need readable credentials. */ }
+  let removalEnv: NodeJS.ProcessEnv | undefined;
+  try { removalEnv = readProfileEnv(profile, { secrets: ctx.secrets }); } catch { /* Removal does not need readable credentials. */ }
   const installed = profileServiceInstalled(profile);
   if (installed && !flags.includes("--force")) throw new ProfileError(`User service installed; run wanda -p ${name} uninstall first or use --force.`);
   if (!flags.includes("--yes") && !flags.includes("-y")) {
@@ -392,6 +393,16 @@ async function runProfiles(args: string[], ctx: CliContext): Promise<number> {
     if (result.exitCode) return result.exitCode;
   }
   verify();
+  // Custom state may live outside the profile: inspect only, never mkdir/acquire there.
+  const customState = removalEnv?.STATE_FILE?.trim();
+  if (customState) {
+    const paths = customState.startsWith("~") ? [expandPath(customState, ctx.home)]
+      : [resolve(ctx.appRoot, customState), resolve(ctx.cwd, customState)];
+    for (const path of new Set(paths)) if (path !== profile.stateFile) {
+      const status = inspectInstanceLock(path);
+      if (status === "occupied" || status === "unknown") throw new ProfileError("Custom profile state is running or its instance lock is unsafe; data retained.");
+    }
+  }
   // Hold the same exclusion as foreground/daemon startup across the deletion window.
   const status = inspectInstanceLock(profile.stateFile);
   if (status === "occupied" || status === "unknown") throw new ProfileError("Profile is running or its instance lock is unsafe; data retained.");
