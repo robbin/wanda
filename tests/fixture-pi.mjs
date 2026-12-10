@@ -12,7 +12,7 @@ const file = sessionFile ?? (!args.includes("--no-session") ? resolve(flag("--se
 if (file && !sessionFile) writeFileSync(file, JSON.stringify({ type: "session", version: 3, id: sessionId, cwd: process.cwd(), timestamp: new Date().toISOString() }) + "\n", { mode: 0o600 });
 const output = frame => process.stdout.write(JSON.stringify(frame) + "\n");
 const response = (req, data) => output({ type: "response", id: req.id, command: req.type, success: true, ...(data === undefined ? {} : { data }) });
-const error = req => output({ type: "response", id: req.id, command: req.type, success: false, error: "429 secret=FAKE_PRIVATE_BODY" });
+const error = (req, message = "429 secret=FAKE_PRIVATE_BODY") => output({ type: "response", id: req.id, command: req.type, success: false, error: message });
 let active = false, thinking = args.includes("--thinking") ? flag("--thinking") : "medium";
 let model = { provider: "provider-a", id: "model/one", name: "Model One", contextWindow: 10000 };
 let used = 1200, pendingUi = new Set(), worker;
@@ -42,6 +42,9 @@ function reply(req) {
       contextUsage: { tokens: used, contextWindow: model.contextWindow, percent: used === null ? null : used / model.contextWindow * 100 } });
   }
   if (req.type === "compact") {
+    if (mode === "compact-too-small") return error(req, "Nothing to compact (session too small)");
+    if (mode === "compact-already") return error(req, "Already compacted");
+    if (mode === "compact-error") return error(req, "unexpected backend error");
     used = mode === "compact-stats-null" ? null : mode === "compact-stats-zero" ? 0 : 200;
     return response(req, { summary: "Short summary secret=PRIVATE", tokensBefore: 1200, estimatedTokensAfter: 175 });
   }

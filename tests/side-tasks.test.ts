@@ -142,4 +142,23 @@ for (const kind of ["agy", "pi"] as const) {
     h.prompts[3]!.resolve({ stopReason: "end_turn" });
     await freshAsk;
   });
+  test(`${kind}: background inherits live session mode and leaves unset mode to backend default`, async t => {
+    const h = busySetup(t, kind);
+    h.manager.startBackgroundTask("1", "inherit backend default");
+    await until(() => h.prompts.length === 1);
+    assert.equal((h.sessions[0]!.options as { approvalMode?: string }).approvalMode, undefined);
+    h.prompts[0]!.resolve({ stopReason: "end_turn" });
+    await until(() => !h.manager.listBackgroundTasks("1").length);
+    const liveOptions = [{ id: "mode", name: "Approval mode", type: "select" as const, currentValue: "auto", options: [{ value: "default", name: "default" }, { value: "auto", name: "auto" }] }];
+    t.mock.method(h.client, "newSession", async (_cwd: string, options?: Record<string, unknown>) => {
+      h.sessions.push({ id: `s${h.sessions.length + 1}`, options });
+      return { sessionId: `s${h.sessions.length}`, configOptions: liveOptions };
+    });
+    await h.manager.newSession("2");
+    h.manager.startBackgroundTask("2", "inherit live auto");
+    await until(() => h.prompts.length === 2);
+    assert.equal((h.sessions.at(-1)!.options as { approvalMode?: string }).approvalMode, "auto");
+    h.prompts[1]!.resolve({ stopReason: "end_turn" });
+    await until(() => !h.manager.listBackgroundTasks("2").length);
+  });
 }

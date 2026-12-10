@@ -39,5 +39,5 @@ export function busySetup(t: TestContext, kind: "agy" | "pi" = "agy") {
   return { manager, client, store, cwd, root, stateFile, events, prompts, closed, cancelled, compacts, steers, sessions, permissions,
     update: (id: string, u: SessionUpdate) => updates.forEach(f => f(id, u)),
     permission: (r: PermissionRequest) => requests.forEach(f => f(r)),
-    disconnect: (id?: string) => disconnects.forEach(f => f("test", id)) };
+    disconnect: (id?: string, reason = "test") => disconnects.forEach(f => f(reason, id)) };
 }

@@ -76,3 +76,28 @@ for (const kind of ["agy", "pi"] as const) {
     else assert.equal(h.prompts[0]!.text, "/compact keep API decisions");
   });
 }
+test("pi: skipped /compact shows friendly status without pausing queue, and Pi errors never reference agy", async t => {
+  const h = uiSetup(t, "pi");
+  await h.manager.resumeSession("1:7", { sessionId: "existing", cwd: h.cwd });
+  let skipped: "nothing_to_compact" | "already_compacted" = "nothing_to_compact";
+  h.client.compact = async () => ({ skippedReason: skipped });
+  await h.message("/compact --skip-flush");
+  assert.ok(h.calls.some(c => String(c.payload.text).includes("Nothing to compact")));
+  assert.equal(h.manager.listQueue("1:7").paused, false);
+  skipped = "already_compacted";
+  await h.message("/compact --skip-flush");
+  assert.ok(h.calls.some(c => String(c.payload.text).includes("just compacted")));
+  h.client.compact = async () => { throw new Error("unexpected"); };
+  await h.message("/compact --skip-flush");
+  const errorText = String(h.calls.at(-1)?.payload.text ?? "");
+  assert.match(errorText, /Pi configuration/);
+  assert.doesNotMatch(errorText, /agy/i);
+  for (const reason of ["authentication_required", "pipe_closed"]) {
+    const before = h.calls.length;
+    h.disconnect(undefined, reason);
+    await until(() => h.calls.length > before);
+    const noticeText = String(h.calls.at(-1)?.payload.text ?? "");
+    assert.match(noticeText, /Pi/);
+    assert.doesNotMatch(noticeText, /agy/i);
+  }
+});

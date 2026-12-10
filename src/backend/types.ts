@@ -40,7 +40,7 @@ export type SteerResult =
   | { status: "delivered"; disposition: "queued" | "handled" | "started"; rpcId?: RpcId; promise?: Promise<PromptResult> }
   | { status: "not_delivered"; reason: string }
   | { status: "possibly_delivered"; reason: string };
-export interface CompactResult { summary?: string; tokensBefore?: number; estimatedTokensAfter?: number }
+export interface CompactResult { summary?: string; tokensBefore?: number; estimatedTokensAfter?: number; skippedReason?: "nothing_to_compact" | "already_compacted" }
 export interface SessionUsageStats {
   sessionFile?: string; sessionId: string;
   userMessages: number; assistantMessages: number; toolCalls: number; toolResults: number; totalMessages: number;

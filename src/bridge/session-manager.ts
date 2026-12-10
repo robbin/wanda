@@ -144,7 +144,7 @@ function boundedTaskReference(text: string, maxBytes: number): string {
   while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
   return bytes.subarray(0, end).toString("utf8") + marker;
 }
-function scheduledTaskReferences(options: IsolatedTaskOptions): string {
+function scheduledTaskReferences(options: Pick<IsolatedTaskOptions, "kv" | "preflightContext" | "upstreamContexts">): string {
   const sections: string[] = [];
   const kvHint = options.kv !== undefined
     ? "\nTo update only this task's KV state, emit a standalone line: [[cron-kv: {\"set\":{...},\"del\":[...]}]]" : "";
@@ -1520,7 +1520,11 @@ export class SessionManager {
     const run: SideRun = { kind, info, controller: new AbortController() };
     // Reserve capacity before the first await (including session/new).
     this.sideRuns.set(id, run);
-    const mode = kind === "btw" ? "plan" : ["full", "auto", "accept-edits", "default", "plan"].includes(state.preferredMode ?? "") ? state.preferredMode as IsolatedTaskOptions["mode"] : "default";
+    const liveMode = r.options.find(o => o.id === "mode")?.currentValue;
+    const inheritedMode = state.preferredMode ?? liveMode;
+    const mode = kind === "btw" ? "plan"
+      : ["full", "auto", "accept-edits", "default", "plan"].includes(inheritedMode ?? "")
+        ? inheritedMode as IsolatedTaskOptions["mode"] : undefined;
     const model = this.provider === "gemini_api" ? state.apiPreferredModel ?? this.config.geminiFallbackModel : state.preferredModel;
     const effort = this.provider === "gemini_api" ? state.apiPreferredEffort ?? this.config.geminiFallbackEffort : state.preferredEffort;
     const sideSessionId = this.ownsSession(r) ? state.activeSessionId : undefined;
@@ -1568,7 +1572,7 @@ export class SessionManager {
       throw new Error("invalid_output_limit");
     return this.runEphemeralSession(options, this.subscriptionClient);
   }
-  private runEphemeralSession(options: IsolatedTaskOptions, client: CompatibleAgentBackend,
+  private runEphemeralSession(options: Omit<IsolatedTaskOptions, "mode"> & { mode?: IsolatedTaskOptions["mode"] }, client: CompatibleAgentBackend,
     side?: { kind: "btw" | "bg"; info: BackgroundTaskInfo; context?: string }): Promise<IsolatedTaskResult> {
     const started = Date.now();
     let status: IsolatedTaskResult["status"] = "ok", sessionId: string | undefined, cwd = options.cwd;
@@ -1651,7 +1655,7 @@ export class SessionManager {
           const option = configOptions.find(o => o.id === id);
           const target = side?.kind === "btw" && id === "mode" && option && !option.options.some(o => o.value === "plan") ? "default" : value;
           if (side?.kind === "btw" && id === "mode" && option && !option.options.some(o => o.value === target)) throw new Error("readonly_mode_unavailable");
-          if (target && option?.options.some(o => o.value === target)) {
+          if (target && option && option.currentValue !== target && option.options.some(o => o.value === target)) {
             configOptions = await client.setConfigOption(sessionId, id!, target, rpcOptions); check();
           }
         }

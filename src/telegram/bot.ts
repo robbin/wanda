@@ -173,6 +173,9 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   };
   const sendPlainChunks = (chatKey: string, text: string, keyboard?: InlineKeyboard, signal?: AbortSignal) => sendChunks(chatKey, text, keyboard, splitPlainText, signal);
   const reply = (ctx: Context, text: string, keyboard?: InlineKeyboard) => sendChunks(key(ctx), text, keyboard);
+  const genericErrorKey = () => manager.backendKind() === "pi" ? "piGenericError" as const : "genericError" as const;
+  const noticeKey = (code: MessageKey): MessageKey => manager.backendKind() !== "pi" ? code
+    : code === "authNotice" ? "piAuthNotice" : code === "resetNotice" ? "piResetNotice" : code;
   const safe = (handler: (ctx: Context) => Promise<unknown>) => async (ctx: Context) => {
     try { await handler(ctx); }
     catch (error) {
@@ -182,7 +185,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       // Error messages are never trusted, including ones that resemble former Chinese UI prefixes.
       const locale = resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx)));
       const message = error instanceof UiError || error instanceof AttachmentError
-        ? formatUiError(error.code, locale) : t(locale, "genericError");
+        ? formatUiError(error.code, locale, manager.backendKind()) : t(locale, genericErrorKey());
       try { await reply(ctx, message); } catch (error) { log(isThreadNotFoundError(error) ? "topic_not_found" : "telegram_error"); }
     }
   };
@@ -275,7 +278,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       if (isThreadNotFoundError(error)) { log("topic_not_found"); return; }
       log("telegram_error");
       try { await send(chatKey, error instanceof UiError || error instanceof AttachmentError
-        ? formatUiError(error.code, manager.locale(chatKey)) : tr(chatKey, "genericError")); }
+        ? formatUiError(error.code, manager.locale(chatKey), manager.backendKind()) : tr(chatKey, genericErrorKey())); }
       catch (error) { log(isThreadNotFoundError(error) ? "topic_not_found" : "telegram_error"); }
     });
     inboundJobs.set(chatKey, job);
@@ -303,7 +306,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       } catch (error) {
         if (cancelled()) return;
         log("telegram_error");
-        try { await send(chatKey, error instanceof AttachmentError ? formatUiError(error.code, manager.locale(chatKey)) : tr(chatKey, "genericError")); }
+        try { await send(chatKey, error instanceof AttachmentError ? formatUiError(error.code, manager.locale(chatKey), manager.backendKind()) : tr(chatKey, genericErrorKey())); }
         catch (error) {
           if (isThreadNotFoundError(error)) throw error; // Let inboundOrdered stop this batch without another notice.
           log("telegram_error");
@@ -525,7 +528,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
         } finally { skillsUi.releaseFlight(flight); }
       }); return;
     }
-    if (e.kind === "notice") { deliver(() => ordered(e.chatKey, () => send(e.chatKey, tr(e.chatKey, e.code, e.values)))); return; }
+    if (e.kind === "notice") { deliver(() => ordered(e.chatKey, () => send(e.chatKey, tr(e.chatKey, noticeKey(e.code), e.values)))); return; }
     if (e.kind === "approval") {
       deliver(() => ordered(e.chatKey, async () => {
         const a = e.approval;
@@ -701,7 +704,9 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     await flushInbound(key(ctx));
     const arg = argument(ctx), skip = /^--(?:skip-flush|no-flush)(?:\s|$)/.exec(arg);
     const result = await manager.compact(key(ctx), (skip ? arg.slice(skip[0].length).trim() : arg) || undefined, { skipFlush: !!skip });
-    if (result) await reply(ctx, ct(ctx, "compactDone") +
+    if (result?.skippedReason === "nothing_to_compact") await reply(ctx, ct(ctx, "compactNothingToCompact"));
+    else if (result?.skippedReason === "already_compacted") await reply(ctx, ct(ctx, "compactAlreadyCompacted"));
+    else if (result) await reply(ctx, ct(ctx, "compactDone") +
       (result.tokensBefore !== undefined || result.estimatedTokensAfter !== undefined ? "\n" + ct(ctx, "compactTokens", {
         before: result.tokensBefore ?? "?", after: result.estimatedTokensAfter ?? "?",
       }) : ""));

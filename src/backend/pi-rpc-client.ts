@@ -74,7 +74,7 @@ class DeliveryError extends Error {
 }
 interface Pending {
   sent: boolean; resolve(value: unknown): void; reject(error: Error): void; cleanup(): void;
-  accept?: (data: unknown) => void;
+  accept?: (data: unknown) => void; mapError?: (error: string) => unknown;
 }
 interface Turn {
   rpcId: number; promise: Promise<PromptResult>; resolve(result: PromptResult): void; reject(error: Error): void;
@@ -234,13 +234,13 @@ export class PiRpcClient implements AgentBackend {
     }));
     p.writes = job.catch(() => {}); return job;
   }
-  private request(p: ProcessSession, type: string, body: Record<string, unknown> = {}, options: AcpCallOptions = {}, accept?: Pending["accept"], rpcId = this.nextId++) {
+  private request(p: ProcessSession, type: string, body: Record<string, unknown> = {}, options: AcpCallOptions = {}, accept?: Pending["accept"], rpcId = this.nextId++, mapError?: Pending["mapError"]) {
     const id = String(rpcId);
     const promise = new Promise<unknown>((resolve, reject) => {
       if (options.signal?.aborted) { reject(new DeliveryError(false, "rpc_aborted")); return; }
       if (!p.alive || p.pending.size >= 256) { reject(new DeliveryError(false, "backend_unavailable")); return; }
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const pending: Pending = { sent: false, resolve, reject, accept,
+      const pending: Pending = { sent: false, resolve, reject, accept, mapError,
         cleanup: () => { clearTimeout(timer); options.signal?.removeEventListener("abort", abort); } };
       const abandon = (reason: string) => {
         if (!p.pending.delete(id)) return;
@@ -269,7 +269,13 @@ export class PiRpcClient implements AgentBackend {
       if (!pending) return;
       if (typeof frame.success !== "boolean") throw new Error("invalid_response");
       p.pending.delete(id); pending.cleanup();
-      if (!frame.success) { pending.reject(new BackendRpcError(-32000, backendErrorKind(typeof frame.error === "string" ? frame.error : ""))); return; }
+      if (!frame.success) {
+        const raw = typeof frame.error === "string" ? frame.error : "";
+        const mapped = pending.mapError?.(raw);
+        if (mapped !== undefined) { pending.resolve(mapped); return; }
+        pending.reject(new BackendRpcError(-32000, backendErrorKind(raw)));
+        return;
+      }
       try { pending.accept?.(frame.data); pending.resolve(frame.data); }
       catch { pending.reject(new DeliveryError(true, "invalid_protocol")); this.fail(p, "invalid_protocol"); }
       return;
@@ -495,8 +501,15 @@ export class PiRpcClient implements AgentBackend {
   async compact(sessionId: string, instructions?: string, options?: AcpCallOptions): Promise<CompactResult> {
     const p = this.get(sessionId);
     if (p.turn) throw new Error("pi_session_busy");
+    const raw = await this.request(p, "compact", instructions ? { customInstructions: instructions } : {}, options, undefined, undefined, error => {
+      if (/already compacted/i.test(error)) return { skippedReason: "already_compacted" as const };
+      if (/nothing to compact|session too small/i.test(error)) return { skippedReason: "nothing_to_compact" as const };
+      return undefined;
+    }).promise;
+    const skipped = record(raw).skippedReason;
+    if (skipped === "already_compacted" || skipped === "nothing_to_compact") return { skippedReason: skipped };
     const result = z.object({ summary: z.string().optional(), tokensBefore: number.optional(), estimatedTokensAfter: number.optional() })
-      .parse(await this.request(p, "compact", instructions ? { customInstructions: instructions } : {}, options).promise);
+      .parse(raw);
     let estimatedTokensAfter = result.estimatedTokensAfter;
     try { estimatedTokensAfter = (await this.getSessionStats(sessionId, options)).contextUsage?.tokens ?? result.estimatedTokensAfter; }
     catch { /* Compaction succeeded even if the optional fresh usage is unavailable. */ }

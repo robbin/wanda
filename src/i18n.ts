@@ -62,6 +62,8 @@ const en = {
   steerUncertain: "Delivery could not be confirmed. Do not resend automatically; check the conversation first.",
   compactBusy: "A task is running. Wait for it to finish or use /cancel before /compact.",
   compactDone: "Context compacted.",
+  compactNothingToCompact: "Nothing to compact — the current conversation is still short.",
+  compactAlreadyCompacted: "This conversation was just compacted; nothing new to compact.",
   compactTokens: "Tokens: {before} → {after} (estimated)",
   modelFilterHint: "Showing up to 20 models. Use /model <keyword> to narrow the list.",
   piProviderUnsupported: "Pi does not support agy's Gemini API fallback. Use /model to select a provider/model configured in Pi.",
@@ -218,6 +220,7 @@ const en = {
   uploadFailed: "Could not save the file. Check the working directory and send it again.",
   stopping: "The service is shutting down.",
   genericError: 'Operation failed. Check /status and try again. For authentication issues, run "agy" or "agy acp --login" in your host terminal.',
+  piGenericError: "Operation failed. Check /status and try again. For model or authentication issues, check your Pi configuration and credentials on the host.",
   attachmentTooLarge: "The file exceeds 10MB. Compress or split it and try again.",
   attachmentDownloadFailed: "Could not download the attachment. Please send it again later.",
   sendUsage: "Usage: /send <path> [| caption]",
@@ -359,8 +362,10 @@ const en = {
   stallContinuing: "Starting deduplicated automatic continuation {attempt}/{max}; completed actions must not be repeated.",
   stallAborted: "Auto-recovery did not meet safe continuation conditions and was aborted. Check the current state and continue manually.",
   authNotice: 'Authentication required. Run "agy" or "agy acp --login" in your host terminal. Login links will not be forwarded.',
+  piAuthNotice: "Authentication required. Check your Pi provider credentials on the host. Login links will not be forwarded.",
   cancelTimeoutNotice: "Cancellation timed out. The backend was forcibly reset. Send another message to restore the session.",
   resetNotice: 'Backend connection reset. Send another message to restore the session. For authentication issues, run "agy" or "agy acp --login" in your host terminal.',
+  piResetNotice: "Backend connection reset. Send another message to restore the session. For authentication issues, check your Pi configuration and credentials on the host.",
   answerLength: "The answer length does not meet the form requirements. Please try again.",
   processing: "Processing…", cancellingProgress: "Canceling…", waitingQuestion: "Waiting for an answer…", waitingApproval: "Waiting for permission approval…", thinking: "Thinking…",
   tool: "Tool", toolProgress: "Running tool: {title} ({status})", toolPending: "pending", toolRunning: "running",
@@ -416,6 +421,8 @@ const zh: Record<MessageKey, string> = {
   steerUncertain: "无法确认插话是否送达。请先检查对话，不要自动重复发送。",
   compactBusy: "任务仍在运行，请等待结束或先 /cancel，再 /compact。",
   compactDone: "已压缩上下文。",
+  compactNothingToCompact: "当前会话上下文还较短，暂无需压缩。",
+  compactAlreadyCompacted: "当前会话刚刚已经压缩过，暂无新增内容可压。",
   compactTokens: "Tokens：{before} → {after}（估算）",
   modelFilterHint: "最多展示 20 个模型，请用 /model <关键词> 缩小范围。",
   piProviderUnsupported: "Pi 不支持 agy 的 Gemini API 回退。请用 /model 选择已在 Pi 中配置的供应商／模型。",
@@ -551,6 +558,7 @@ const zh: Record<MessageKey, string> = {
   cancelingError: "正在取消，请稍后再发送", unsupportedOption: "当前配置不支持该选项，请重新打开菜单", sessionsRequired: "请先用 /sessions 获取列表",
   sessionNotUnique: "会话 ID 不存在或前缀不唯一", sessionInUse: "该会话已在其他聊天或话题中使用", uploadFailed: "文件保存失败，请检查工作目录后重新发送。", stopping: "服务正在停止",
   genericError: "操作失败，请用 /status 检查状态并重试；认证问题请在宿主机终端运行 agy 或 agy acp --login。",
+  piGenericError: "操作失败，请用 /status 检查状态并重试；若为模型或认证问题，请在宿主机检查 Pi 配置与凭据。",
   attachmentTooLarge: "文件超过 10MB，请压缩或拆分后重试。", attachmentDownloadFailed: "附件下载失败，请稍后重新发送。",
   topicUsage: "用法：/topic <名称> 或 /topic new <名称>；/topic rename <新名称>；/topic delete [force]（重命名/删除须在话题内使用；force 在删除成功后取消运行中的任务）。",
   topicMode: "话题模式：{mode}\n当前线程：{thread}",
@@ -687,8 +695,8 @@ const zh: Record<MessageKey, string> = {
   stallRecovering: "上游流已静默超过 {seconds} 秒，正在自动取消，干净取消后准备第 {attempt}/{max} 次续接。",
   stallContinuing: "正在开始第 {attempt}/{max} 次去重自动续接，不得重复已完成的操作。",
   stallAborted: "未满足安全续接条件，自动恢复已中止。请核对当前状态后手动继续。",
-  authNotice: "需要登录：请在宿主机终端运行 agy 或 agy acp --login；不会转发登录链接。", cancelTimeoutNotice: "取消超时，已强制重置后端进程，发送下一条消息将自动恢复会话",
-  resetNotice: "后端连接已重置，发送下一条消息将自动恢复会话；若认证失败，请在宿主机终端运行 agy 或 agy acp --login。", answerLength: "回答长度不符合表单要求，请重新输入。",
+  authNotice: "需要登录：请在宿主机终端运行 agy 或 agy acp --login；不会转发登录链接。", piAuthNotice: "需要认证：请在宿主机检查 Pi 供应商凭据或重新登录；不会转发登录链接。", cancelTimeoutNotice: "取消超时，已强制重置后端进程，发送下一条消息将自动恢复会话",
+  resetNotice: "后端连接已重置，发送下一条消息将自动恢复会话；若认证失败，请在宿主机终端运行 agy 或 agy acp --login。", piResetNotice: "后端连接已重置，发送下一条消息将自动恢复会话；若为认证问题，请在宿主机检查 Pi 配置与凭据。", answerLength: "回答长度不符合表单要求，请重新输入。",
   processing: "处理中…", cancellingProgress: "正在取消…", waitingQuestion: "等待回答提问…", waitingApproval: "等待权限审批…", thinking: "思考中…",
   tool: "工具", toolProgress: "执行工具：{title} ({status})", toolPending: "待执行", toolRunning: "运行中", steerProgress: "\n已插话纠偏 {count} 次，等待当前步骤交接…",
   agentProgress: "协作 Agent：{title} ({status})", moreToolsProgress: "… 另有 {count} 项进行中",
@@ -710,10 +718,10 @@ export function localizeRedactions(value: string, locale: Locale): string {
   return value.replace(/\[(URL|credential|sensitive field|sensitive argument) hidden\]/g,
     (_, marker: keyof typeof keys) => t(locale, keys[marker]));
 }
-export function formatUiError(code: UiErrorCode | AttachmentErrorCode, locale: Locale): string {
+export function formatUiError(code: UiErrorCode | AttachmentErrorCode, locale: Locale, backend: "agy" | "pi" = "agy"): string {
   // Runtime guard: even a malformed/spoofed local error must never echo its payload.
   const allowed = [...Object.values(UiErrorCode), "attachmentTooLarge", "attachmentDownloadFailed"];
-  return t(locale, allowed.includes(code) ? code : "genericError");
+  return t(locale, allowed.includes(code) ? code : backend === "pi" ? "piGenericError" : "genericError");
 }
 export function formatCardStatus(status: CardStatus | undefined, kind: "approval" | "question", locale: Locale): string {
   if (!status) return t(locale, "operationExpired");

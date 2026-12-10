@@ -122,6 +122,15 @@ for (const [mode, expected] of [["compact-stats-null", 175], ["compact-stats-fai
     if (mode === "compact-stats-null") assert.equal((await h.client.getSessionStats(sessionId)).contextUsage?.tokens, null);
     assert.ok(h.sent().some(f => f.type === "get_session_stats"));
   });
+test("Pi compact classifies nothing-to-compact and already-compacted without rejecting unexpected errors", async t => {
+  for (const [mode, reason] of [["compact-too-small", "nothing_to_compact"], ["compact-already", "already_compacted"]] as const) {
+    const h = piSetup(t, { env: { PI_FIXTURE_MODE: mode } }), { sessionId } = await h.client.newSession(h.cwd);
+    const result = await h.client.compact(sessionId);
+    assert.deepEqual(result, { skippedReason: reason });
+  }
+  const h = piSetup(t, { env: { PI_FIXTURE_MODE: "compact-error" } }), { sessionId } = await h.client.newSession(h.cwd);
+  await assert.rejects(h.client.compact(sessionId), err => err instanceof Error && err.name === "AcpRpcError");
+});
 test("Pi model/thinking defaults apply to new sessions but never override restored sessions", async t => {
   const h = piSetup(t, { model: "provider-a/model/one", thinking: "low" });
   const { sessionId } = await h.client.newSession(h.cwd);
