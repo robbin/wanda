@@ -1,0 +1,111 @@
+# Wanda 权限策略与审批指南
+
+[English](./permissions.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [使用边界指南](./usage-guide.zh-CN.md) · [详细参考手册](./reference.zh-CN.md)
+
+## 一句话快速上手
+
+日常使用不需要背各种模式组合，记住三件事就够了：
+
+- 平时保持默认即可（`PERMISSION_POLICY=relaxed` + `/mode default`）：正常读写代码、跑 `git`、调外部 MCP 都不弹窗，只有撞上高危红线才弹单次确认。
+- 临时想彻底放飞、连红线也不弹窗：在 Telegram 发 `/mode auto`。
+- 临时只想分析讨论、不让改文件或跑命令：发 `/mode plan`。
+
+至于 `/mode accept-edits`，它是为了兼容底层 `agy` 和 `pi` 原生模式而保留的选项；在默认的 `relaxed` 策略下，它和 `default` 的实际体验一致，日常可以忽略。
+
+## 两层设计：为什么分为策略与模式
+
+Wanda 把权限分成两个职责清晰的控制面，同时覆盖 `agy` 和 `pi` 双后端：
+
+### 1. Profile 级策略（`.env` 中的 `PERMISSION_POLICY`，共 2 档）
+
+决定这个 Bot 分身的长期性格，配置一次即可，日常不需要改：
+
+- `relaxed`（默认，便利优先）：常规读写、普通命令与外部 MCP 全部静默放行，只守高危红线。
+- `strict`（保守审批）：只自动放行非凭据只读和 `wanda-brain` 三个只读工具，其余写文件、执行命令、`memory_write` 与外部 MCP 均弹窗确认。
+
+### 2. 会话级模式（Telegram 中的 `/mode`，共 4 档）
+
+映射底层 Agent CLI（`agy` / `pi`）的会话执行模式，方便在手机上按当前任务临时切换：
+
+- `default`：默认交互模式（配合默认 `relaxed` 就是“宽松守红线”）。
+- `accept-edits`：在 `relaxed` 下与 `default` 等价；在 `strict` 下自动放行普通文件编辑，但命令和外部 MCP 仍需审批。
+- `auto`：全自动模式，不论 `relaxed` 还是 `strict` 均直接放行，连高危红线也不拦截。
+- `plan`：只读计划模式，不论 `relaxed` 还是 `strict` 均拒绝或不自动放行任何写文件、执行命令与外部 MCP（凭据文件读取仍需单次确认）。
+
+### 组合速查表
+
+| 策略与模式 | 非凭据只读 | 普通写文件 | 普通命令（含 git/dev） | `wanda-brain` `memory_write` | 外部 MCP | 高危红线 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `relaxed` + `default`（默认主力） | 放行 | 放行 | 放行 | 放行 | 放行 | 仅单次确认 |
+| `relaxed` + `accept-edits` | 放行 | 放行 | 放行 | 放行 | 放行 | 仅单次确认 |
+| `strict` + `default` | 放行 | 弹窗 | 弹窗 | 仅单次确认 | 弹窗 | 仅单次确认 |
+| `strict` + `accept-edits` | 放行 | 放行 | 弹窗 | 仅单次确认 | 弹窗 | 仅单次确认 |
+| 任意策略 + `auto` | 放行 | 放行 | 放行 | 放行 | 放行 | 放行 |
+| 任意策略 + `plan` | 放行 | 拦截 | 拦截 | 拦截 | 拦截 | 拦截或单次确认 |
+
+小提示：使用 `agy` 后端时，推荐日常停在 `default`（配合默认 `relaxed`），而不是 `accept-edits`。因为在 `accept-edits` 下 `agy` 会在内部静默放行文件写入，请求不会发到 Wanda，Wanda 就无法帮你拦截误改 `.env` 或 `BOT.md`；停在 `default` + `relaxed` 既不弹窗，又能兜住敏感文件红线。
+
+## 高危红线清单（始终强制单次确认）
+
+在非 `auto` 模式下，只要命中以下任一红线，绝不自动放行，审批卡片隐藏永久允许（`allow_always`）按钮，且不允许加入会话级临时放行：
+
+### 1. 破坏性删除与毁数据
+
+- 删除类工具（`kind === "delete"`、`delete_file` 等）
+- `rm` 带 `-r`、`-f`、`--recursive`、`--force`（含 `/bin/rm`、`-rfv`、`command rm`、`env rm`、`env -S`、复合语句与命令替换中的调用）
+- `rmdir`、`shred`、`unlink`、`truncate`、`mkfs*`、`dd if=`、`diskutil erase*`、`find ... -delete`
+
+### 2. 凭据与密钥的读取或写入
+
+- 无论文件工具读／写还是 shell 命令访问均拦截：`.env` 与 `.env.*`（放行 `.env.example`、`.env.sample`、`.env.template`）、`.ssh/`、`.aws/`、`.gnupg/`、`.kube/`、`auth.json`、`mcp-auth.json`、`.netrc`、`.npmrc`、`.pypirc`、`id_rsa`、`id_ed25519`、`id_ecdsa`、`credentials`、`*.pem`、`*.key`、`*.p12`、`*.pfx`
+- macOS 钥匙串读取：`security find-generic-password`、`security find-internet-password`
+
+### 3. Bot 核心文件、状态目录与系统配置直写
+
+- 读取允许（例如 `cat BOT.md`、`cat /etc/hosts`、`cat schedules.json`、甚至 `cat /etc/hosts > hosts-copy` 等只读导出均放行），仅拦截写入、修改、重定向覆盖或移动删除：
+  - `BOT.md`、直接文件写 `MEMORY.md`（走 `wanda-brain` 的 `memory_write` MCP 在 `relaxed` 下自动放行）
+  - Wanda 状态目录与状态文件：`state/`、`pi-sessions/`、`schedules.json`、`state.json`、`restart-guard.json`、`cron-*.json`、`review-*.json`、`skill-*.json`
+  - 系统与 Shell 启动配置：`/etc/`、`/private/etc/`、`.zshrc`、`.zprofile`、`.zshenv`、`.bashrc`、`.bash_profile`、`.profile`
+
+### 4. 系统提权、关机与管道盲跑脚本
+
+- `sudo`、`doas`、`su`、`launchctl`、`systemctl`、`service`、`shutdown`、`reboot`、`halt`、`poweroff`
+- 通过管道（`|`、`|&`，含跨换行与注释）送入 `sh`、`bash`、`zsh`、`dash`、`ksh`、`eval` 执行的命令
+
+### 5. 畸形、伪造或超预算请求（Fail-Closed）
+
+- 畸形或字段不一致的 MCP 调用（如 `rawInput`/`args`/`title` 冲突、大小写伪造 `Wanda-Brain`）、重复碰撞的 `optionId`
+- 写文件工具缺失目标路径，或 shell 工具缺失命令文本
+- 超过解析安全预算的命令（长度 > 64 KiB、嵌套深度 > 16、命令段 > 512、命令替换内含 heredoc 或未闭合引号／括号／`case` 结构）
+
+### 明确不拦截的常规开发操作（`relaxed` 下静默放行）
+
+- 全部 `git` 命令（含 `git push`、`git rebase`、`git reset`、`git clean`、`git branch -D` 等）
+- 常规开发、网络与远端运维命令（`npm`/`pnpm`/`uv`、`curl`/`wget`、`gh`、`ssh`/`scp`/`rsync`、`rg`/`grep`、普通管道与通配符）
+- `wanda-brain` 全部工具（`memory_read`、`session_search`、`knowledge_search`、`memory_write`）以及已挂载的外部 MCP 工具（如 `chrome-devtools`、`paseo`）
+
+## 会话级临时放行与连续拒绝熔断
+
+### 会话级临时放行
+
+- 在 `strict` 模式下（或其他触发非红线弹窗的场景），审批卡片会提供「本会话放行同类」按钮。
+- 授权仅保存在当前会话内存中，按具体工具或具体 MCP 工具粒度生效；切换 `/mode`、`/new` 新建会话或重启服务后立即清空，且旧卡片同步失效。
+- 即使某个工具已开启本会话放行（例如 `run_command` 或 `bash`），后续调用一旦命中高危红线，仍会强制弹窗单次确认。
+- `agy` 侧转发层自动放行或会话放行时，始终只向底层回复唯一且无歧义的 `allow_once`，绝不向底层发送 `allow_always`。
+
+### 连续 3 次拒绝熔断器
+
+- 同一会话内连续 3 次人工点击「拒绝」时自动触发熔断（中间只要放行一次、主人发送新消息、切换模式或换新会话，计数立即清零；超时或程序取消不计入人工拒绝）：
+  - `pi` 后端：在工具拦截返回中附带硬停提示，要求模型立刻停手向主人请示。
+  - `agy` 后端：拒绝该次调用后主动中止当前回合，并在 Telegram 发送停手提示等你指示下一步。
+- 两种实现均不修改系统提示词，不破坏 Prompt Cache。
+
+## 特殊任务（`/btw`、`/bg`、Cron）的权限规则
+
+- `/btw`（快问）：固定以只读 `plan` 隔离会话运行，只自动放行 `wanda-brain` 只读工具，拒绝其他写或执行权限请求。
+- `/bg`（后台任务）：继承当前聊天的 `/mode` 与 `PERMISSION_POLICY`，在 `relaxed` 下常规操作直接执行，命中红线时在 Telegram 弹出带 `[后台任务 #id]` 标识的单次确认卡片；拥有独立的 3 次连续拒绝熔断，触发后只中止该后台任务，不影响前台对话。
+- Cron（定时任务）：隔离无交互会话执行，默认任务模式为 `full`（映射 `auto`）；定时任务本身的创建与变更仍强制走 64 位 SHA-256 摘要审批。
+
+## 边界说明
+
+Wanda 的权限策略层是面向单人日常使用的减负与防误操作护栏，不是操作系统级沙箱（OS Sandbox）。复杂脚本文件内部执行的间接操作、已授权可信扩展或 MCP 进程内部逻辑，以及切到 `/mode auto` 后的操作，均不受静态命令规则约束。发 `/status` 可随时查看当前生效的策略档位与提醒。

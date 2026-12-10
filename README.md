@@ -99,7 +99,7 @@ PI_APPROVAL_MODE=default
 
 Authenticate in Pi locally first. `PI_MODEL` optionally selects `provider/modelId`; `PI_THINKING` accepts `off|minimal|low|medium|high|xhigh|max` (empty uses Pi defaults). `/model` selects Pi providers/models; `/provider` explains this instead of offering Gemini fallback. `/status` identifies the backend. Pi sessions are stored under `dirname(STATE_FILE)/pi-sessions`, never mixed with agy sessions.
 
-Pi loads a thin, dependency-free approval/MCP extension via `-e`, preserving native extensions and `builtin:mcp`. In interactive sessions, `default` follows Pi's smooth workflow (reads, `codemode`/`tool_search`, cooperative `wanda-brain` `memory_write`, ordinary workspace edits and non-destructive shell commands pass; sensitive writes including direct `MEMORY.md` edits, destructive/sensitive shell commands and unknown tools ask for approval); `accept-edits` additionally asks on all shell commands, `auto` allows all tools, and `plan` allows only recognized reads plus `codemode`/`tool_search` (nested mutating calls are still blocked). Unattended Cron Pi tasks map `full` to `auto`; every non-auto mode denies all tools, including reads. This is not an OS sandbox. See [backend reference](./docs/reference.md#local-agent-backends) and the [design contract](./docs/agent-backend-design.md).
+Pi loads a thin, dependency-free approval/MCP extension via `-e`, preserving native extensions and `builtin:mcp`. Both `agy` and `pi` share the same permission policy (`PERMISSION_POLICY=relaxed` by default: ordinary reads/writes, all `git`/dev commands, `wanda-brain` tools, and external MCP tools auto-approve, while high-risk redlines require once-only confirmation; `strict` optional), with `/mode` switching `default`/`accept-edits`/`auto`/`plan`. Unattended Cron Pi tasks map `full` to `auto`; every non-auto mode denies all tools, including reads. This is not an OS sandbox. See the [permission guide](./docs/permissions.md), [backend reference](./docs/reference.md#local-agent-backends), and the [design contract](./docs/agent-backend-design.md).
 
 ### 4. Verify and Start
 
@@ -202,6 +202,7 @@ Full environment variables, service options, and migration steps from `agy-teleg
 | --- | --- |
 | [PHILOSOPHY.md](./PHILOSOPHY.md) | Product philosophy, three-layer boundaries, and engineering tenets |
 | [docs/usage-guide.md](./docs/usage-guide.md) | When to use raw agent CLIs vs. Wanda, plus daily asset-compounding habits |
+| [docs/permissions.md](./docs/permissions.md) | Permission policies (`relaxed`/`strict`), `/mode` levels, high-risk redlines, and circuit breakers |
 | [docs/reference.md](./docs/reference.md) | Complete feature specs, environment variables, ACP proxy, and service ops |
 | [TODO.md](./TODO.md) | Upcoming P0 / P1 / P2 roadmap, backlog, and non-goals |
 | [docs/DONE.md](./docs/DONE.md) | Archive of delivered milestones (P0–P4) |
