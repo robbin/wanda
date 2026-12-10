@@ -243,7 +243,7 @@ test("isolated output cap does not turn a truncated NO_NOTIFY prefix into silenc
   const frame = h.wire.sent.find(f => f.method === "session/prompt")!, id = (frame.params as { sessionId: string }).sessionId;
   h.wire.update(id, message(prefix)); h.wire.update(id, message("additional result".repeat(10000)));
   for (let i = 0; i < 10; i++) h.wire.update(id, message("x".repeat(10000)));
-  assert.equal(h.manager["isolated"].get(id)!.text.length, prefix.length);
+  assert.equal(h.manager["isolatedRun"](h.manager.subscriptionClient, id)!.text.length, prefix.length);
   h.wire.reply(frame, { stopReason: "end_turn" }); const result = await pending;
   assert.equal(result.status, "ok"); assert.equal(result.text, prefix + "\n\n[output truncated]");
 });
@@ -252,7 +252,7 @@ test("isolated default output cap bounds all accumulated chunks", async t => {
   await until(() => h.wire.sent.some(f => f.method === "session/prompt"));
   const frame = h.wire.sent.find(f => f.method === "session/prompt")!, id = (frame.params as { sessionId: string }).sessionId;
   for (let i = 0; i < 20; i++) h.wire.update(id, message("x".repeat(100000)));
-  assert.equal(h.manager["isolated"].get(id)!.text.length, MAX_TURN_TEXT_CHARS);
+  assert.equal(h.manager["isolatedRun"](h.manager.subscriptionClient, id)!.text.length, MAX_TURN_TEXT_CHARS);
   h.wire.reply(frame, { stopReason: "end_turn" }); const result = await run;
   assert.equal(result.text, "x".repeat(MAX_TURN_TEXT_CHARS) + "\n\n[output truncated]");
 });

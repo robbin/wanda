@@ -1,0 +1,51 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { ToolLoopGuard } from "../src/bridge/tool-loop-guard.js";
+import { busySetup } from "./busy-helpers.js";
+import { until } from "./helpers.js";
+import { loadConfig } from "../src/config.js";
+const call = (id: string, rawInput: unknown = { b: 2, a: { y: "a\r\nb", x: 1 } }) => ({ sessionUpdate: "tool_call", toolCallId: id, name: "read", rawInput });
+test("guard normalizes recursively, deduplicates, ignores incomplete frames and retains only digests", () => {
+  const g = new ToolLoopGuard();
+  assert.equal(g.observe({ sessionUpdate: "tool_call_update", toolCallId: "1", name: "read" }), undefined);
+  assert.equal(g.observe(call("1")), undefined); assert.equal(g.observe(call("1")), undefined);
+  assert.equal(g.observe(call("2", { a: { x: 1, y: "a\nb" }, b: 2 })), undefined);
+  assert.equal(g.observe(call("3"))?.action, "hint");
+  g.observe({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "trying" } });
+  assert.equal(g.observe(call("4")), undefined); assert.equal(g.observe(call("5"))?.action, "abort");
+  assert.equal(g.observe(call("6")), undefined);
+  assert.equal(g.observe(call("7", { different: true })), undefined);
+  g.observe(call("secret", { password: "raw-sensitive-value" }));
+  assert.ok(!JSON.stringify(g).includes("raw-sensitive-value"));
+  for (let i = 0; i < 3000; i++) g.observe(call(String(i)));
+  assert.equal(g["seen"].size, 2048);
+});
+test("runtime env defaults and strict ranges; disabled guard has no effect", async t => {
+  const h = busySetup(t);
+  const env = { TELEGRAM_BOT_TOKEN: "offline-token", TELEGRAM_ALLOWED_USER_IDS: "1", DEFAULT_CWD: h.cwd, ALLOWED_CWD_ROOTS: h.root, STATE_FILE: h.stateFile };
+  const config = loadConfig(env); assert.equal(config.toolLoopGuardEnabled, true); assert.equal(config.bgTimeoutSeconds, 1200);
+  assert.equal(loadConfig({ ...env, TOOL_LOOP_GUARD_ENABLED: "false", BG_TIMEOUT_SECONDS: "60" }).bgTimeoutSeconds, 60);
+  for (const value of ["0", "-1", "86401", "1.5", "invalid"]) assert.throws(() => loadConfig({ ...env, BG_TIMEOUT_SECONDS: value }));
+  h.manager["config"].toolLoopGuardEnabled = false; await h.manager.prompt("1", "task");
+  for (let i = 0; i < 7; i++) h.update(h.prompts[0]!.id, call(String(i)));
+  assert.equal(h.prompts.length, 1); assert.equal(h.cancelled.length, 0);
+});
+for (const kind of ["agy", "pi"] as const) test(`${kind}: foreground hint does not steer/archive; fifth call aborts without recovery`, async t => {
+  const h = busySetup(t, kind); await h.manager.prompt("1", "task");
+  const turn = h.manager.snapshot("1").turn!;
+  for (let i = 0; i < 3; i++) h.update(turn.sessionId, call(String(i)));
+  assert.equal(turn.steerCount, 0);
+  assert.match(kind === "pi" ? h.steers[0]! : h.prompts[1]!.text, /Runtime Guard/);
+  for (let i = 3; i < 5; i++) h.update(turn.sessionId, call(String(i)));
+  await until(() => !h.manager.snapshot("1").turn);
+  assert.equal(turn.loopAborted, true); assert.deepEqual(h.cancelled, [turn.sessionId]);
+  assert.ok(h.events.some(e => e.kind === "notice" && e.code === "toolLoopAborted"));
+});
+for (const kind of ["agy", "pi"] as const) test(`${kind}: cron loop abort is typed and closes isolated session`, async t => {
+  const h = busySetup(t, kind);
+  const done = h.manager.runIsolatedTask({ id: "job", name: "Job", prompt: "task", cwd: h.cwd, mode: "full", timeoutSeconds: 10, source: "manual" });
+  await until(() => h.prompts.length);
+  for (let i = 0; i < 5; i++) h.update(h.prompts[0]!.id, call(String(i)));
+  const result = await done; assert.equal(result.status, "error"); assert.equal(result.errorKind, "tool_loop");
+  assert.deepEqual(h.closed, [result.sessionId]);
+});

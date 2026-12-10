@@ -53,7 +53,7 @@ export interface AgentBackend {
   readonly pid?: number; readonly connected?: boolean;
   ensureConnected(): Promise<void>;
   configureBrain?(options: BrainMcpOptions): void;
-  newSession(cwd: string, options?: AcpCallOptions & { ephemeral?: boolean; approvalMode?: string }): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
+  newSession(cwd: string, options?: AcpCallOptions & { ephemeral?: boolean; approvalMode?: string; interactive?: boolean }): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
   resumeSession(sessionId: string, cwd: string): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
   loadSession?(sessionId: string, cwd: string): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
   closeSession(sessionId: string, options?: AcpCallOptions): Promise<void>;

@@ -99,7 +99,7 @@ PI_APPROVAL_MODE=default
 
 Authenticate in Pi locally first. `PI_MODEL` optionally selects `provider/modelId`; `PI_THINKING` accepts `off|minimal|low|medium|high|xhigh|max` (empty uses Pi defaults). `/model` selects Pi providers/models; `/provider` explains this instead of offering Gemini fallback. `/status` identifies the backend. Pi sessions are stored under `dirname(STATE_FILE)/pi-sessions`, never mixed with agy sessions.
 
-Pi loads a thin, dependency-free approval/MCP extension via `-e`, preserving native extensions and `builtin:mcp`. In interactive sessions, `default` follows Pi's smooth workflow (reads, `codemode`/`tool_search`, cooperative `wanda-brain` `memory_write`, ordinary workspace edits and non-destructive shell commands pass; sensitive writes including direct `MEMORY.md` edits, destructive/sensitive shell commands and unknown tools ask for approval); `accept-edits` additionally asks on all shell commands, `auto` allows all tools, and `plan` allows only recognized reads plus `codemode`/`tool_search` (nested mutating calls are still blocked). Isolated Pi tasks map `full` to `auto`; every non-auto mode denies all tools, including reads. This is not an OS sandbox. See [backend reference](./docs/reference.md#local-agent-backends) and the [design contract](./docs/agent-backend-design.md).
+Pi loads a thin, dependency-free approval/MCP extension via `-e`, preserving native extensions and `builtin:mcp`. In interactive sessions, `default` follows Pi's smooth workflow (reads, `codemode`/`tool_search`, cooperative `wanda-brain` `memory_write`, ordinary workspace edits and non-destructive shell commands pass; sensitive writes including direct `MEMORY.md` edits, destructive/sensitive shell commands and unknown tools ask for approval); `accept-edits` additionally asks on all shell commands, `auto` allows all tools, and `plan` allows only recognized reads plus `codemode`/`tool_search` (nested mutating calls are still blocked). Unattended Cron Pi tasks map `full` to `auto`; every non-auto mode denies all tools, including reads. This is not an OS sandbox. See [backend reference](./docs/reference.md#local-agent-backends) and the [design contract](./docs/agent-backend-design.md).
 
 ### 4. Verify and Start
 
@@ -157,9 +157,12 @@ pnpm build && pnpm start    # or `pnpm dev`
 | `/new` | `[force] [path]` | Start a clean session inheriting model/effort/mode preferences |
 | `/model`, `/effort`, `/mode` | `[value]` | Switch model, thinking level, or execution mode (`default`, `accept-edits`, `auto`, `plan`) |
 | `/sessions`, `/resume` | `[all]` / `<# or ID>` | Browse recent sessions and resume one |
-| `/cancel` | | Cancel the active turn |
+| `/cancel` | | Cancel the active turn; queued tasks are retained and paused |
+| `/queue` | `<message> / list / del <n> / clear / resume` | Explicit in-memory queue (10 max); idle messages start immediately |
+| `/btw` | `<question>` | Independent read-only quick ask (120s), BOT.md + MEMORY.md only, no history archive |
+| `/bg` | `<task> / list / cancel <id or all>` | Independent background task with its own approval/cancel cards and artifact delivery |
 | `/cwd` | `[path \| reset]` | View, change, or reset the default working directory for future sessions |
-| `/status`, `/usage`, `/compact` | `[instructions]` | Inspect backend/context, query agy quota or Pi active-session tokens/estimated cost (not quota), or compact |
+| `/status`, `/usage`, `/compact` | `[--skip-flush] [instructions]` | Inspect backend/context, query agy quota or Pi active-session tokens/estimated cost (not quota), or compact |
 | `/topic` | `[new/rename] <name>` / `delete [force]` | Manage Telegram private-chat topics (Threaded Mode) |
 | `/send` | `<path> [\| caption]` | Fetch a local file or media (up to 50MB) without interrupting a turn |
 | `/commands` | | List native commands advertised by the active session (e.g. `/swarm`, `/plan`) |
@@ -168,7 +171,11 @@ pnpm build && pnpm start    # or `pnpm dev`
 | `/cron` | `[show \| approve \| on \| off \| run \| cancel \| resend \| discard \| ack \| kv]` | Manage scheduled tasks, pending deliveries, incidents, and job KV |
 | `/help` | | Show command help |
 
-Sending plain text while a turn is running steers the active task.
+Sending plain text while a turn is running steers the active task. Use `/queue` for follow-ups instead: successful turns drain FIFO; cancellation, errors, tool-loop aborts and disconnects pause the queue. `/new`, `/resume`, deletion, provider switching and restart clear it. A running queue blocks idle hibernation; a paused one does not.
+
+`/compact` first runs a thin memory-save turn when the session has context. Cancellation or failure stops the entire flow. `--skip-flush` (alias `--no-flush`) bypasses this step; both backends reject compaction during an active turn. `TOOL_LOOP_GUARD_ENABLED=true` warns after three consecutive identical tool calls and aborts after five, including Cron and side tasks.
+
+`/btw` and `/bg` follow the active provider and inherit cwd/model/effort without steering the main turn. Limits: 2/4 quick asks per chat/globally, 3/6 background tasks. `/bg` inherits approval mode, records `origin: background` in history, and defaults to a 20-minute timeout (`BG_TIMEOUT_SECONDS=1200`, range 1–86400). Background approvals and cancellation affect only that task; `/cancel` remains foreground-only. Provider switching is blocked while side tasks run. Read-only mode is a backend tool policy, not an OS sandbox.
 
 Idle session processes automatically hibernate after `SESSION_IDLE_TIMEOUT_MINUTES=120` (120 minutes); set `0` to disable, or an integer from `5` to `10080`. Only awake idle time counts, excluding detected system sleep/clock jumps. Active turns, approvals/questions, buffered background output and recovery block hibernation. New messages, commands, skill drafts and memory consolidation resume the saved session and preferences; restore failures are reported, never replaced with a blank session. `/status` shows running/hibernated state without waking the session; Pi `/usage` is also read-only. No hibernation notification is sent. Limitation: the gateway cannot detect native agy background subtasks that remain completely silent beyond the threshold.
 

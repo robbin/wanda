@@ -11,7 +11,7 @@ export interface HistoryOptions {
   defaultCwd: string; allowedRoots: string[]; stateFile: string; historyArchiveEnabled?: boolean; now?: Date;
 }
 export type HistoryKind = "message" | "async" | "partial" | "scheduled";
-const historyOrigins = ["interactive", "scheduled", "memory_consolidation", "review"] as const;
+const historyOrigins = ["interactive", "scheduled", "memory_consolidation", "review", "background"] as const;
 export type HistoryOrigin = typeof historyOrigins[number];
 export interface HistoryEntry {
   role: "user" | "assistant"; chatKey: string; threadId?: number; sessionId?: string; cwd?: string;

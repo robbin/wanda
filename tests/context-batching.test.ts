@@ -301,7 +301,8 @@ for (const command of ["/cancel", "/new force"]) test(command + " drops pending 
 for (const command of ["/compact", "/native-test args"]) test(command + " flushes short input before registering command", async t => {
   const h = mockTelegram(t, {}, "phase2", { messageBatchMs: 5000 });
   await h.message("first"); await h.message(command);
-  assert.deepEqual(prompts(h).map((_, i) => promptText(h, i)), ["first", command]);
+  assert.deepEqual(prompts(h).map((_, i) => promptText(h, i)), command === "/compact" ? ["first"] : ["first", command]);
+  if (command === "/compact") assert.ok(h.calls.some(call => call.payload.text === text("zh", "compactBusy")));
 });
 for (const command of ["/new", "/resume history", "/model carbon", "/effort low", "/mode plan", "/cwd"]) test(command + " flushes old input before session/config controls", async t => {
   const h = mockTelegram(t, {}, "phase2", { messageBatchMs: 5000 });

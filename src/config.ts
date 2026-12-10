@@ -65,6 +65,8 @@ function configuredKnowledgeSkills(value: string, configuredRoot: string): strin
   return [...new Set(names)];
 }
 const envSchema = z.object({
+  TOOL_LOOP_GUARD_ENABLED: z.enum(["true", "false"]).default("true"),
+  BG_TIMEOUT_SECONDS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(86400)).default(1200),
   MESSAGE_BATCH_MS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(0).max(10000)).default(1200),
   ALBUM_DEBOUNCE_MS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(100).max(5000)).default(800),
   AUTO_SEED_SKILL_MANAGER: z.enum(["true", "false"]).default("true"),
@@ -151,6 +153,7 @@ export function sanitizeChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.P
 }
 
 export interface Config {
+  toolLoopGuardEnabled?: boolean; bgTimeoutSeconds?: number;
   agentBackend?: "agy" | "pi"; piBinary?: string; piModel?: string;
   piThinking?: "" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   piApprovalMode?: "default" | "accept-edits" | "auto" | "plan";
@@ -200,6 +203,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
     startupTimeoutMs: e.STARTUP_TIMEOUT_MS, quietNoticeMs: e.QUIET_NOTICE_MS,
     stallRecoveryEnabled: e.STALL_RECOVERY_ENABLED === "true", stallTimeoutMs: e.STALL_TIMEOUT_SECONDS * 1000,
     stallMaxRetries: e.STALL_MAX_RETRIES,
+    toolLoopGuardEnabled: e.TOOL_LOOP_GUARD_ENABLED === "true", bgTimeoutSeconds: e.BG_TIMEOUT_SECONDS,
     reviewAutoEnabled: e.REVIEW_AUTO_ENABLED === "true",
     reviewAutoIntervalMinutes: e.REVIEW_AUTO_INTERVAL_MINUTES,
     reviewAutoMaxRunsPerDay: e.REVIEW_AUTO_MAX_RUNS_PER_DAY };

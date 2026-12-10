@@ -24,7 +24,7 @@ const statsSchema = z.object({ sessionFile: z.string().optional(), sessionId: z.
   tokens: z.object({ input: number, output: number, cacheRead: number, cacheWrite: number, total: number }), cost: number,
   contextUsage: z.object({ tokens: number.nullable(), contextWindow: number, percent: number.nullable() }).optional(),
 });
-const RESERVED = new Set(["help", "new", "cancel", "cwd", "status", "model", "effort", "mode", "sessions", "resume", "usage", "provider", "send", "commands", "topic", "memory", "history", "skills", "cron", "review", "compact"]);
+const RESERVED = new Set(["help", "new", "cancel", "cwd", "status", "model", "effort", "mode", "sessions", "resume", "usage", "provider", "send", "commands", "topic", "memory", "history", "skills", "cron", "review", "compact", "queue", "btw", "bg"]);
 const record = (v: unknown): Record<string, unknown> => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const singleLine = (value: string, max: number): string => {
   const cleaned = redact(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
@@ -361,7 +361,7 @@ export class PiRpcClient implements AgentBackend {
     { id: "mode", name: "Approval mode", type: "select", currentValue: p.approvalMode,
       options: APPROVAL_MODES.map(value => ({ value, name: value })) }];
   }
-  async newSession(cwd: string, options?: AcpCallOptions & { ephemeral?: boolean; approvalMode?: string }) {
+  async newSession(cwd: string, options?: AcpCallOptions & { ephemeral?: boolean; approvalMode?: string; interactive?: boolean }) {
     return this.open(cwd, undefined, options);
   }
   async resumeSession(sessionId: string, cwd: string) {
@@ -373,7 +373,7 @@ export class PiRpcClient implements AgentBackend {
       return await this.open(cwd, sessionId);
     } finally { this.restoring.delete(sessionId); }
   }
-  private async open(cwd: string, sessionId?: string, options: AcpCallOptions & { ephemeral?: boolean; approvalMode?: string } = {}) {
+  private async open(cwd: string, sessionId?: string, options: AcpCallOptions & { ephemeral?: boolean; approvalMode?: string; interactive?: boolean } = {}) {
     if (options.signal?.aborted) throw new Error("rpc_aborted");
     await this.ensureConnected();
     const file = sessionId ? findPiSessionFile(this.sessionDir, sessionId) : undefined;
@@ -385,7 +385,8 @@ export class PiRpcClient implements AgentBackend {
       ...(options.ephemeral ? ["--no-session"] : ["--session-dir", this.sessionDir]),
       ...(file ? ["--session", file] : []), ...(!file && this.options.model ? ["--model", this.options.model] : []),
       ...(!file && this.options.thinking ? ["--thinking", this.options.thinking] : [])];
-    const p = this.launch(cwd, args, mode as ApprovalMode, options.ephemeral === true, sessionId);
+    // Ephemeral storage is independent of unattended approval policy: /bg has a human.
+    const p = this.launch(cwd, args, mode as ApprovalMode, options.ephemeral === true && options.interactive !== true, sessionId);
     try {
       p.state = stateSchema.parse(await this.request(p, "get_state", {}, options).promise);
       if (sessionId && p.state.sessionId !== sessionId) throw new Error("pi_session_mismatch");

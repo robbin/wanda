@@ -171,7 +171,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
             archived = true;
           }
         } else await sendCronIncidentNotice(chatKey, job.id,
-          recovery + host.tr(chatKey, result.status === "timeout" ? "cronTimeout" : "cronError", { name }) + truncation, context.incident, signal);
+          recovery + host.tr(chatKey, result.errorKind === "tool_loop" ? "cronToolLoop" : result.status === "timeout" ? "cronTimeout" : "cronError", { name }) + truncation, context.incident, signal);
       }, { signal });
       checkAbort(signal); return flight.invalidated ? outcome("cancelled") : outcome(result.status, true);
     } catch (error) {

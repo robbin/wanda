@@ -61,6 +61,23 @@ test("Pi injects compiled/source extension and only safe private skill root; chi
   assert.equal(h.launches[3]!.env.WANDA_PI_BRAIN_MCP, undefined);
 });
 
+test("interactive ephemeral Pi sessions retain no-session storage but permit background approval UI", async t => {
+  const h = setup(t);
+  const { sessionId } = await h.client.newSession(h.cwd, { ephemeral: true, interactive: true, approvalMode: "default" });
+  assert.ok(h.launches[0]!.args.includes("--no-session"));
+  assert.equal(h.launches[0]!.env.WANDA_PI_ISOLATED, undefined);
+  let request: PermissionRequest | undefined;
+  h.client.onPermissionRequest(r => { request = r; });
+  const turn = h.client.prompt(sessionId, dialogPrompt([approval()]));
+  await until(() => !!request);
+  await h.client.respondPermission(request!.rpcId, { outcome: "selected", optionId: "allow_once" });
+  await turn.promise;
+  assert.ok(h.sent().some(f => f.type === "extension_ui_response" && f.value === "allow_once"));
+  const readonly = await h.client.newSession(h.cwd, { ephemeral: true, interactive: true, approvalMode: "plan" });
+  assert.equal(readonly.configOptions.find(option => option.id === "mode")?.currentValue, "plan");
+  assert.equal(h.launches[1]!.env.WANDA_PI_ISOLATED, undefined);
+});
+
 test("Pi skill discovery rejects missing, linked cwd/parents/root, outside allowed roots and protected state", t => {
   const h = setup(t);
   assert.equal(piPrivateSkills(h.brain), undefined);

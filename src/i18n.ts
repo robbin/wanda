@@ -7,6 +7,7 @@ export function resolveLocale(languageCode?: string, preference: LocalePreferenc
 }
 
 export enum UiErrorCode {
+  QueueFull = "queueFull", TaskTextInvalid = "taskTextInvalid", SideTaskLimitReached = "sideTaskLimitReached",
   BackendChanged = "backendChanged", SteerNotDelivered = "steerNotDelivered", SteerUncertain = "steerUncertain", CompactBusy = "compactBusy",
   ProviderUnavailable = "providerUnavailable", ProviderSwitching = "providerSwitching", ProviderChanged = "providerChanged",
   CwdNotDirectory = "cwdNotDirectory", CwdNotAllowed = "cwdNotAllowed", CwdContainsState = "cwdContainsState",
@@ -18,13 +19,44 @@ export class UiError extends Error {
   constructor(readonly code: UiErrorCode) { super(code); this.name = "UiError"; }
 }
 export type AttachmentErrorCode = "attachmentTooLarge" | "attachmentDownloadFailed";
-export type NoticeCode = "quietNotice" | "quietRecoveryNotice" | "authNotice" | "cancelTimeoutNotice" | "resetNotice" | "answerLength" |
+export type NoticeCode = "queueCleared" | "toolLoopAborted" | "compactFlushing" | "compactAborted" | "quietNotice" | "quietRecoveryNotice" | "authNotice" | "cancelTimeoutNotice" | "resetNotice" | "answerLength" |
   "stallCancelOnly" | "stallExhausted" | "stallRecovering" | "stallContinuing" | "stallAborted";
 export type CardStatus = { code: "reset" | "ended" | "cancelled" | "closed" | "submitted" | "textSubmitted" | "questionCancelled" }
   | { code: "selected"; value: string };
 
 // Identical key sets are checked by TypeScript; placeholders are interpolated once, never recursively.
 const en = {
+  btwUsage: "Usage: /btw <question> — standalone read-only session, no history archive.",
+  btwWorking: "💬 Quick ask in progress…",
+  btwHeader: "💬 [Quick Ask]",
+  sideFailed: "The isolated task failed.", sideCancelled: "The isolated task was cancelled.",
+  sideTimeout: "The isolated task timed out.", sideToolLoop: "Automatically stopped due to repeated identical tool calls.",
+  bgStarted: "⚙️ [Background Task #{id}] Started: {preview}",
+  bgApproval: "⚙️ [Background Task #{id}]",
+  bgEmpty: "No active background tasks.",
+  bgCancel: "Cancel #{id}", bgCancelResult: "Cancellation requested for {count} task(s).",
+  bgList: "Background tasks",
+  bgDone: "✅ Background task #{id} completed ({seconds}s)",
+  bgCancelled: "⏹ Background task #{id} cancelled",
+  bgTimeout: "⏱ Background task #{id} timed out",
+  bgToolLoop: "🛑 Background task #{id} automatically stopped due to repeated identical tool calls",
+  bgError: "⚠️ Background task #{id} failed",
+  queueCleared: "Session context changed; {count} queued task(s) cleared.",
+  queueFull: "The queue is full (maximum 10 tasks).",
+  taskTextInvalid: "Provide a task of 1–32,000 characters.",
+  sideTaskLimitReached: "Too many side tasks are running. Wait or cancel one.",
+  queueTitle: "Task queue — {status}",
+  queueWaiting: "waiting", queuePaused: "paused",
+  queueEmpty: "The queue is empty.",
+  queueAdded: "Queued #{position}: {preview}",
+  queueDispatched: "▶ Next queued task: {preview} ({remaining} remaining)",
+  queuePausedNotice: "Queue paused; {count} task(s) retained.",
+  queueView: "View queue", queueDelete: "Remove #{n}", queueResume: "Continue next", queueClear: "Clear queue",
+  queueUsage: "/queue <message> | list | del <n> | clear | resume",
+  toolLoopAborted: "🛑 Automatically stopped: {tool} was called with identical arguments {count} times.",
+  compactFlushing: "Saving any unsaved durable memory, then compacting context…",
+  compactAborted: "Compaction stopped because the memory flush did not complete.",
+  cronToolLoop: "🛑 {name}: automatically stopped due to repeated identical tool calls.",
   backendChanged: "This session belongs to a different backend. Use /sessions or /new.",
   steerNotDelivered: "Your steering message was not delivered. Check the session before retrying.",
   steerUncertain: "Delivery could not be confirmed. Do not resend automatically; check the conversation first.",
@@ -46,7 +78,7 @@ const en = {
   providerSubscription: "Subscription",
   providerApi: "Gemini API (paid / promotional credit)",
   providerStatus: "Frontend provider: {provider}",
-  providerBackground: "Background tasks and memory reviews remain on subscription (no API credit used).",
+  providerBackground: "Cron and memory reviews remain on subscription (no API credit used). /btw and /bg follow the active provider.",
   providerOverview: "{status}\nModel: {model}\nThinking effort: {effort}\n{background}\nSwitching applies globally to all chats/topics. API mode consumes API credit; its process and tools hold the API key until you switch back.",
   providerUsage: "Usage: /provider [api|sub]. API aliases: gemini, gemini_api; subscription aliases: subscription, default.",
   providerSwitched: "Frontend provider switched to {provider}.",
@@ -348,6 +380,37 @@ const en = {
 } as const;
 export type MessageKey = keyof typeof en;
 const zh: Record<MessageKey, string> = {
+  btwUsage: "用法：/btw <问题> — 独立只读会话，不写入历史归档。",
+  btwWorking: "💬 旁路快问处理中…",
+  btwHeader: "💬 [旁路快问]",
+  sideFailed: "独立任务执行失败。", sideCancelled: "独立任务已取消。",
+  sideTimeout: "独立任务已超时中止。", sideToolLoop: "因重复工具调用死循环已自动中止。",
+  bgStarted: "⚙️ [后台任务 #{id}] 已启动：{preview}",
+  bgApproval: "⚙️ [后台任务 #{id}]",
+  bgEmpty: "暂无运行中的后台任务。",
+  bgCancel: "取消 #{id}", bgCancelResult: "已请求取消 {count} 个任务。",
+  bgList: "后台任务",
+  bgDone: "✅ 后台任务 #{id} 已完成（用时 {seconds}s）",
+  bgCancelled: "⏹ 后台任务 #{id} 已取消",
+  bgTimeout: "⏱ 后台任务 #{id} 已超时中止",
+  bgToolLoop: "🛑 后台任务 #{id} 因重复工具调用死循环已自动中止",
+  bgError: "⚠️ 后台任务 #{id} 执行失败",
+  queueCleared: "会话上下文已切换，已清空 {count} 条排队任务。",
+  queueFull: "队列已满（最多 10 条）。",
+  taskTextInvalid: "请输入 1–32,000 字符的任务。",
+  sideTaskLimitReached: "临时任务并发已达上限，请等待或取消任务。",
+  queueTitle: "任务队列 — {status}",
+  queueWaiting: "排队中", queuePaused: "已暂停",
+  queueEmpty: "队列为空。",
+  queueAdded: "已排队 #{position}：{preview}",
+  queueDispatched: "▶ 执行下一条：{preview}（剩余 {remaining} 条）",
+  queuePausedNotice: "队列已暂停，保留 {count} 条任务。",
+  queueView: "查看队列", queueDelete: "删除 #{n}", queueResume: "继续下一条", queueClear: "清空队列",
+  queueUsage: "/queue <消息> | list | del <n> | clear | resume",
+  toolLoopAborted: "🛑 已自动中止：工具 {tool} 连续 {count} 次使用相同参数调用。",
+  compactFlushing: "正在整理未落盘记忆，随后压缩上下文…",
+  compactAborted: "记忆整理未完成，已中止整个压缩流程。",
+  cronToolLoop: "🛑 {name}：因重复工具调用死循环已自动中止。",
   backendChanged: "该会话属于另一后端，请用 /sessions 选择或 /new 新建。",
   steerNotDelivered: "插话消息未送达，请检查会话状态后再重试。",
   steerUncertain: "无法确认插话是否送达。请先检查对话，不要自动重复发送。",
@@ -369,7 +432,7 @@ const zh: Record<MessageKey, string> = {
   providerSubscription: "订阅模式（Subscription）",
   providerApi: "Gemini API（按量/赠送额度）",
   providerStatus: "前台模式：{provider}",
-  providerBackground: "后台任务与审阅仍绑定订阅模式（不消耗 API 额度）。",
+  providerBackground: "Cron 与记忆复盘仍绑定订阅模式（不消耗 API 额度）；/btw 和 /bg 跟随当前 provider。",
   providerOverview: "{status}\n模型：{model}\n思考档位：{effort}\n{background}\n切换对所有聊天与话题全局生效。API 模式消耗 API 额度，其进程及工具持有 API Key，切回订阅后回收。",
   providerUsage: "用法：/provider [api|sub]。API 别名：gemini、gemini_api；订阅别名：subscription、default。",
   providerSwitched: "前台已切换为{provider}。",
@@ -661,6 +724,9 @@ export function formatCardStatus(status: CardStatus | undefined, kind: "approval
   return t(locale, status.code === "submitted" ? "answerSubmitted" : status.code === "textSubmitted" ? "textSubmitted" : "questionCancelled");
 }
 const commandDescriptions = {
+  queue: ["[消息/list/del/clear/resume] 显式排队（失败后暂停）", "[message/list/del/clear/resume] Queue tasks (pause on failure)"],
+  btw: ["<问题> 独立只读旁路快问", "<question> Standalone read-only quick ask"],
+  bg: ["[任务/list/cancel] 独立后台任务", "[task/list/cancel] Independent background tasks"],
   provider: ["[api|sub] 查看或切换全局前台模式", "[api|sub] View or switch the global frontend provider"],
   review: ["[list/run/show/approve/reject] 人工复盘与待审提案", "[list/run/show/approve/reject] Manual memory review and proposals"],
   cron: ["[show/approve/on/off/run/cancel] [id] 定时任务管理（自动执行需确认）", "[show/approve/on/off/run/cancel] [id] Scheduled tasks (approval required)"],
@@ -669,7 +735,7 @@ const commandDescriptions = {
   mode: ["[模式] 调整执行模式", "[mode] Set execution mode"], sessions: ["[all] 最近会话与恢复按钮", "[all] Recent sessions and resume buttons"],
   resume: ["<序号或ID> 恢复会话", "<number or ID> Resume a session"], cancel: ["取消当前任务", "Cancel the current task"],
   cwd: ["[path] 查看或修改默认工作目录", "[path] View or change the default working directory"],
-  status: ["查看连接、会话与上下文占用", "View connection, session and context usage"], compact: ["[说明] 压缩当前上下文", "[instructions] Compact the current context"],
+  status: ["查看连接、会话与上下文占用", "View connection, session and context usage"], compact: ["[--skip-flush] [说明] 先整理记忆再压缩", "[--skip-flush] [instructions] Save memory, then compact"],
   send: ["<path> [| caption] 拉取文件或媒体", "<path> [| caption] Fetch a file or media"],
   commands: ["查看当前会话原生命令", "List native commands for this session"],
   topic: ["[new/rename] <名称> 创建/重命名；delete [force] 删除话题", "[new/rename] <name> Create/rename; delete [force] Delete topic"],

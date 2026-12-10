@@ -19,6 +19,7 @@ function isAgentTool(update: SessionUpdate): boolean {
 }
 export interface ActiveTurn {
   turnId: string; sessionId: string; inFlightPrompts: Set<RpcId>; steerCount: number; canceling: boolean;
+  loopAborted?: boolean; loopToolName?: string;
   failureKind?: AcpErrorKind; substantiveProgress: boolean; cancelConfirmed?: boolean;
   textTruncated?: boolean; textChars?: number; activeToolsOverflow?: boolean;
   thoughtChars: number; currentSegmentText: string; completedSegments: string[];
@@ -61,6 +62,12 @@ export class TurnTracker {
     this.activeTurn.inFlightPrompts.add(rpcId);
     this.changed(this.activeTurn, start);
     return this.activeTurn;
+  }
+  registerInternal(sessionId: string, rpcId: RpcId): boolean {
+    const turn = this.activeTurn;
+    if (!turn || turn.canceling || turn.sessionId !== sessionId) return false;
+    turn.inFlightPrompts.add(rpcId);
+    return true;
   }
   recordSkills(names: Iterable<string>, explicit = false): void {
     const turn = this.activeTurn;

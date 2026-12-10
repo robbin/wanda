@@ -99,7 +99,7 @@ PI_APPROVAL_MODE=default
 
 先在本机 Pi 完成认证。`PI_MODEL` 可填 `provider/modelId`；`PI_THINKING` 支持 `off|minimal|low|medium|high|xhigh|max`，留空使用 Pi 默认值。`/model` 选择 Pi provider/model；`/provider` 提供此提示，不提供 Gemini 回退；`/status` 标明后端。Pi 会话位于 `dirname(STATE_FILE)/pi-sessions`，不与 agy 会话混用。
 
-Pi 通过 `-e` 追加极薄零依赖审批/MCP 扩展，保留原扩展与 `builtin:mcp`。交互会话 `default` 贴合 Pi 原生默认体验（只读工具、`codemode`/`tool_search`、内置护栏的 `wanda-brain` `memory_write`、普通文件编辑与非破坏性/非敏感 `bash` 直接放行；敏感路径写入（含绕过 `memory_write` 直接改 `MEMORY.md`）、破坏性/提权/外发/凭据类 `bash` 及未知工具弹审批卡片）；`accept-edits` 对全部 `bash` 弹审批，`auto` 全放行，`plan` 仅放行只读与 `codemode`/`tool_search`（嵌套写入与命令仍拦截）。隔离 Pi 任务的 `full` 映射 `auto`，非 auto 全部拒绝，包含读取。这不是 OS 沙箱。详见[后端参考](./docs/reference.zh-CN.md#本地-agent-后端)与[设计契约](./docs/agent-backend-design.md)。
+Pi 通过 `-e` 追加极薄零依赖审批/MCP 扩展，保留原扩展与 `builtin:mcp`。交互会话 `default` 贴合 Pi 原生默认体验（只读工具、`codemode`/`tool_search`、内置护栏的 `wanda-brain` `memory_write`、普通文件编辑与非破坏性/非敏感 `bash` 直接放行；敏感路径写入（含绕过 `memory_write` 直接改 `MEMORY.md`）、破坏性/提权/外发/凭据类 `bash` 及未知工具弹审批卡片）；`accept-edits` 对全部 `bash` 弹审批，`auto` 全放行，`plan` 仅放行只读与 `codemode`/`tool_search`（嵌套写入与命令仍拦截）。无人值守 Cron Pi 任务的 `full` 映射 `auto`，非 auto 全部拒绝，包含读取。这不是 OS 沙箱。详见[后端参考](./docs/reference.zh-CN.md#本地-agent-后端)与[设计契约](./docs/agent-backend-design.md)。
 
 ### 4. 自检与启动
 
@@ -157,9 +157,12 @@ pnpm build && pnpm start    # 调试可直接 pnpm dev
 | `/new` | `[force] [path]` | 开启干净新会话并继承模型、思考档位与模式偏好 |
 | `/model`、`/effort`、`/mode` | `[值]` | 切换模型、思考强度或执行模式（`default`、`accept-edits`、`auto`、`plan`） |
 | `/sessions`、`/resume` | `[all]` / `<序号或ID>` | 查看近期会话并一键恢复 |
-| `/cancel` | | 取消当前运行中的任务 |
+| `/cancel` | | 取消当前任务；排队任务保留并暂停 |
+| `/queue` | `<消息> / list / del <n> / clear / resume` | 显式内存队列（最多 10 条）；空闲时直接开始 |
+| `/btw` | `<问题>` | 独立只读快问（120 秒），仅 BOT.md + MEMORY.md，不写历史 |
+| `/bg` | `<任务> / list / cancel <id 或 all>` | 独立后台任务，专属审批/取消卡片，完成后自动回传产物 |
 | `/cwd` | `[path \| reset]` | 查看、修改或重置下次新会话的默认工作目录 |
-| `/status`、`/usage`、`/compact` | `[说明]` | 查看后端/上下文、查询 agy 配额或 Pi 活跃会话累计 token/估算费用（非配额）、压缩上下文 |
+| `/status`、`/usage`、`/compact` | `[--skip-flush] [说明]` | 查看后端/上下文、查询 agy 配额或 Pi 活跃会话累计 token/估算费用（非配额）、压缩上下文 |
 | `/topic` | `[new/rename] <名称>` / `delete [force]` | 管理 Telegram 私聊话题（Threaded Mode） |
 | `/send` | `<path> [\| caption]` | 拉取 50MB 内本地文件或媒体，不打断运行中的任务 |
 | `/commands` | | 查看当前会话公布的原生命令（如 `/swarm`、`/plan`） |
@@ -168,7 +171,11 @@ pnpm build && pnpm start    # 调试可直接 pnpm dev
 | `/cron` | `[show \| approve \| on \| off \| run \| cancel \| resend \| discard \| ack \| kv]` | 管理定时任务、待补发结果、故障告警与任务 KV |
 | `/help` | | 查看全部命令与使用说明 |
 
-任务运行中直接发送普通文字即可插话纠偏（steer）。
+任务运行中直接发送普通文字即可插话纠偏（steer）。需要后续执行时使用 `/queue`：正常完成后按顺序出队；取消、报错、工具循环中止或断连后暂停并保留。`/new`、`/resume`、删除、切换 provider 及重启会清空队列。未暂停的队列阻止空闲休眠，暂停队列则不阻止。
+
+`/compact` 对已有上下文先执行极薄的记忆落盘轮；取消或失败会中止整个流程。`--skip-flush`（兼容 `--no-flush`）可跳过；双后端均拒绝在活跃回合期间压缩。`TOOL_LOOP_GUARD_ENABLED=true` 默认在连续三次相同工具调用时提醒换路、第五次时中止，覆盖前台、Cron 与临时任务。
+
+`/btw`、`/bg` 跟随当前 provider，继承 cwd/model/effort，不插话主回合。快问并发上限为单聊天 2 / 全局 4，后台任务为单聊天 3 / 全局 6。`/bg` 继承审批模式，以 `origin: background` 归档，默认超时 20 分钟（`BG_TIMEOUT_SECONDS=1200`，范围 1–86400）。后台审批与取消只作用于对应任务；`/cancel` 仍只控制前台。临时任务运行期间禁止切换 provider。只读模式属于后端工具策略，不是 OS 沙箱。
 
 闲置会话进程默认在 `SESSION_IDLE_TIMEOUT_MINUTES=120`（120 分钟）后自动休眠；设为 `0` 可关闭，正整数范围为 `5`–`10080`。只累计系统运行期间的闲置时间，检测到合盖休眠或时钟跳变时跳过该段；活跃回合、审批／提问、后台输出缓冲及恢复链会阻止休眠。新消息、命令、技能起草与记忆整理会自动续接已保存的会话和偏好；恢复失败会明确报错，不会静默新建空白会话。`/status` 显示运行／休眠状态而不唤醒会话，Pi 的 `/usage` 同样只读。休眠不会主动发送通知。边界：agy 原生后台子任务若完全静默超过阈值，网关层无法感知。
 

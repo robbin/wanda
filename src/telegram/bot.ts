@@ -26,6 +26,7 @@ import { InboundBatcher, type InboundEntry } from "./inbound-batcher.js";
 import { applyMessageContext, extractMessageContext, hasForwardOrigin } from "./context.js";
 import { commands, help, t, resolveLocale, UiError, formatUiError, formatCardStatus, memoryConsolidationPrompt, skillUsePrompt, type Locale, type MessageKey } from "../i18n.js";
 import { DeletedTopicError, MAX_OUTPUT_QUEUE_PER_CHAT, MAX_PENDING_DELIVERIES, MEMORY_TTL, MENU_TTL, type SkillFlight, type TelegramBotConfig, type TelegramUiHost } from "./ui-host.js";
+import { createBusyUi } from "./busy-ui.js";
 import { createReviewUi } from "./review-ui.js";
 import { createSkillsUi } from "./skills-ui.js";
 import { createCronUi, cronReferenceBlock, MAX_CRON_MIRROR_CONTEXT_BYTES, MAX_CRON_REPLY_CONTEXT_BYTES } from "./cron-ui.js";
@@ -374,6 +375,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     listBotSkills: services.listBotSkills,
     readBotSkill: services.readBotSkill,
   });
+  const busyUi = createBusyUi(uiHost);
   const cronUi = createCronUi(uiHost, () => scheduler);
   const cronActionTimer = setInterval(() => { cronUi.prune(); reviewUi.prune(); skillsUi.prune(); providerActions.prune(); }, 60000); cronActionTimer.unref();
 
@@ -382,7 +384,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     await telegramRetry(() => {
       assertTopicOpen(approval.chatId);
       return editText(approval.chatId, approval.messageId!,
-        (redact(approval.text, manager.locale(approval.chatId)).trim() || tr(approval.chatId, "approvalFallback")) + "\n\n" + formatCardStatus(approval.status, "approval", manager.locale(approval.chatId)), { reply_markup: { inline_keyboard: [] } });
+        (approval.bgTaskId ? tr(approval.chatId, "bgApproval", { id: approval.bgTaskId }) + "\n" : "") + (redact(approval.text, manager.locale(approval.chatId)).trim() || tr(approval.chatId, "approvalFallback")) + "\n\n" + formatCardStatus(approval.status, "approval", manager.locale(approval.chatId)), { reply_markup: { inline_keyboard: [] } });
     });
   };
   const questionView = (q: PendingQuestion) => {
@@ -439,10 +441,11 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       for (const flight of inboundFlights) if (flight.chatKey === e.chatKey) flight.invalidated = true;
       scheduler?.broadcasts.clearChat(e.chatKey);
       for (const [token, action] of memoryActions) if (action.chatKey === e.chatKey) memoryActions.delete(token);
-      cronUi.clearChat(e.chatKey); reviewUi.clearChat(e.chatKey); skillsUi.clearChat(e.chatKey);
+      busyUi.clearChat(e.chatKey); cronUi.clearChat(e.chatKey); reviewUi.clearChat(e.chatKey); skillsUi.clearChat(e.chatKey);
       finalJobs.delete(e.chatKey); return;
     }
     if (usageAbort.signal.aborted || deletedTopics.has(e.chatKey)) return;
+    if (e.kind === "bg-done" || e.kind === "queue-paused" || e.kind === "queue-dispatched") { busyUi.handleEvent(e); return; }
     if (e.kind === "rate-limit-detected") {
       if (!config.geminiFallbackApiKey || manager.activeProvider() !== "subscription") return;
       const epoch = providerEpoch;
@@ -529,7 +532,8 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
         if (a.status) return;
         const keyboard = new InlineKeyboard();
         a.request.options.forEach((option, index) => keyboard.text(redact(option.name, manager.locale(e.chatKey)).slice(0, 100), "p:" + a.token + ":" + index).row());
-        const message = await send(e.chatKey, redact(a.text, manager.locale(e.chatKey)).trim() || tr(e.chatKey, "approvalFallback"), keyboard);
+        const message = await send(e.chatKey, (a.bgTaskId ? tr(e.chatKey, "bgApproval", { id: a.bgTaskId }) + "\n" : "") +
+          (redact(a.text, manager.locale(e.chatKey)).trim() || tr(e.chatKey, "approvalFallback")), keyboard);
         a.messageId = message.message_id;
         // Cancellation can happen while Telegram sendMessage is in flight.
         if (a.status) await updateApproval(a);
@@ -540,9 +544,9 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     const id = e.turn.turnId;
     if (e.kind === "turn-start") {
       const baseCwd = manager.outboundBaseCwd(e.chatKey);
-      const skillFlight = skillsUi.createFlight(e.chatKey);
+      const skillFlight = skillsUi.createFlight(e.chatKey), queueNotice = busyUi.beforeTurnOutput(e.chatKey);
       renderers.set(id, { chatKey: e.chatKey, skillFlight, renderer: new ProgressRenderer({
-        send: (text, mode, signal) => ordered(e.chatKey, async () => (await sendText(e.chatKey, text, { parse_mode: mode }, signal)).message_id, { signal }),
+        send: (text, mode, signal) => queueNotice.then(() => ordered(e.chatKey, async () => (await sendText(e.chatKey, text, { parse_mode: mode }, signal)).message_id, { signal })),
         edit: (messageId, text, mode, signal, bestEffort) => ordered(e.chatKey, async () => {
           await editText(e.chatKey, messageId, text, { parse_mode: mode }, signal);
         }, { signal, priority: bestEffort ? "best-effort" : "normal" }),
@@ -570,7 +574,9 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       /^delete(?:\s|$)/i.test(argument(ctx));
     await safe(async () => {
       // Active /skills draft and /skills use persist locale only after validation succeeds.
-      const localRead = /^(?:sp|sh|sn):/.test(ctx.callbackQuery?.data ?? "") || /^cr:[rd]:[a-f0-9]{8}$/.test(ctx.callbackQuery?.data ?? "") || /^rv:(?:[ars]|b[ar]):[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") ||
+      const busyRead = ctx.callbackQuery?.data === "qu:l" || !hasForwardOrigin(ctx.message ?? {}) &&
+        (ctx.hasCommand("queue") || ctx.hasCommand("bg")) && /^(?:list)?$/.test(argument(ctx));
+      const localRead = busyRead || /^(?:sp|sh|sn):/.test(ctx.callbackQuery?.data ?? "") || /^cr:[rd]:[a-f0-9]{8}$/.test(ctx.callbackQuery?.data ?? "") || /^rv:(?:[ars]|b[ar]):[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") ||
         !hasForwardOrigin(ctx.message ?? {}) && (ctx.hasCommand("memory") || ctx.hasCommand("history") || ctx.hasCommand("skills") || ctx.hasCommand("cron") || ctx.hasCommand("review"));
       if (!deleting && !localRead) manager.setLocale(key(ctx), resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx))));
       // Forwarded slash text bypasses registered commands, even when Telegram supplies command entities.
@@ -578,6 +584,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       else await next();
     })(ctx);
   });
+  busyUi.register();
   const enqueue = (ctx: Context, source?: AttachmentSource) => {
     if (stopping || deletedTopics.has(key(ctx))) return;
     const chatKey = key(ctx), message = ctx.message!;
@@ -691,9 +698,9 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     await sendFiles(key(ctx), [parseOutboundRequest(body)], 0);
   }));
   bot.command("compact", safe(async ctx => {
-    manager.userInput(key(ctx)); await flushInbound(key(ctx));
-    const arg = argument(ctx);
-    const result = await manager.compact(key(ctx), arg || undefined);
+    await flushInbound(key(ctx));
+    const arg = argument(ctx), skip = /^--(?:skip-flush|no-flush)(?:\s|$)/.exec(arg);
+    const result = await manager.compact(key(ctx), (skip ? arg.slice(skip[0].length).trim() : arg) || undefined, { skipFlush: !!skip });
     if (result) await reply(ctx, ct(ctx, "compactDone") +
       (result.tokensBefore !== undefined || result.estimatedTokensAfter !== undefined ? "\n" + ct(ctx, "compactTokens", {
         before: result.tokensBefore ?? "?", after: result.estimatedTokensAfter ?? "?",

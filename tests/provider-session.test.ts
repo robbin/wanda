@@ -121,6 +121,34 @@ function fixture(t: TestContext, overrides: Partial<ManagerConfig> = {}, state?:
 }
 const chat = (cwd: string, fields: Partial<ChatState> = {}): ChatState => ({ defaultCwd: cwd, updatedAt: "2026-02-03", ...fields });
 
+test("side sessions follow API while Cron stays subscription, with colliding IDs and isolated approvals", async t => {
+  const h = fixture(t);
+  await h.manager.switchProvider("gemini_api");
+  h.api().fixedId = "same-id"; h.subscription.fixedId = "same-id";
+  h.manager.startBackgroundTask("1", "API background");
+  const cron = h.manager.runIsolatedTask({ id: "cron", name: "cron", prompt: "subscription cron", cwd: h.cwd, mode: "default", source: "manual", timeoutSeconds: 10 });
+  await until(() => h.api().requests.length === 1 && h.subscription.requests.length === 1);
+  await assert.rejects(h.manager.switchProvider("subscription"), ui(UiErrorCode.TaskRunning));
+  h.api().chunk("same-id", "API result"); h.subscription.chunk("same-id", "Cron result");
+  const request: PermissionRequest = { sessionId: "same-id", rpcId: 70, toolCall: { title: "bash", kind: "execute", rawInput: { command: "ls" } },
+    options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }] };
+  for (const f of h.api().permissions) f(request);
+  for (const f of h.subscription.permissions) f(request);
+  const approval = h.events.find(e => e.kind === "approval")!.approval;
+  assert.ok(approval.bgTaskId); assert.equal(h.subscription.permissionReplies[0]![1].outcome, "cancelled");
+  await h.manager.approve("1", approval.token, 0);
+  assert.equal(h.api().permissionReplies[0]![1].outcome, "selected");
+  h.api().last.resolve({ stopReason: "end_turn" }); h.subscription.last.resolve({ stopReason: "end_turn" });
+  assert.equal((await cron).text, "Cron result");
+  await until(() => h.events.some(e => e.kind === "bg-done"));
+  assert.equal(h.events.find(e => e.kind === "bg-done")!.result.text, "API result");
+  await until(() => h.manager.listBackgroundTasks("1").length === 0);
+  const btw = h.manager.runSideQuestion("1", "API quick ask");
+  await until(() => h.api().requests.length === 2); h.api().chunk("same-id", "short answer");
+  h.api().last.resolve({ stopReason: "end_turn" }); assert.equal((await btw).text, "short answer");
+  assert.equal(h.subscription.requests.length, 1);
+});
+
 for (const queryKind of ["list", "stats"] as const) for (const outcome of ["success", "error"] as const)
   test(`in-flight ${queryKind} fences provider switching through queue waits and ${outcome} cleanup`, async t => {
     const h = fixture(t), idle = idleClock(h.manager);

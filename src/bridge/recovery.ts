@@ -20,7 +20,7 @@ interface Ports {
   notice(chatKey: string, code: NoticeCode, values: Record<string, number>): void;
 }
 export function continuationPrompt(seconds: number): string {
-  return `[System Auto-Recovery] The previous upstream streaming response was silent for over ${seconds}s, so the stalled connection was automatically canceled. Strictly continue remaining steps based on existing tool outputs and current disk state—do not repeat completed writes, commands, or external actions. Verify any uncertain side effects first, ask the user if unsure, and do not retry blindly; if the task is already complete, report the result directly. Continue in the same language as the conversation.`;
+  return `[System Auto-Recovery] The previous upstream streaming response was silent for over ${seconds}s, so the stalled connection was automatically canceled. Strictly continue remaining steps based on existing tool outputs and current disk state—do not repeat completed writes, commands, or external actions. Verify any uncertain side effects first, ask the user if unsure, and do not retry blindly; if the task is already complete, report the result directly. Continue in the same language as the conversation. Before continuing or if context is getting long, first persist any important settled facts, user preferences, or durable decisions via memory_write (or note a brief proposal if approval is needed) so they are not lost if context compacts.`;
 }
 /** One in-memory chain per chat. Object identity fences every delayed continuation. */
 export class Recovery {
