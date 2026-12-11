@@ -35,7 +35,10 @@ function scheduling(t: TestContext, deliver: CronDelivery) {
   const h = fixture(t); let executions = 0;
   const manager = { runIsolatedTask: async () => { executions++; return h.result; } };
   const scheduler = new CronScheduler(h.config, manager, deliver, { now: h.now });
-  t.after(() => scheduler.stop(20));
+  t.after(async () => {
+    try { await scheduler.stop(20); }
+    finally { fs.rmSync(h.root, { recursive: true, force: true }); }
+  });
   return { ...h, scheduler, manager, executions: () => executions,
     view: () => scheduler.listJobs().jobs[0]!, idle: () => until(() => !scheduler.listJobs().jobs[0]!.running) };
 }

@@ -16,13 +16,28 @@ export async function until(predicate: () => unknown, timeout = 4000): Promise<v
   const deadline = Date.now() + timeout;
   while (!predicate()) { if (Date.now() > deadline) throw new Error("test wait timed out"); await sleep(5); }
 }
+const trackedTempDirs = new Set<string>();
+let exitCleanupRegistered = false;
+function trackTempDir(path: string): void {
+  trackedTempDirs.add(path);
+  if (!exitCleanupRegistered) {
+    exitCleanupRegistered = true;
+    process.once("exit", () => {
+      for (const dir of trackedTempDirs) {
+        try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+      }
+    });
+  }
+}
 export function temp(t: TestContext): string {
   const path = mkdtempSync(resolve("tests", ".tmp-"));
+  trackTempDir(path);
   t.after(() => rmSync(path, { recursive: true, force: true }));
   return path;
 }
 export function setup(t: TestContext, options: { knowledgeWorkspace?: boolean; knowledgeSkills?: string[]; skillNudgeMinTools?: number; historyArchiveEnabled?: boolean; mcpEnabled?: boolean; contextWarnPercent?: number; sessionInstructions?: boolean; cancelTimeoutMs?: number; quietNoticeMs?: number; mode?: string; permissionPolicy?: PermissionPolicy; asyncOutput?: AsyncOutputOptions } & RecoveryOptions = {}) {
   const root = mkdtempSync(resolve("tests", ".tmp-")), cwd = resolve(root, "work"), other = resolve(cwd, "other"), stateFile = resolve(root, "state", "state.json");
+  trackTempDir(root);
   mkdirSync(other, { recursive: true });
   const knowledgeRoot = options.knowledgeWorkspace ? resolve(root, "knowledge") : undefined;
   if (knowledgeRoot) mkdirSync(knowledgeRoot);
