@@ -429,7 +429,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     menus, sessionMenus, memoryActions, inboundFlights, finalJobs, renderers,
     chatActivity, batcher, getScheduler: () => scheduler,
     busyUi, cronUi, reviewUi, skillsUi, telegramRetry, typing, deleteMessage, noticeKey,
-    editTextRaw: editText,
+    editMessage: editText,
   }));
 
   bot.use(async (ctx, next) => {

@@ -13,7 +13,6 @@ import type { BotMemoryAction, BotMenu, BotSessionMenu } from "./bot-events.js";
 import type { BotServices } from "./bot.js";
 import type { createCronUi } from "./cron-ui.js";
 import { formatContextUsage, renderTables, splitText, type telegramRetry as retryFn } from "./formatter.js";
-import type { InboundBatcher } from "./inbound-batcher.js";
 import type { ProgressRenderer } from "./progress-renderer.js";
 import { parseProviderArgument, type ProviderActionKind, type ProviderActions } from "./provider-actions.js";
 import type { createReviewUi } from "./review-ui.js";
@@ -37,7 +36,7 @@ export interface BotCommandsDeps {
   renderers: Map<string, { chatKey: string; renderer: ProgressRenderer; skillFlight: SkillFlight }>;
   chatActivity: Map<string, number>;
   finalJobs: Map<string, Promise<void>>;
-  batcher: InboundBatcher<any>;
+  batcher: { clearChat(chatKey: string): void; drop(chatKey: string): boolean };
   cronUi: ReturnType<typeof createCronUi>;
   reviewUi: ReturnType<typeof createReviewUi>;
   skillsUi: ReturnType<typeof createSkillsUi>;

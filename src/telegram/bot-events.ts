@@ -9,8 +9,7 @@ import { formatCardStatus, type MessageKey } from "../i18n.js";
 import { redact, redactSecrets } from "../logger.js";
 import type { createBusyUi } from "./busy-ui.js";
 import type { createCronUi } from "./cron-ui.js";
-import { renderTables, splitText, type telegramRetry as retryFn } from "./formatter.js";
-import type { InboundBatcher } from "./inbound-batcher.js";
+import { checkAbort, renderTables, splitText, type telegramRetry as retryFn } from "./formatter.js";
 import { ProgressRenderer } from "./progress-renderer.js";
 import type { ProviderActionKind, ProviderActions } from "./provider-actions.js";
 import type { createReviewUi } from "./review-ui.js";
@@ -44,7 +43,7 @@ export interface BotEventsDeps {
   finalJobs: Map<string, Promise<void>>;
   renderers: Map<string, { chatKey: string; renderer: ProgressRenderer; skillFlight: SkillFlight }>;
   chatActivity: Map<string, number>;
-  batcher: InboundBatcher<any>;
+  batcher: { clearChat(chatKey: string): void };
   getScheduler: () => CronScheduler | undefined;
   busyUi: ReturnType<typeof createBusyUi>;
   cronUi: ReturnType<typeof createCronUi>;
@@ -54,7 +53,7 @@ export interface BotEventsDeps {
   typing: (chatKey: string, extraSignal?: AbortSignal) => Promise<void>;
   deleteMessage: (chatKey: string, messageId: number, extraSignal?: AbortSignal) => Promise<boolean>;
   noticeKey: (code: MessageKey) => MessageKey;
-  editTextRaw: (chatKey: string, messageId: number, text: string, options?: Parameters<TelegramUiHost["bot"]["api"]["editMessageText"]>[3], extraSignal?: AbortSignal) => Promise<unknown>;
+  editMessage: (chatKey: string, messageId: number, text: string, options?: Parameters<TelegramUiHost["bot"]["api"]["editMessageText"]>[3], extraSignal?: AbortSignal) => Promise<unknown>;
 }
 
 export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => void {
@@ -62,7 +61,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
     host, providerActions, clearProviderCards, providerCard, quotaProbe,
     menus, sessionMenus, memoryActions, inboundFlights, finalJobs, renderers,
     chatActivity, batcher, getScheduler, busyUi, cronUi, reviewUi, skillsUi,
-    telegramRetry, typing, deleteMessage, noticeKey, editTextRaw,
+    telegramRetry, typing, deleteMessage, noticeKey, editMessage,
   } = deps;
   const { config, manager, shutdownSignal, isTopicDeleted, tr, send, sendText, sendFormatted, sendFiles, ordered, deliver, withShutdownSignal, assertTopicOpen, deliveryError, removeProviderButtons } = host;
 
@@ -73,7 +72,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
     if (isTopicDeleted(approval.chatId) || !approval.messageId) return;
     await telegramRetry(() => {
       assertTopicOpen(approval.chatId);
-      return editTextRaw(approval.chatId, approval.messageId!,
+      return editMessage(approval.chatId, approval.messageId!,
         (approval.bgTaskId ? tr(approval.chatId, "bgApproval", { id: approval.bgTaskId }) + "\n" : "") + (redact(approval.text, manager.locale(approval.chatId)).trim() || tr(approval.chatId, "approvalFallback")) + "\n\n" + formatCardStatus(approval.status, "approval", manager.locale(approval.chatId)), { reply_markup: { inline_keyboard: [] } });
     });
   };
@@ -108,7 +107,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
           q.messageId = (await send(q.chatId, view.text, view.keyboard)).message_id;
           questionViews.set(q, signature);
         } else if (questionViews.get(q) !== signature) {
-          await telegramRetry(() => editTextRaw(q.chatId, q.messageId!, view.text, { reply_markup: view.keyboard }));
+          await telegramRetry(() => editMessage(q.chatId, q.messageId!, view.text, { reply_markup: view.keyboard }));
           questionViews.set(q, signature);
         }
         // Coalesce updates received during the API wait rather than growing a promise chain.
@@ -188,7 +187,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
         // Deletion/session switch can happen while Telegram is sending the card.
         if (isTopicDeleted(e.chatKey)) return;
         if (manager.snapshot(e.chatKey).state.activeSessionId !== e.sessionId) {
-          await editTextRaw(e.chatKey, message.message_id, text, { reply_markup: { inline_keyboard: [] } }); return;
+          await editMessage(e.chatKey, message.message_id, text, { reply_markup: { inline_keyboard: [] } }); return;
         }
         memoryActions.set(token, { chatKey: e.chatKey, sessionId: e.sessionId, messageId: message.message_id,
           text, expires: Date.now() + MEMORY_TTL });
@@ -252,7 +251,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
       let anchorSeq = 0;
       let inOutputLock = false;
       const runOrdered = <T>(action: () => Promise<T>, options: { signal?: AbortSignal; priority?: "best-effort" | "normal" } = {}): Promise<T> =>
-        inOutputLock ? withShutdownSignal(options.signal, async signal => { if (signal.aborted) throw new DOMException("Stopped", "AbortError"); assertTopicOpen(e.chatKey); return action(); })
+        inOutputLock ? withShutdownSignal(options.signal, async signal => { checkAbort(signal); assertTopicOpen(e.chatKey); return action(); })
           : ordered(e.chatKey, action, options);
       renderers.set(id, { chatKey: e.chatKey, skillFlight, renderer: new ProgressRenderer({
         send: (text, mode, signal) => (inOutputLock ? Promise.resolve() : queueNotice).then(() => runOrdered(async () => {
@@ -262,7 +261,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
           return message.message_id;
         }, { signal })),
         edit: (messageId, text, mode, signal, bestEffort) => runOrdered(async () => {
-          await editTextRaw(e.chatKey, messageId, text, { parse_mode: mode }, signal);
+          await editMessage(e.chatKey, messageId, text, { parse_mode: mode }, signal);
         }, { signal, priority: bestEffort ? "best-effort" : "normal" }),
         delete: (messageId, signal) => runOrdered(() => deleteMessage(e.chatKey, messageId, signal), { signal })
           .catch(error => {
