@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs, { existsSync, linkSync, lstatSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import fs, { existsSync, linkSync, lstatSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { acquireExclusiveLock, PrivateStateFiles, readSafeUtf8Snapshot } from "../src/bridge/safe-io.js";
 import { temp } from "./helpers.js";
@@ -127,14 +127,18 @@ test("acquireExclusiveLock: lazy payload skipped on busy lock, cleaned up on pay
   );
   assert.equal(busyPayloadCalls, 0);
 
-  // Replace the lock file with a different inode; first.release() must not delete the replacement.
-  unlinkSync(lockPath);
+  // Keep the original inode allocated via rename so Linux filesystems cannot reuse it for the replacement.
+  const originalIno = lstatSync(lockPath).ino;
+  const archivedLockPath = resolve(dir, "state.lock.orig");
+  renameSync(lockPath, archivedLockPath);
   writeFileSync(lockPath, '{"owner":"replacement"}\n');
   const replacementIno = lstatSync(lockPath).ino;
+  assert.notEqual(replacementIno, originalIno);
   first.release();
   assert.equal(existsSync(lockPath), true);
   assert.equal(lstatSync(lockPath).ino, replacementIno);
   unlinkSync(lockPath);
+  unlinkSync(archivedLockPath);
 
   // Payload callback throwing must release the newly created lock file and propagate the error.
   assert.throws(
