@@ -62,6 +62,10 @@
   - 无人值守防失控熔断：支持按 profile／任务设置单日自动运行次数上限；超限仅暂停自动无人值守任务并提示，始终保留主人手动聊天畅通，不做复杂的按量计费估算。
   - 提供纯本地只读、零 token 消耗的 Telegram `/stats [7d|30d|all]` 斜杠命令与 `wanda stats` CLI，作为不造 Web UI 的轻量“文字版统计面板”：按手机端友好卡片汇总个人资产体量（`MEMORY.md` 占比、主题笔记数、技能分布、历史归档规模、待审提案与 `/inbox` 计数）、通道与话题交互分布及 Cron 执行统计，不打断运行中任务。
   - 提供 `wanda cron runs <id>`（及对应只读查询）查看单个任务的近期执行轨迹、跳过原因、投递状态与耗时分布，不做重型系统体检。
+- [ ] 知识库技能市场与安全安装流（Wanda Skill Catalog & Safe Install）
+  - 基于 L1 通用知识库五原语（`knowledge_search`、`knowledge_overview`、`knowledge_links`、`knowledge_health`、`knowledge_capture`）与 L2 Starter 模板演进，面向普通用户提供零重后端、基于 Git 静态清单（`catalog.json`）与官网画廊的知识库场景技能目录（如读书笔记、周复盘、旅行规划、个人 CRM、习惯追踪等）；前期继续随主仓 `templates/skills/` 维护，待数量增长或开放社区 PR 投稿时再拆出独立精选目录仓（如 `wanda-skills`）。
+  - 提供本地 `wanda skills templates` 浏览与 `wanda skills install <name>` 安全安装流，对接 `~/.wanda/shared/skills/` 多 profile 公共技能层；安装一律复用到位的待审提案与 64 位 SHA-256 摘要审批闭环（`propose -> show -> approve -> rollback`），绝不静默覆盖既有技能、绝不自动更新，并显式标出附带 `scripts/` 的代码风险告警。
+  - 社区投稿坚持 PR 人工精选与 CI 自动门禁（frontmatter 合法性、隐私与密钥扫描、`<KNOWLEDGE_ROOT>/AGENTS.md` 优先避让声明、脚本风险审计），保持纯 Markdown 标准兼容其他原生 Agent CLI。
 
 ## 远期观察（暂不排期）
 

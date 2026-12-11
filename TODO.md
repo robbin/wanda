@@ -62,6 +62,10 @@ Prioritizing heterogeneous multi-bot delegation, shared resource queueing, and c
   - Unattended runaway circuit breaker: per-profile/per-job daily automated run caps; hitting a cap pauses only unattended runs and notifies the user while keeping interactive chat unrestricted—skipping complex usage-based billing estimates.
   - Read-only, zero-token `/stats [7d|30d|all]` and `wanda stats` CLI summarizing personal asset size (`MEMORY.md` usage, topic notes, skill distribution, archive size, pending proposals, `/inbox` count), channel/topic activity, and Cron stats without interrupting running turns.
   - Add `wanda cron runs <id>` for per-job recent execution traces, skip reasons, delivery states, and latency distributions without building a heavy health-monitoring suite.
+- [ ] Knowledge-vault skill catalog & safe install workflow (Wanda Skill Catalog)
+  - Build on the five directory-agnostic L1 knowledge primitives (`knowledge_search`, `knowledge_overview`, `knowledge_links`, `knowledge_health`, `knowledge_capture`) and L2 starter templates to offer a lightweight, zero-backend Git-curated skill catalog (`catalog.json` + website showcase) covering common personal-vault workflows (reading notes, weekly reviews, travel planning, personal CRM, habit logs, etc.); keep early starter templates inside the main repo's `templates/skills/` and split out a dedicated curated repo (e.g. `wanda-skills`) only once the catalog scales or opens to external PRs.
+  - Add local `wanda skills templates` browsing and `wanda skills install <name>` targeting either profile-private skills or the shared `~/.wanda/shared/skills/` layer; route every install through the existing digest-bound proposal and rollback ledger (`propose -> show -> approve -> rollback`), never silently overwriting existing skills or auto-updating, with explicit risk warnings for bundled `scripts/`.
+  - Keep community submissions PR-curated with automated CI checks (frontmatter validity, secret/PII lint, `<KNOWLEDGE_ROOT>/AGENTS.md` precedence rule, and script risk audit) while staying standard Markdown compatible with other native agent CLIs.
 
 ## Backlog (Unscheduled)
 
