@@ -51,7 +51,7 @@ export class RpcAcpClient implements AgentBackend {
       }), transport.onError(reason => { if (this.transport === transport) void this.forceReset(reason).catch(() => {}); })];
       try {
         const result = await this.request("initialize", {
-          protocolVersion: 1, clientInfo: { name: "wanda", version: "1.0.0" }, clientCapabilities: { elicitation: { form: {} } },
+          protocolVersion: 1, clientInfo: { name: "wanda", version: "1.1.0" }, clientCapabilities: { elicitation: { form: {} } },
         }).promise;
         if (!z.object({ protocolVersion: z.literal(1) }).safeParse(result).success) throw new Error("protocol_mismatch");
       } catch {

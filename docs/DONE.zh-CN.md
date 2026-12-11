@@ -167,3 +167,15 @@
   - [x] `SKILL.md` 外部命令依赖解析与汇总（`src/bridge/skills/skills.ts`）：新增 `parseSkillDependencies` 与只读 `collectSkillDependencies`，支持可选 frontmatter `requires`（行内数组、逗号列表、多行列表与 `requires.bins` 嵌套写法），严格校验纯命令名（拦截路径穿越与 shell 元字符，单技能上限 16 项），自动汇总 Bot 私有技能与受白名单约束的知识库技能并遵循 Bot 优先遮蔽规则。
   - [x] `wanda doctor` 静态可执行探测与 `rg` 必检（`src/ops/service.ts`）：新增零子进程执行的 `findExecutableCommand` 静态文件探测；每次 `wanda doctor` 必检 `rg`（区分标准无 PATH 路径 `/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin` 与普通 `PATH` 命中，缺失或绑定 `KNOWLEDGE_ROOT` 且不在标准路径时给出 `[WARN]` 及平台安装建议），并按命令聚合巡检所有生效技能声明的外部 CLI 依赖与非法声明告警。
   - [x] `knowledge_search` 同义词／跨语言检索提示微调（`src/mcp/server.ts`）：在保持 6.5 KiB 工具 schema 预算和零向量依赖前提下，明确告知模型按空格执行精确词法 AND 匹配，结果稀疏或跨语言概念时应拆词分次检索。
+- [x] 多 Bot 共享基座、`bots/` 目录重命名与动态花名册（v1.1.0 第一期）
+  - [x] 将命名分身目录从 `~/.wanda/profiles/<name>/` 升级为 `~/.wanda/bots/<name>/`，CLI 主命令升级为 `wanda bot`（保留 `wanda profile` 别名），对旧版 `profiles/` 保持非破坏性告警并加入严格按服务文件类型解析的归属校验，防止误卸载或覆盖仍在运行的旧服务。
+  - [x] 新增跨 Bot 共享基座 `~/.wanda/shared/USER.md`（只读、8 KiB 预算、纯注释启动模板零注入）与 `~/.wanda/shared/skills/`（`bot > shared > knowledge` 不穿透覆盖，Pi 挂载按实际 frontmatter 名称逐项校验遮蔽），并在 `wanda doctor` 加入共享基座只读体检。
+  - [x] 动态生成只读活跃花名册（上限 2 KiB，按各 Bot `BOT.md` 首段自动摘要，单 Bot 零字节注入），让多角色分身天然感知彼此职责。
+- [x] `/review` 防熵增升级、时间锚点与主人原话核验（v1.1.0 第二期）
+  - [x] 确立轻量时间语义（`(as of YYYY-MM-DD)` 快照锚点与行尾 `· until YYYY-MM-DD` 有效期后缀）、指针优于抄录、退役／迁移实体联动 `batch` 清扫与禁止一次性验证码／回执流水沉淀的防熵增纪律。
+  - [x] 新增零模型确定性过期清理：精确行偏移绑定（防代码块误删、支持 CRLF 全链路），与持久化待审模型提案双向协调覆盖／自动失效旧删除，拒绝按稳定内容身份永久抑制，版本变更或 7 天自然过期可基于最新记忆重提，且不消耗自动复盘单日模型配额。
+  - [x] 新增双语非阻断核验预警 `assistantOnlyTokens`（区分主人原话与助手回复）与 `transientDataWarning`（先剥离 URL／路径并豁免普通政策说明、时间戳与 commit 哈希）。
+- [x] 主题／项目记忆（`memory/<topic>.md`）三级渐进加载与改前原子轻备份（v1.1.0 第三期；[记忆架构指南](./memory-architecture.zh-CN.md)）
+  - [x] 实现 L0（`shared/USER.md` + `BOT.md` + `MEMORY.md`）→ L1（`memory/` 极简索引，最多 32 条／2 KiB，无目录严格零额外字节）→ L2（按显式 `memory/<slug>.md` 提及 > 绑定 Telegram `threadId` > 绑定 `cwd` 按需预载最多 2 份、每份 8 KiB）的三级渐进加载；每份主题笔记享有独立 16 KiB 预算，支持 `locked: true`、只读权限锁及畸形／空锁值 fail-closed。
+  - [x] 新增 `dirname(STATE_FILE)/memory-backups/` 受保护严格私有（`0700`）改前纯文本轻备份：采用临时文件 + `fsync` + 原子 `rename` + 目录 `fsync`（不吞真实 I/O 错误），备份后替换前二次复核目标版本与锁状态，按目标留存 10 份／全局上限 100 份，自动覆盖 `memory_write` 与 `/review` 审批落盘。
+  - [x] MCP `memory_read`／`memory_write` 扩展可选 `topic`（保持三工具与 2,556 B schema 预算），CLI 新增 `wanda memory topics`、`wanda memory backups` 与带完整安全／预算预检预览的 `wanda memory restore [--yes]`；全量验证 3,215 项测试全绿。

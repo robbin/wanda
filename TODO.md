@@ -8,16 +8,8 @@ Design principle: rely on native local agent CLIs as the underlying runtime to r
 
 ## P0: Runtime Foundation & High-Frequency Daily UX
 
-Focusing on the shared multi-bot foundation, high-signal layered personal memory, everyday mobile ergonomics, and explicit privacy boundaries.
+Focusing on everyday mobile ergonomics, knowledge vault ergonomics, explicit privacy boundaries, and per-job backend/model overrides.
 
-- [x] `/review` anti-entropy upgrades, time anchors & user-quote verification (Phase 2)
-  - Lightweight time semantics & expiry cleanup: adopt `(as of YYYY-MM-DD)` time anchors for mutable fact snapshots and `· until YYYY-MM-DD` expiry suffixes for time-bounded entries; scan existing memory during `/review` to proactively propose `remove` or update actions for expired `until` entries.
-  - Pointer over copy: when a conversation references knowledge-vault notes, repo `AGENTS.md`, or skill files, propose storing a path pointer instead of duplicating summaries as a second source of truth.
-  - Coordinated cleanup for retired/migrated entities: when new events mark a bot, tool, domain, or workflow as deleted, retired, or migrated, scan existing memory for stale references to the old entity and bundle cleanup into a single `batch` proposal.
-  - Filter transient receipts & verify user quotes: forbid persisting one-off verification codes, transaction reference IDs, receipts, or unnecessary account/license IDs into long-term memory; distinguish user utterances from assistant replies and flag numbers, paths, URLs, or key facts that appear only in assistant inferences without grounding in user quotes or prior memory.
-- [x] Topic/project memory (`memory/<topic>.md`) & lightweight pre-write backups (Phase 3)
-  - Extend the shared-base + `BOT.md` + `MEMORY.md` architecture with `workspace/memory/<topic>.md` (confirmed background for long-running projects, clients, courses, infrastructure, or domains, with a minimal index and optional `· until YYYY-MM-DD` expiry, loaded on demand by cwd, topic binding, or explicit mention without duplicating repo docs or crowding the 16 KiB core budget, and lockable against overwrites).
-  - Lightweight change backups: before modifying `MEMORY.md` or topic notes, keep the last few plain-text snapshots under `state/` outside the workspace for quick recovery without introducing a heavy ledger mechanism.
 - [ ] Mobile micro-interaction polish
   - Quick failure recovery buttons: on upstream 503/429 or unexpected aborts, clearly distinguish user-initiated `/cancel` from silent upstream aborts; never silently auto-replay—render context-bound, single-use, expiring "Resend" and "Switch model & retry" buttons, with an explicit duplicate-execution warning whenever the turn already observed side effects (file writes, shell commands).
   - Workspace directory bookmarks: configure frequently used directories so `/cwd` offers inline buttons for one-tap switching on mobile without typing long paths.
