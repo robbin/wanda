@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { resolve } from "node:path";
 import { resolveEnvFile, runCli } from "../src/cli.js";
-import { parseProxyArgs } from "../src/acp/proxy.js";
+import { parseProxyArgs } from "../src/backend/agy/proxy.js";
 import { temp } from "./helpers.js";
 
 test("cli help and version report wanda metadata and resolved paths", async t => {

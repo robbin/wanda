@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { mockTelegram } from "./telegram-helpers.js";
 import { until } from "./helpers.js";
 import { t as text } from "../src/i18n.js";
-import { Watch } from "../src/acp/watch.js";
+import { Watch } from "../src/bridge/watch.js";
 import { MAX_SKILL_BYTES } from "../src/bridge/skills.js";
 
 const sends = (h: ReturnType<typeof mockTelegram>) => h.calls.filter(c => c.method === "sendMessage");

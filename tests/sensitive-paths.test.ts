@@ -66,6 +66,6 @@ test("Pi extension's complete local import graph has zero external or Node depen
       visit(resolve(dirname(path), match[1]!.replace(/\.js$/, ".ts")));
     }
   };
-  visit(fileURLToPath(new URL("../src/backend/pi-extension.ts", import.meta.url)));
+  visit(fileURLToPath(new URL("../src/backend/pi/extension.ts", import.meta.url)));
   assert.equal(visited.size, 3);
 });

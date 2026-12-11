@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { BackgroundTasks, MAX_BACKGROUND_TOOL_IDS } from "../src/acp/background-tasks.js";
+import { BackgroundTasks, MAX_BACKGROUND_TOOL_IDS } from "../src/backend/agy/background-tasks.js";
 
 const background = { rawOutput: "Tool is running as a background task", status: "completed" };
 const exit = (exit_code: unknown = 0, status = "completed") => ({ status, rawOutput: { exit_code } });

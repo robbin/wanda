@@ -762,7 +762,7 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
       const candidate = resolveEnvFile(undefined, ctx.appRoot, ctx.env, ctx.home, ctx.cwd);
       if (fs.existsSync(candidate)) proxyEnv.WANDA_ENV_FILE = candidate;
     }
-    const runProxy = ctx.runProxy ?? (await import("./acp/proxy.js")).runProxy;
+    const runProxy = ctx.runProxy ?? (await import("./backend/agy/proxy.js")).runProxy;
     try {
       const result = await runProxy(args, proxyEnv);
       if (result.signal) { process.kill(process.pid, result.signal); return 1; }

@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { mockTelegram, type TelegramCall } from "./telegram-helpers.js";
 import { until, sleep } from "./helpers.js";
 import { t as text, memoryConsolidationPrompt } from "../src/i18n.js";
-import { Watch } from "../src/acp/watch.js";
+import { Watch } from "../src/bridge/watch.js";
 import { MAX_MEMORY_BYTES } from "../src/bridge/memory.js";
 import { appendHistory } from "../src/bridge/history.js";
 

@@ -5,7 +5,7 @@ import { createTelegramBot } from "../src/telegram/bot.js";
 import { ProviderActions, PROVIDER_ACTION_TTL, MAX_PROVIDER_ACTIONS, parseProviderArgument } from "../src/telegram/provider-actions.js";
 import type { FrontendProvider } from "../src/bridge/state-store.js";
 import type { BridgeEvent } from "../src/bridge/session-manager.js";
-import type { UsageResult } from "../src/acp/usage.js";
+import type { UsageResult } from "../src/backend/agy/usage.js";
 import { commands, t as text, UiError, UiErrorCode, type Locale } from "../src/i18n.js";
 import { setup, until, sleep } from "./helpers.js";
 import { TurnTracker } from "../src/bridge/turn-tracker.js";

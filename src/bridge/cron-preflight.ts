@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { stopProcessGroup } from "../acp/process-group.js";
+import { stopProcessGroup } from "../backend/process-group.js";
 import { captureProcessFingerprint } from "../ops/process-fingerprint.js";
 import { accessSync, constants, lstatSync } from "node:fs";
 import { dirname, extname, resolve } from "node:path";

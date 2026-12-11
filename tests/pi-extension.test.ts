@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import extension, {
   APPROVAL_PREFIX, INTERNAL_MODE_COMMAND, APPROVAL_MODES, type ApprovalMode,
-} from "../src/backend/pi-extension.js";
+} from "../src/backend/pi/extension.js";
 import { CONSECUTIVE_DENY_STOP_REASON } from "../src/backend/permission-policy.js";
 
 type API = Parameters<typeof extension>[0];

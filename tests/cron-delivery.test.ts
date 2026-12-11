@@ -12,7 +12,7 @@ import { validateCwd } from "../src/config.js";
 import { safeLogs } from "../src/ops/service.js";
 import { t as text } from "../src/i18n.js";
 import { MAX_OUTPUT_QUEUE_PER_CHAT } from "../src/telegram/bot.js";
-import { Watch } from "../src/acp/watch.js";
+import { Watch } from "../src/bridge/watch.js";
 import { mockTelegram } from "./telegram-helpers.js";
 import { temp, until, sleep } from "./helpers.js";
 

@@ -1,20 +1,20 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { z } from "zod";
 import type { AcpConfigOption, ElicitationRequest, ElicitationResult, PermissionOutcome, PermissionRequest,
-  PromptContentBlock, PromptResult, RpcId, SessionUpdate } from "../acp/types.js";
-import { stopProcessGroup, type GroupStopOptions } from "../acp/process-group.js";
-import { captureProcessFingerprint, type ProcessFingerprint } from "../ops/process-fingerprint.js";
-import { sanitizeChildEnv } from "../config.js";
-import { buildBrainMcp, type BrainMcpOptions } from "../acp/brain-mcp.js";
-import { piExtensionPath, piPrivateSkills } from "./pi-resources.js";
-import { APPROVAL_MODES, INTERNAL_MODE_COMMAND, type ApprovalMode } from "./pi-extension.js";
-import { isPermissionPolicy, type PermissionPolicy } from "./permission-policy.js";
-import { decodePiDialog, encodePiAnswer, type PiDialog } from "./pi-ui.js";
-import { redact } from "../logger.js";
-import { MAX_FRAME_BYTES, PiJsonlDecoder, type PiFrame } from "./pi-jsonl.js";
-import { ensurePiSessionDirectory, findPiSessionFile, listPiSessions, piSessionDirectory } from "./pi-sessions.js";
+  PromptContentBlock, PromptResult, RpcId, SessionUpdate } from "../types.js";
+import { stopProcessGroup, type GroupStopOptions } from "../process-group.js";
+import { captureProcessFingerprint, type ProcessFingerprint } from "../../ops/process-fingerprint.js";
+import { sanitizeChildEnv } from "../../config.js";
+import { buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
+import { piExtensionPath, piPrivateSkills } from "./resources.js";
+import { APPROVAL_MODES, INTERNAL_MODE_COMMAND, type ApprovalMode } from "./extension.js";
+import { isPermissionPolicy, type PermissionPolicy } from "../permission-policy.js";
+import { decodePiDialog, encodePiAnswer, type PiDialog } from "./ui.js";
+import { redact } from "../../logger.js";
+import { MAX_FRAME_BYTES, PiJsonlDecoder, type PiFrame } from "./jsonl.js";
+import { ensurePiSessionDirectory, findPiSessionFile, listPiSessions, piSessionDirectory } from "./sessions.js";
 import { BackendRpcError, backendErrorKind, PI_CAPABILITIES, type AcpCallOptions, type AgentBackend,
-  type BackendErrorKind, type CompactResult, type SessionUsageStats, type SteerResult } from "./types.js";
+  type BackendErrorKind, type CompactResult, type SessionUsageStats, type SteerResult } from "../types.js";
 
 const number = z.number().finite().nonnegative();
 const modelSchema = z.object({ provider: z.string().min(1), id: z.string().min(1), name: z.string(), contextWindow: number.optional() });

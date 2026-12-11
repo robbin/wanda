@@ -2,11 +2,11 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { NdjsonDecoder } from "../acp/transport.js";
-import { PiJsonlDecoder, type PiFrame } from "../backend/pi-jsonl.js";
-import { stopProcessGroup } from "../acp/process-group.js";
+import { NdjsonDecoder } from "../backend/agy/transport.js";
+import { PiJsonlDecoder, type PiFrame } from "../backend/pi/jsonl.js";
+import { stopProcessGroup } from "../backend/process-group.js";
 import { captureProcessFingerprint } from "../ops/process-fingerprint.js";
-import type { JsonRpcMessage } from "../acp/types.js";
+import type { JsonRpcMessage } from "../backend/types.js";
 import { REVIEW_LIMITS } from "./review-history.js";
 import { ReviewError } from "./review-files.js";
 

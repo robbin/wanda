@@ -7,7 +7,7 @@ import { temp } from "./helpers.js";
 import { McpSession, type McpOptions, MEMORY_WRITE_TOOL } from "../src/mcp/server.js";
 import { memoryRead } from "../src/bridge/memory-store.js";
 import { runCli } from "../src/cli.js";
-import { buildBrainMcp } from "../src/acp/brain-mcp.js";
+import { buildBrainMcp } from "../src/backend/brain-mcp.js";
 import { protectedStatePaths, isProtectedStatePath } from "../src/bridge/file-safety.js";
 import { prepareOutboundFile } from "../src/bridge/outbound-files.js";
 import { appendHistory, scanHistory } from "../src/bridge/history.js";

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { AsyncOutputBuffer, type AsyncOutputOptions } from "../src/bridge/async-output.js";
-import type { SessionUpdate } from "../src/acp/types.js";
+import type { SessionUpdate } from "../src/backend/types.js";
 import { splitText, toSafeHtml, renderTables } from "../src/telegram/formatter.js";
 import { t as text } from "../src/i18n.js";
 import { setup, sleep, until } from "./helpers.js";

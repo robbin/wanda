@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { queryUsage, formatUsage, USAGE_TIMEOUT_MS, USAGE_MAX_BYTES, parseUsage, formatUsageResult, type UsageDependencies } from "../src/acp/usage.js";
-import { stopProcessGroup } from "../src/acp/process-group.js";
+import { queryUsage, formatUsage, USAGE_TIMEOUT_MS, USAGE_MAX_BYTES, parseUsage, formatUsageResult, type UsageDependencies } from "../src/backend/agy/usage.js";
+import { stopProcessGroup } from "../src/backend/process-group.js";
 import { fixture } from "./helpers.js";
 
 function fixtureSpawn(mode: string): NonNullable<UsageDependencies["spawn"]> {

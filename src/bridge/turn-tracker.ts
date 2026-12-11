@@ -1,10 +1,10 @@
 import { SKILL_NAME_PATTERN } from "./skills.js";
-import { unwrapMcpTool } from "../acp/tool-calls.js";
+import { unwrapMcpTool } from "../backend/types.js";
 import { redactSecrets, redactStreamingSecrets } from "../logger.js";
 import { UiError, UiErrorCode } from "../i18n.js";
 import { randomUUID } from "node:crypto";
-import type { RpcId, SessionUpdate } from "../acp/types.js";
-import type { AcpErrorKind } from "../acp/client.js";
+import type { RpcId, SessionUpdate } from "../backend/types.js";
+import type { AcpErrorKind } from "../backend/agy/client.js";
 export const MAX_TURN_TEXT_CHARS = 512 * 1024;
 const MAX_TOOL_IDS = 2048;
 function remember(ids: Set<string>, id: string): void {

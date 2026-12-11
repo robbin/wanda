@@ -7,7 +7,7 @@ import { SessionManager, type BridgeEvent } from "../src/bridge/session-manager.
 import { StateStore } from "../src/bridge/state-store.js";
 import { AsyncOutputBuffer } from "../src/bridge/async-output.js";
 import { AGY_CAPABILITIES, PI_CAPABILITIES, type AgentBackend, type AcpCallOptions } from "../src/backend/types.js";
-import type { AcpConfigOption, PromptResult, SessionUpdate } from "../src/acp/types.js";
+import type { AcpConfigOption, PromptResult, SessionUpdate } from "../src/backend/types.js";
 import { temp } from "./helpers.js";
 
 const drain = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };

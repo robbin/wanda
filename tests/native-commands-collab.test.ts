@@ -2,10 +2,10 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { TurnTracker } from "../src/bridge/turn-tracker.js";
 import { ProgressRenderer, truncateProgressTitle } from "../src/telegram/progress-renderer.js";
-import { Watch } from "../src/acp/watch.js";
+import { Watch } from "../src/bridge/watch.js";
 import { t as text, type Locale } from "../src/i18n.js";
 import { redact } from "../src/logger.js";
-import type { PromptContentBlock } from "../src/acp/types.js";
+import type { PromptContentBlock } from "../src/backend/types.js";
 import { setup, until } from "./helpers.js";
 import { mockTelegram, emitUpdate } from "./telegram-helpers.js";
 

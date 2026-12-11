@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { normalizeSessionCwd, normalizeSessionCwds } from "../src/acp/session-cwd.js";
-import { RpcAcpClient } from "../src/acp/client.js";
-import type { SessionInfo } from "../src/acp/types.js";
+import { normalizeSessionCwd, normalizeSessionCwds } from "../src/backend/agy/session-cwd.js";
+import { RpcAcpClient } from "../src/backend/agy/client.js";
+import type { SessionInfo } from "../src/backend/types.js";
 import { temp } from "./helpers.js";
 import { busySetup } from "./busy-helpers.js";
 

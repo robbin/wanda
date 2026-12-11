@@ -1,7 +1,7 @@
 import { lstatSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { SessionInfo } from "./types.js";
+import type { SessionInfo } from "../types.js";
 
 type StatPath = (path: string) => { isDirectory(): boolean };
 

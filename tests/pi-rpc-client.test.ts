@@ -2,11 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, chmodSync, linkSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { AcpRpcError } from "../src/acp/client.js";
+import { AcpRpcError } from "../src/backend/agy/client.js";
 import { BackendRpcError, PI_CAPABILITIES } from "../src/backend/types.js";
-import { ensurePiSessionDirectory, findPiSessionFile, listPiSessions, MAX_SESSION_HEADER_BYTES, piSessionDirectory } from "../src/backend/pi-sessions.js";
-import { formatPiToolTitle } from "../src/backend/pi-rpc-client.js";
-import { parseSupportedPiVersion, checkPiVersion } from "../src/backend/pi-version.js";
+import { ensurePiSessionDirectory, findPiSessionFile, listPiSessions, MAX_SESSION_HEADER_BYTES, piSessionDirectory } from "../src/backend/pi/sessions.js";
+import { formatPiToolTitle } from "../src/backend/pi/rpc-client.js";
+import { parseSupportedPiVersion, checkPiVersion } from "../src/backend/pi/version.js";
 import { temp, until } from "./helpers.js";
 import { piSetup } from "./pi-helpers.js";
 

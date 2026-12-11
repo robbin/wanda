@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { unwrapMcpTool } from "../acp/tool-calls.js";
-import type { SessionUpdate } from "../acp/types.js";
+import { unwrapMcpTool } from "../backend/types.js";
+import type { SessionUpdate } from "../backend/types.js";
 import { redact } from "../logger.js";
 
 export interface ToolLoopAction { action: "hint" | "abort"; tool: string; count: number }

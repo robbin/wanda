@@ -7,7 +7,7 @@ import { reviewFixture, ok, err } from "./review-helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
 import { t as text, commands, help } from "../src/i18n.js";
 import { until } from "./helpers.js";
-import { Watch } from "../src/acp/watch.js";
+import { Watch } from "../src/bridge/watch.js";
 import { safeLogs } from "../src/ops/service.js";
 import { formatProposalDetails, formatProposalSummary } from "../src/bridge/review-format.js";
 import { formatReviewResult } from "../src/bridge/review-cli.js";

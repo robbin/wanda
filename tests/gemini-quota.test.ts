@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { GeminiWeeklyQuotaProbe, GEMINI_QUOTA_CACHE_MS, inspectGeminiWeeklyQuota, parseUsage, formatUsageResult, type UsageResult } from "../src/acp/usage.js";
+import { GeminiWeeklyQuotaProbe, GEMINI_QUOTA_CACHE_MS, inspectGeminiWeeklyQuota, parseUsage, formatUsageResult, type UsageResult } from "../src/backend/agy/usage.js";
 
 function result(remaining?: number, disabled = false): UsageResult {
   return { kind: "success", groups: [{ id: "gemini", name: "Gemini", buckets: [

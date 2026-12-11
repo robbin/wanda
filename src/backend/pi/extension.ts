@@ -3,7 +3,7 @@
 import {
   CONSECUTIVE_DENY_LIMIT, CONSECUTIVE_DENY_STOP_REASON, isPermissionPolicy,
   isSensitiveCommand, isSensitiveReadPath, isSensitiveWritePath, type PermissionPolicy,
-} from "./permission-policy.js";
+} from "../permission-policy.js";
 
 export const APPROVAL_PREFIX = "[WANDA_APPROVAL] ";
 export const INTERNAL_MODE_COMMAND = "wanda-internal-mode";

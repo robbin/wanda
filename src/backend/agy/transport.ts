@@ -1,10 +1,10 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
-import { rpcSchema, type JsonRpcMessage } from "./types.js";
-import { stopProcessGroup } from "./process-group.js";
-import { captureProcessFingerprint } from "../ops/process-fingerprint.js";
-import { sanitizeChildEnv } from "../config.js";
-import { registerSecret } from "../logger.js";
+import { rpcSchema, type JsonRpcMessage } from "../types.js";
+import { stopProcessGroup } from "../process-group.js";
+import { captureProcessFingerprint } from "../../ops/process-fingerprint.js";
+import { sanitizeChildEnv } from "../../config.js";
+import { registerSecret } from "../../logger.js";
 
 export interface OwnedTransport {
   readonly pid: number | undefined;

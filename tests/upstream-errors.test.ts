@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AcpRpcError, type AcpErrorKind } from "../src/acp/client.js";
+import { AcpRpcError, type AcpErrorKind } from "../src/backend/agy/client.js";
 import { loadConfig } from "../src/config.js";
 import { t as text, type Locale } from "../src/i18n.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";

@@ -11,7 +11,7 @@ import { extractOutboundFiles, parseOutboundRequest, prepareOutboundFile, Outbou
 import { sendOutboundFile } from "../src/telegram/outbound.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
 import { TurnTracker } from "../src/bridge/turn-tracker.js";
-import { Watch } from "../src/acp/watch.js";
+import { Watch } from "../src/bridge/watch.js";
 import { t as text } from "../src/i18n.js";
 import { log } from "../src/logger.js";
 import { setup, temp, until } from "./helpers.js";

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setup, until } from "./helpers.js";
-import { AcpProxy } from "../src/acp/proxy.js";
+import { AcpProxy } from "../src/backend/agy/proxy.js";
 import type { PendingApproval } from "../src/bridge/session-manager.js";
 
 const DEFAULT_OPTIONS = [

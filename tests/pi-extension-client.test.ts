@@ -5,11 +5,11 @@ import { linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "n
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { PiRpcClient, type PiRpcClientOptions } from "../src/backend/pi-rpc-client.js";
-import { piPrivateSkills, piExtensionPath } from "../src/backend/pi-resources.js";
-import { decodePiDialog } from "../src/backend/pi-ui.js";
+import { PiRpcClient, type PiRpcClientOptions } from "../src/backend/pi/rpc-client.js";
+import { piPrivateSkills, piExtensionPath } from "../src/backend/pi/resources.js";
+import { decodePiDialog } from "../src/backend/pi/ui.js";
 import { parseQuestionForm } from "../src/bridge/questions.js";
-import type { ElicitationRequest, PermissionRequest, SessionUpdate } from "../src/acp/types.js";
+import type { ElicitationRequest, PermissionRequest, SessionUpdate } from "../src/backend/types.js";
 import { temp, until } from "./helpers.js";
 
 function setup(t: TestContext, options: Partial<PiRpcClientOptions> = {}) {

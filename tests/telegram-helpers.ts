@@ -3,7 +3,7 @@ import type { Bot } from "grammy";
 import type { Update } from "grammy/types";
 import { createTelegramBot, type BotServices } from "../src/telegram/bot.js";
 import type { TelegramFile } from "../src/telegram/attachments.js";
-import type { SessionUpdate } from "../src/acp/types.js";
+import type { SessionUpdate } from "../src/backend/types.js";
 import { setup, until } from "./helpers.js";
 
 import type { LocalePreference } from "../src/i18n.js";

@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { mockTelegram } from "./telegram-helpers.js";
 import { setup, until } from "./helpers.js";
 import { cleanSkillFocus, skillDraftPrompt, skillUsePrompt, t as text } from "../src/i18n.js";
-import type { PromptContentBlock } from "../src/acp/types.js";
+import type { PromptContentBlock } from "../src/backend/types.js";
 
 const sends = (h: ReturnType<typeof mockTelegram>) => h.calls.filter(c => c.method === "sendMessage");
 const prompts = (h: ReturnType<typeof setup>) => h.sent.filter(f => f.method === "session/prompt")

@@ -1,5 +1,5 @@
 import type { Readable, Writable } from "node:stream";
-import { ndjsonFrames, writeSerial } from "../acp/proxy.js";
+import { ndjsonFrames, writeSerial } from "../backend/agy/proxy.js";
 import { queryHistory } from "../bridge/history-query.js";
 import { memoryRead, memoryWrite, type MemoryFailure } from "../bridge/memory-store.js";
 import type { HistoryOptions } from "../bridge/history.js";

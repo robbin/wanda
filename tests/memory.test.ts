@@ -10,7 +10,7 @@ import { loadConfig } from "../src/config.js";
 import { safeLogs } from "../src/ops/service.js";
 import { log } from "../src/logger.js";
 import { setup, temp, until } from "./helpers.js";
-import type { PromptContentBlock } from "../src/acp/types.js";
+import type { PromptContentBlock } from "../src/backend/types.js";
 
 function fixture(t: TestContext) {
   const root = temp(t), cwd = resolve(root, "work"); mkdirSync(cwd);

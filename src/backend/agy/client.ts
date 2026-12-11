@@ -1,19 +1,18 @@
 import { z } from "zod";
-import { isRelayedToolUpdate } from "./agy.js";
+import { isRelayedToolUpdate } from "./quirks.js";
 import { normalizeSessionCwds } from "./session-cwd.js";
-import { buildBrainMcp, type BrainMcpOptions, type StdioMcpServer } from "./brain-mcp.js";
+import { buildBrainMcp, type BrainMcpOptions, type StdioMcpServer } from "../brain-mcp.js";
 import type { OwnedTransport } from "./transport.js";
-import { log } from "../logger.js";
-import { configOptionSchema, elicitationSchema, permissionSchema, sessionInfoSchema, sessionSchema, updateSchema,
-  type AcpConfigOption, type JsonRpcMessage, type PermissionOutcome, type PermissionRequest,
-  type PromptContentBlock, type ElicitationRequest, type ElicitationResult,
-  type PromptResult, type RpcId, type SessionInfo, type SessionUpdate } from "./types.js";
-export type { AcpConfigOption } from "./types.js";
-
-export { BackendRpcError as AcpRpcError } from "../backend/types.js";
-export type { BackendErrorKind as AcpErrorKind, AcpCallOptions } from "../backend/types.js";
-import { AGY_CAPABILITIES, BackendRpcError as AcpRpcError, backendErrorKind as errorKind,
-  type AcpCallOptions, type AgentBackend, type CompatibleAgentBackend } from "../backend/types.js";
+import { log } from "../../logger.js";
+import {
+  AGY_CAPABILITIES, BackendRpcError as AcpRpcError, backendErrorKind as errorKind,
+  configOptionSchema, elicitationSchema, permissionSchema, sessionInfoSchema, sessionSchema, updateSchema,
+  type AcpCallOptions, type AcpConfigOption, type AgentBackend, type CompatibleAgentBackend,
+  type ElicitationRequest, type ElicitationResult, type JsonRpcMessage, type PermissionOutcome,
+  type PermissionRequest, type PromptContentBlock, type PromptResult, type RpcId, type SessionInfo, type SessionUpdate,
+} from "../types.js";
+export { BackendRpcError as AcpRpcError } from "../types.js";
+export type { AcpConfigOption, BackendErrorKind as AcpErrorKind, AcpCallOptions } from "../types.js";
 export interface AcpClient extends CompatibleAgentBackend {}
 export const MAX_LATE_HANDLERS = 256;
 interface Pending { resolve: (value: unknown) => void; reject: (error: Error) => void; timer?: ReturnType<typeof setInterval>; cleanup?: () => void }

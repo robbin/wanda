@@ -5,8 +5,8 @@ import { resolve } from "node:path";
 import { busySetup } from "./busy-helpers.js";
 import { idleClock } from "./hibernation-helpers.js";
 import { until } from "./helpers.js";
-import { RpcAcpClient } from "../src/acp/client.js";
-import type { PermissionRequest, SessionUpdate } from "../src/acp/types.js";
+import { RpcAcpClient } from "../src/backend/agy/client.js";
+import type { PermissionRequest, SessionUpdate } from "../src/backend/types.js";
 import { turnText } from "../src/bridge/turn-tracker.js";
 
 const relay = "01234567-89ab-cdef-0123-456789abcdef:call";

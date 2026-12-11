@@ -1,16 +1,16 @@
 import { existsSync, lstatSync, opendirSync, realpathSync, type Stats } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { BrainMcpOptions } from "../acp/brain-mcp.js";
-import { canonicalPath, within } from "../config.js";
-import { isProtectedStatePath, protectedStatePaths } from "../bridge/file-safety.js";
-import { directories, verifyDirectories } from "../bridge/secure-json-file.js";
-import { isSensitivePath } from "../bridge/outbound-files.js";
+import type { BrainMcpOptions } from "../brain-mcp.js";
+import { canonicalPath, within } from "../../config.js";
+import { isProtectedStatePath, protectedStatePaths } from "../../bridge/file-safety.js";
+import { directories, verifyDirectories } from "../../bridge/secure-json-file.js";
+import { isSensitivePath } from "../../bridge/outbound-files.js";
 
 /** Source tests use TS; installed builds must use their adjacent compiled extension. */
 export function piExtensionPath(): string {
-  let path = fileURLToPath(new URL("./pi-extension.js", import.meta.url));
-  if (!existsSync(path) && import.meta.url.endsWith(".ts")) path = fileURLToPath(new URL("./pi-extension.ts", import.meta.url));
+  let path = fileURLToPath(new URL("./extension.js", import.meta.url));
+  if (!existsSync(path) && import.meta.url.endsWith(".ts")) path = fileURLToPath(new URL("./extension.ts", import.meta.url));
   return realpathSync(path);
 }
 

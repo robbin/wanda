@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { stopProcessGroup } from "../src/acp/process-group.js";
+import { stopProcessGroup } from "../src/backend/process-group.js";
 import { fixture, sleep } from "./helpers.js";
 import { captureProcessFingerprint } from "../src/ops/process-fingerprint.js";
 test("SIGTERM -> 1s -> liveness -> SIGKILL; ESRCH is idempotent", async () => {

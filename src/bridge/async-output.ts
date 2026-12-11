@@ -1,4 +1,4 @@
-import type { SessionUpdate } from "../acp/types.js";
+import type { SessionUpdate } from "../backend/types.js";
 
 export interface AsyncOutputOptions {
   textSettleMs?: number;

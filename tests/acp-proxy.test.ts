@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { Readable, Writable } from "node:stream";
 import { loadBrainConfig, sanitizeChildEnv } from "../src/config.js";
 import { buildSessionInstructions } from "../src/bridge/instructions.js";
-import { AcpProxy, forwardNdjson, ndjsonFrames, parseProxyArgs, MAX_FRAME_BYTES, MAX_TRACKED_SESSIONS } from "../src/acp/proxy.js";
+import { AcpProxy, forwardNdjson, ndjsonFrames, parseProxyArgs, MAX_FRAME_BYTES, MAX_TRACKED_SESSIONS } from "../src/backend/agy/proxy.js";
 import { MAX_HISTORY_TEXT_CHARS } from "../src/bridge/history.js";
 import { readSkillUsage } from "../src/bridge/skill-usage.js";
 import { log, setLogStream } from "../src/logger.js";

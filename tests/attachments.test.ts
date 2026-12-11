@@ -5,7 +5,7 @@ import { readdirSync, readFileSync, statSync, symlinkSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { downloadAttachment, imagePrompt, MAX_ATTACHMENT_BYTES, ATTACHMENT_TOO_LARGE, ATTACHMENT_DOWNLOAD_FAILED } from "../src/telegram/attachments.js";
 import { sanitizeFilename, UPLOAD_FAILED } from "../src/bridge/uploads.js";
-import type { PromptContentBlock } from "../src/acp/types.js";
+import type { PromptContentBlock } from "../src/backend/types.js";
 import { mockTelegram, TEST_TOKEN } from "./telegram-helpers.js";
 import { until } from "./helpers.js";
 

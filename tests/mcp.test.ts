@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { McpSession, runMcp, MAX_MCP_FRAME_BYTES, MCP_VERSIONS } from "../src/mcp/server.js";
 import { BRAIN_ENV_KEYS } from "../src/mcp/environment.js";
-import { buildBrainMcp } from "../src/acp/brain-mcp.js";
+import { buildBrainMcp } from "../src/backend/brain-mcp.js";
 import { KNOWLEDGE_RG_PATHS } from "../src/bridge/knowledge-search.js";
 
 type Frame = Record<string, any>;

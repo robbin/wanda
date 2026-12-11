@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { NdjsonDecoder, MAX_FRAME_BYTES, StdioTransport } from "../src/acp/transport.js";
-import type { JsonRpcMessage } from "../src/acp/types.js";
+import { NdjsonDecoder, MAX_FRAME_BYTES, StdioTransport } from "../src/backend/agy/transport.js";
+import type { JsonRpcMessage } from "../src/backend/types.js";
 import { fixture, until } from "./helpers.js";
 test("UTF-8 split at every byte, CRLF, multiple frames and EOF tail", () => {
   const frames: JsonRpcMessage[] = [], decoder = new NdjsonDecoder(frame => frames.push(frame));

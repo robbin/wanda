@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync, unlinkSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { setup, until } from "./helpers.js";
-import type { PromptContentBlock } from "../src/acp/types.js";
-import { Watch } from "../src/acp/watch.js";
+import type { PromptContentBlock } from "../src/backend/types.js";
+import { Watch } from "../src/bridge/watch.js";
 import { continuationPrompt } from "../src/bridge/recovery.js";
 
 const prompts = (h: ReturnType<typeof setup>) => h.sent.filter(f => f.method === "session/prompt")

@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setup, until, fixture } from "./helpers.js";
-import { RpcAcpClient } from "../src/acp/client.js";
-import { StdioTransport } from "../src/acp/transport.js";
+import { RpcAcpClient } from "../src/backend/agy/client.js";
+import { StdioTransport } from "../src/backend/agy/transport.js";
 import { turnText } from "../src/bridge/turn-tracker.js";
 const ends = (h: ReturnType<typeof setup>) => h.events.filter(e => e.kind === "turn-end");
 test("Phase 0 exact handover: old end_turn must not finish; usage segments both retained", async t => {

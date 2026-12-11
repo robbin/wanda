@@ -5,7 +5,7 @@ import { temp } from "./helpers.js";
 import { SessionManager, type BridgeEvent } from "../src/bridge/session-manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { AGY_CAPABILITIES, PI_CAPABILITIES, type CompatibleAgentBackend } from "../src/backend/types.js";
-import type { PermissionRequest, PromptResult, SessionUpdate } from "../src/acp/types.js";
+import type { PermissionRequest, PromptResult, SessionUpdate } from "../src/backend/types.js";
 export function busySetup(t: TestContext, kind: "agy" | "pi" = "agy") {
   const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json"); mkdirSync(cwd);
   const events: BridgeEvent[] = [], closed: string[] = [], cancelled: string[] = [], compacts: string[] = [], steers: string[] = [];

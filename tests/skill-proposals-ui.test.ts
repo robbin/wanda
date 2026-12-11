@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { dirname, resolve } from "node:path";
 import { mockTelegram, emitUpdate } from "./telegram-helpers.js";
 import { temp, until } from "./helpers.js";
-import { Watch } from "../src/acp/watch.js";
+import { Watch } from "../src/bridge/watch.js";
 import { SkillProposalService, extractSkillProposalDirectives, MAX_SKILL_PROPOSALS_PER_TURN, type SkillProposalResult, type SkillProposal } from "../src/bridge/skill-proposals.js";
 import { formatSkillProposalDetails } from "../src/bridge/skill-proposal-format.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";

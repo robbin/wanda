@@ -8,7 +8,7 @@ import { CronDeliveryStore, createPendingDelivery } from "../src/bridge/cron-del
 import type { IsolatedTaskResult } from "../src/bridge/session-manager.js";
 import { t as text, type Locale } from "../src/i18n.js";
 import { formatCronElapsed } from "../src/telegram/cron-ui.js";
-import { Watch } from "../src/acp/watch.js";
+import { Watch } from "../src/bridge/watch.js";
 import { mockTelegram } from "./telegram-helpers.js";
 import { until } from "./helpers.js";
 const sends = (h: ReturnType<typeof mockTelegram>) => h.calls.filter(c => c.method === "sendMessage");

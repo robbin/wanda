@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { CronScheduler, type CronDeliveryContext, type CronDeliveryOutcome, type CronJob } from "../src/bridge/cron.js";
 import { MAX_CRON_REPLY_CONTEXT_BYTES, MAX_CRON_MIRROR_CONTEXT_BYTES } from "../src/telegram/bot.js";
-import type { PromptContentBlock } from "../src/acp/types.js";
+import type { PromptContentBlock } from "../src/backend/types.js";
 import type { IsolatedTaskResult } from "../src/bridge/session-manager.js";
 import { mockTelegram, elicit, type TelegramMockOptions } from "./telegram-helpers.js";
 import { until } from "./helpers.js";

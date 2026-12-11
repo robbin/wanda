@@ -6,11 +6,11 @@ import type { Message, MessageOrigin, User } from "grammy/types";
 import { applyMessageContext, extractMessageContext, hasForwardOrigin } from "../src/telegram/context.js";
 import { InboundBatcher, type InboundEntry, type InboundBatcherOptions } from "../src/telegram/inbound-batcher.js";
 import { MAX_ATTACHMENT_BYTES, MAX_INLINE_IMAGE_BYTES } from "../src/telegram/attachments.js";
-import { MAX_FRAME_BYTES } from "../src/acp/transport.js";
+import { MAX_FRAME_BYTES } from "../src/backend/agy/transport.js";
 import { loadConfig } from "../src/config.js";
-import { Watch } from "../src/acp/watch.js";
+import { Watch } from "../src/bridge/watch.js";
 import { documentPrompt, t as text, UiErrorCode, type Locale } from "../src/i18n.js";
-import type { PromptContentBlock } from "../src/acp/types.js";
+import type { PromptContentBlock } from "../src/backend/types.js";
 import { mockTelegram, TEST_TOKEN, elicit } from "./telegram-helpers.js";
 import { setup, sleep, temp, until } from "./helpers.js";
 

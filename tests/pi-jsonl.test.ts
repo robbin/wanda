@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { PiJsonlDecoder, MAX_FRAME_BYTES, type PiFrame } from "../src/backend/pi-jsonl.js";
+import { PiJsonlDecoder, MAX_FRAME_BYTES, type PiFrame } from "../src/backend/pi/jsonl.js";
 
 test("Pi JSONL uses only LF, retains U+2028/U+2029 and multibyte UTF-8 at every split", () => {
   const frame = { type: "test", text: "你好😀\u2028middle\u2029end" }, data = Buffer.from(JSON.stringify(frame) + "\r\n");

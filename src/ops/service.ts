@@ -10,8 +10,8 @@ import { LOG_EVENT_SET } from "../logger.js";
 import { checkBuiltinSkillManager, type BuiltinSkillManagerStatus } from "../bridge/skills.js";
 import { validateInboxPrefixChain } from "../bridge/knowledge-fs.js";
 import { checkAgyVersion } from "../index.js";
-import { checkPiVersion } from "../backend/pi-version.js";
-import { validateGeminiApiProfile } from "../acp/gemini-profile.js";
+import { checkPiVersion } from "../backend/pi/version.js";
+import { validateGeminiApiProfile } from "../backend/agy/gemini-profile.js";
 import { guardProfileDirectory, readProfileEnv, requireProfile, type ProfileLayout } from "../profiles.js";
 
 import { RestartGuard, RESTART_TRIPPED_MESSAGE } from "./restart-guard.js";

@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { UiError, UiErrorCode } from "../src/i18n.js";
 import { turnText } from "../src/bridge/turn-tracker.js";
-import { ensurePiSessionDirectory } from "../src/backend/pi-sessions.js";
+import { ensurePiSessionDirectory } from "../src/backend/pi/sessions.js";
 import { piSetup } from "./pi-helpers.js";
 import { until } from "./helpers.js";
 import { idleClock } from "./hibernation-helpers.js";

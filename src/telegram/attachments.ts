@@ -1,4 +1,4 @@
-import type { PromptContentBlock } from "../acp/types.js";
+import type { PromptContentBlock } from "../backend/types.js";
 
 import { t, type Locale, type AttachmentErrorCode } from "../i18n.js";
 

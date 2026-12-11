@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import type { Bot } from "grammy";
 import type { Update } from "grammy/types";
 import { PI_CAPABILITIES, type AgentBackend, type SessionUsageStats } from "../src/backend/types.js";
-import type { AcpConfigOption, ElicitationRequest, PermissionRequest, PromptResult, RpcId, SessionUpdate } from "../src/acp/types.js";
+import type { AcpConfigOption, ElicitationRequest, PermissionRequest, PromptResult, RpcId, SessionUpdate } from "../src/backend/types.js";
 import { SessionManager, type IsolatedTaskOptions } from "../src/bridge/session-manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { createTelegramBot, type BotServices } from "../src/telegram/bot.js";

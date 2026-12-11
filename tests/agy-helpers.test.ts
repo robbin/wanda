@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { executorFailure, isExecutorRateLimit, isRelayedToolUpdate, relayedSubagentToolCallId } from "../src/acp/agy.js";
-import { unwrapMcpTool } from "../src/acp/tool-calls.js";
+import { executorFailure, isExecutorRateLimit, isRelayedToolUpdate, relayedSubagentToolCallId } from "../src/backend/agy/quirks.js";
+import { unwrapMcpTool } from "../src/backend/types.js";
 import { TurnTracker } from "../src/bridge/turn-tracker.js";
 import { ToolLoopGuard, toolLoopHint } from "../src/bridge/tool-loop-guard.js";
 import { classifyAcpPermissionToolCall } from "../src/backend/permission-policy.js";

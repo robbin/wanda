@@ -13,10 +13,10 @@ import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
 import { sendOutboundFile } from "../src/telegram/outbound.js";
 import { safeLogs } from "../src/ops/service.js";
 import { commands, help, t as text, UiError, UiErrorCode } from "../src/i18n.js";
-import type { PromptContentBlock } from "../src/acp/types.js";
+import type { PromptContentBlock } from "../src/backend/types.js";
 import { setup, sleep, until, fixture } from "./helpers.js";
-import { RpcAcpClient } from "../src/acp/client.js";
-import { StdioTransport } from "../src/acp/transport.js";
+import { RpcAcpClient } from "../src/backend/agy/client.js";
+import { StdioTransport } from "../src/backend/agy/transport.js";
 import { mockTelegram, emitUpdate, elicit, TEST_TOKEN, type TelegramCall } from "./telegram-helpers.js";
 
 const deleted = { error_code: 400, description: "Bad Request: message thread not found" };

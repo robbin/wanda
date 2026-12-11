@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parseEnv } from "node:util";
 import { runCli, type CliContext } from "../src/cli.js";
-import { parseProxyArgs } from "../src/acp/proxy.js";
+import { parseProxyArgs } from "../src/backend/agy/proxy.js";
 import { resolveProfileLayout } from "../src/profiles.js";
 import { temp } from "./helpers.js";
 import { log, setLogStream } from "../src/logger.js";

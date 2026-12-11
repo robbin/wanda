@@ -1,9 +1,9 @@
 import { constants, closeSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { z } from "zod";
-import type { SessionInfo } from "../acp/types.js";
-import { redact } from "../logger.js";
-import { directories, optionalStat, same, verifyDirectories } from "../bridge/secure-json-file.js";
+import type { SessionInfo } from "../types.js";
+import { redact } from "../../logger.js";
+import { directories, optionalStat, same, verifyDirectories } from "../../bridge/secure-json-file.js";
 
 export const MAX_SESSION_HEADER_BYTES = 64 * 1024;
 export const MAX_SESSION_SCAN_BYTES = 256 * 1024;

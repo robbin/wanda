@@ -1,6 +1,6 @@
 import { constants, closeSync, fstatSync, lstatSync, openSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import type { PromptContentBlock } from "../acp/types.js";
+import type { PromptContentBlock } from "../backend/types.js";
 import { canonicalPath, within } from "../config.js";
 import { loadLongTermMemory, MEMORY_FILENAME } from "./memory.js";
 import { buildCrossCwdSkillIndex } from "./skills.js";

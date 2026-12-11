@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { setup, until } from "./helpers.js";
 import { mockTelegram, elicit } from "./telegram-helpers.js";
 import { parseQuestionForm } from "../src/bridge/questions.js";
-import { Watch } from "../src/acp/watch.js";
+import { Watch } from "../src/bridge/watch.js";
 
 const latestQuestion = (h: ReturnType<typeof setup>) => h.events.findLast(e => e.kind === "question")?.question;
 const responses = (h: ReturnType<typeof setup>, id: number | string) => h.sent.filter(f => f.id === id && f.result);

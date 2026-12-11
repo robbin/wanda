@@ -9,10 +9,10 @@ import { BOT_INSTRUCTIONS_FILENAME, MAX_BOT_INSTRUCTIONS_BYTES, BUILTIN_SESSION_
   loadCustomBotInstructions, buildSessionInstructions, applySessionInstructions, memoryInstructions, skillInstructions, cronInstructions } from "../src/bridge/instructions.js";
 import { SessionManager } from "../src/bridge/session-manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
-import { RpcAcpClient } from "../src/acp/client.js";
-import { StdioTransport } from "../src/acp/transport.js";
-import { Watch } from "../src/acp/watch.js";
-import type { JsonRpcMessage, PromptContentBlock } from "../src/acp/types.js";
+import { RpcAcpClient } from "../src/backend/agy/client.js";
+import { StdioTransport } from "../src/backend/agy/transport.js";
+import { Watch } from "../src/bridge/watch.js";
+import type { JsonRpcMessage, PromptContentBlock } from "../src/backend/types.js";
 import { continuationPrompt } from "../src/bridge/recovery.js";
 import { applyMessageContext, extractMessageContext } from "../src/telegram/context.js";
 import { documentPrompt, t as text, UiError, UiErrorCode } from "../src/i18n.js";

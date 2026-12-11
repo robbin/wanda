@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { loadBrainConfig, loadConfig } from "../src/config.js";
-import { AcpProxy } from "../src/acp/proxy.js";
+import { AcpProxy } from "../src/backend/agy/proxy.js";
 import { buildSessionInstructions } from "../src/bridge/instructions.js";
 import { auditBotSkills } from "../src/bridge/skill-audit.js";
 import { buildCrossCwdSkillIndex, listBotSkills, readBotSkill, snapshotBotSkills, type SkillOptions } from "../src/bridge/skills.js";
 import { runCli } from "../src/cli.js";
-import type { PromptContentBlock } from "../src/acp/types.js";
+import type { PromptContentBlock } from "../src/backend/types.js";
 import { temp, until } from "./helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
 

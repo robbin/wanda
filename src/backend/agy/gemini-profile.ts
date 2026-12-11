@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, resolve } from "node:path";
-import { within, type Config } from "../config.js";
+import { within, type Config } from "../../config.js";
 import { StdioTransport } from "./transport.js";
 
 export type GeminiProfileConfig = Pick<Config, "stateFile" | "defaultCwd" | "knowledgeRoot">;

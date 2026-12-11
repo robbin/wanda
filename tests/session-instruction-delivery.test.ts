@@ -2,7 +2,7 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import type { JsonRpcMessage, PromptResult } from "../src/acp/types.js";
+import type { JsonRpcMessage, PromptResult } from "../src/backend/types.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { setup, until } from "./helpers.js";
 

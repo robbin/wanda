@@ -1,4 +1,4 @@
-import type { ContextUsage } from "../acp/types.js";
+import type { ContextUsage } from "../backend/types.js";
 import { t, type Locale } from "../i18n.js";
 import { openingFence, closingFence, markdownToHtml, type Fence } from "./markdown.js";
 export { renderTables } from "./markdown.js";

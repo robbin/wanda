@@ -8,8 +8,8 @@ import { loadConfig } from "../src/config.js";
 import { CronScheduler, CronStateStore, SchedulesStore, MAX_SCHEDULES_BYTES, MAX_CRON_STATE_BYTES, jobDigest, AT_MISFIRE_GRACE_MS } from "../src/bridge/cron.js";
 import { SessionManager, type IsolatedTaskOptions, type IsolatedTaskResult } from "../src/bridge/session-manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
-import type { AcpClient } from "../src/acp/client.js";
-import type { AcpConfigOption, SessionUpdate, PermissionRequest, ElicitationRequest, PromptResult } from "../src/acp/types.js";
+import type { AcpClient } from "../src/backend/agy/client.js";
+import type { AcpConfigOption, SessionUpdate, PermissionRequest, ElicitationRequest, PromptResult } from "../src/backend/types.js";
 import { setup, temp, until } from "./helpers.js";
 
 function files(t: TestContext) {

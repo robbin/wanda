@@ -4,8 +4,8 @@ import { setup, until } from "./helpers.js";
 import { emitUpdate, mockTelegram } from "./telegram-helpers.js";
 import { formatContextUsage } from "../src/telegram/formatter.js";
 import { COMMANDS } from "../src/telegram/bot.js";
-import { formatUsageResult, type UsageResult } from "../src/acp/usage.js";
-import type { PromptContentBlock, PromptResult } from "../src/acp/types.js";
+import { formatUsageResult, type UsageResult } from "../src/backend/agy/usage.js";
+import type { PromptContentBlock, PromptResult } from "../src/backend/types.js";
 
 const prompts = (h: ReturnType<typeof setup>) => h.sent.filter(f => f.method === "session/prompt");
 test("context metadata validates numbers, captures prompt usage, and formats /status", async t => {

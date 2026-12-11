@@ -1,4 +1,4 @@
-import type { ElicitationRequest } from "../acp/types.js";
+import type { ElicitationRequest } from "../backend/types.js";
 
 import type { CardStatus } from "../i18n.js";
 

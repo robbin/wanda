@@ -1,5 +1,5 @@
-export { MAX_FRAME_BYTES } from "../acp/transport.js";
-import { MAX_FRAME_BYTES } from "../acp/transport.js";
+export { MAX_FRAME_BYTES } from "../agy/transport.js";
+import { MAX_FRAME_BYTES } from "../agy/transport.js";
 export type PiFrame = Record<string, unknown> & { type: string };
 
 /** LF is the only delimiter. Decode UTF-8 only after a whole byte frame is present. */

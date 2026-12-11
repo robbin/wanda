@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { sanitizeChildEnv } from "../config.js";
+import { sanitizeChildEnv } from "../../config.js";
 
 export function parseSupportedPiVersion(output: string): string {
   const match = /\b(\d+)\.(\d+)\.(\d+)(-[\w.-]+)?\b/.exec(output);
