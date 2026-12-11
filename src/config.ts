@@ -1,30 +1,15 @@
-import { mkdirSync, realpathSync, statSync, existsSync } from "node:fs";
+import { mkdirSync, statSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { resolve, dirname, basename, relative, isAbsolute } from "node:path";
 import { z } from "zod";
+import { canonicalPath, expandPath, isValidInboxRelativePath, SKILL_NAME_PATTERN, within } from "./path-utils.js";
 import { isSensitivePath } from "./sensitive-paths.js";
-import { isProtectedStatePath, protectedStatePaths } from "./bridge/file-safety.js";
+import { isProtectedStatePath, protectedStatePaths, validateInboxPrefixChain } from "./bridge/file-safety.js";
 import { UiError, UiErrorCode, type LocalePreference } from "./i18n.js";
 import { registerSecret } from "./logger.js";
-import { SKILL_NAME_PATTERN } from "./bridge/skills/skills.js";
-import { isValidInboxRelativePath, validateInboxPrefixChain } from "./bridge/knowledge/fs.js";
 import { inferWandaHome } from "./profiles.js";
 import type { PermissionPolicy } from "./backend/permission-policy.js";
 
-export function expandPath(path: string, home = homedir()): string {
-  return resolve(path === "~" ? home : path.startsWith("~/") ? resolve(home, path.slice(2)) : path);
-}
-export function canonicalPath(path: string): string {
-  const absolute = resolve(path);
-  if (existsSync(absolute)) return realpathSync(absolute);
-  const parent = dirname(absolute);
-  if (parent === absolute) return absolute;
-  return resolve(canonicalPath(parent), basename(absolute));
-}
-export function within(path: string, root: string): boolean {
-  const rel = relative(root, path);
-  return rel === "" || (!rel.startsWith(".." + "/") && rel !== ".." && !isAbsolute(rel));
-}
+export { expandPath, canonicalPath, within };
 function validateCwdStateIsolation(raw: string, stateFile: string): void {
   const cwd = canonicalPath(raw), states = protectedStatePaths(stateFile);
   if (states.some(state => within(state, cwd))) throw new UiError(UiErrorCode.CwdContainsState);

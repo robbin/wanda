@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { constants, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, writeFileSync, type Stats } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
-import { canonicalPath, within } from "../../config.js";
+import { canonicalPath, SKILL_NAME_PATTERN, within } from "../../path-utils.js";
 import { log } from "../../logger.js";
 import { cleanMemoryText, type MemoryOptions } from "../memory/memory.js";
 import { isSensitivePath } from "../outbound-files.js";
@@ -11,7 +11,7 @@ import { enumerateSkillSupportingFiles } from "./supporting-files.js";
 
 export const SKILL_FILENAME = "SKILL.md";
 export const SKILL_MANAGER_NAME = "skill-manager";
-export const SKILL_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+export { SKILL_NAME_PATTERN };
 export const SKILL_DEP_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
 export const MAX_SKILL_BYTES = 32 * 1024;
 export const MAX_SKILL_FILE_BYTES = 128 * 1024;

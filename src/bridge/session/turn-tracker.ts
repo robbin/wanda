@@ -3,8 +3,7 @@ import { unwrapMcpTool } from "../../backend/types.js";
 import { redactSecrets, redactStreamingSecrets } from "../../logger.js";
 import { UiError, UiErrorCode } from "../../i18n.js";
 import { randomUUID } from "node:crypto";
-import type { RpcId, SessionUpdate } from "../../backend/types.js";
-import type { AcpErrorKind } from "../../backend/agy/client.js";
+import type { BackendErrorKind as AcpErrorKind, RpcId, SessionUpdate } from "../../backend/types.js";
 export const MAX_TURN_TEXT_CHARS = 512 * 1024;
 const MAX_TOOL_IDS = 2048;
 function remember(ids: Set<string>, id: string): void {

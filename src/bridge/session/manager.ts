@@ -1,10 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { executorFailure, isRelayedToolUpdate, relayedSubagentToolCallId } from "../../backend/agy/quirks.js";
-import { BackgroundTasks } from "../../backend/agy/background-tasks.js";
+import {
+  classifyExecutorFailureForBackend, createBackgroundTaskTracker, isExecutorRateLimit, isRelayedToolUpdateForBackend,
+  observeBackgroundUpdate, type BackgroundTaskTracker,
+} from "../../backend/quirks.js";
 import { ToolLoopGuard, toolLoopHint } from "./tool-loop-guard.js";
 export const MEMORY_FLUSH_PROMPT = "[Memory Flush] Before compaction, review this session for important settled facts, decisions or user preferences not yet saved to MEMORY.md. Save only these via memory_write (or give a brief proposal if approval is needed). If nothing needs saving, briefly say so. Do not start new tasks or repeat completed work.";
 import { basename } from "node:path";
-import { parentChatKey, parseChatKey } from "../../telegram/topics.js";
+import { parentChatKey, parseChatKey } from "../chat-key.js";
 import {
   AGY_CAPABILITIES, BackendRpcError as AcpRpcError,
   type AcpConfigOption, type AgentBackendKind, type CompactResult, type CompatibleAgentBackend,
@@ -98,7 +100,7 @@ function normalizedCwd(path: string | null | undefined): string | undefined {
   if (!path) return undefined;
   try { return canonicalPath(path); } catch { return path; } // History may reference inaccessible paths.
 }
-export { isExecutorRateLimit } from "../../backend/agy/quirks.js";
+export { isExecutorRateLimit };
 class StaleChatOperation extends Error {}
 export class SessionManager {
   private chatGenerations = new Map<string, number>();
@@ -124,20 +126,19 @@ export class SessionManager {
   private isFrontendClient(client: CompatibleAgentBackend): boolean { return client === (this.provider === "subscription" ? this.subscriptionClient : this.apiClient); }
   private isolatedRun(client: CompatibleAgentBackend, id: string): IsolatedRun | undefined { return this.isolatedRunner.getRun(client, id); }
   private runtimes = new Map<string, Runtime>();
-  private backgroundTasks = new Map<string, BackgroundTasks>();
+  private backgroundTasks = new Map<string, BackgroundTaskTracker>();
   private userCancelledTurns = new WeakSet<ActiveTurn>();
   private recoveryCancelledTurns = new WeakSet<ActiveTurn>();
-  private background(id: string): BackgroundTasks | undefined {
-    if (this.backendKind() !== "agy") return;
+  private background(id: string): BackgroundTaskTracker | undefined {
     let tasks = this.backgroundTasks.get(id);
-    if (!tasks) { tasks = new BackgroundTasks(); this.backgroundTasks.set(id, tasks); }
+    if (!tasks) {
+      tasks = createBackgroundTaskTracker(this.backendKind());
+      if (tasks) this.backgroundTasks.set(id, tasks);
+    }
     return tasks;
   }
-  private observeBackground(tasks: BackgroundTasks | undefined, update: Record<string, unknown>, turnId?: string): void {
-    if (!tasks || typeof update.toolCallId !== "string" || relayedSubagentToolCallId.test(update.toolCallId)) return;
-    const name = typeof update.name === "string" ? update.name :
-      typeof update.title === "string" && ["run_command", "invoke_subagent", "schedule"].includes(update.title) ? update.title : undefined;
-    tasks.observe(update.toolCallId, name, update, turnId, typeof update.kind === "string" ? update.kind : undefined);
+  private observeBackground(tasks: BackgroundTaskTracker | undefined, update: Record<string, unknown>, turnId?: string): void {
+    observeBackgroundUpdate(tasks, update, turnId);
   }
   private queues = new Map<string, Promise<unknown>>();
   private readOnlyInFlight = 0;
@@ -367,7 +368,7 @@ export class SessionManager {
   private attachClient(client: CompatibleAgentBackend): void {
     this.clientSubscriptions.set(client, [
       client.onSessionUpdate((id, update) => {
-        if (this.stopping || (client.capabilities?.kind !== "pi" && isRelayedToolUpdate(update))) return;
+        if (this.stopping || isRelayedToolUpdateForBackend(client.capabilities?.kind, update)) return;
         const isolated = this.isolatedRun(client, id);
         const match = client === this.client && !isolated ? this.findSession(id) : undefined;
         if (!match) {
@@ -991,8 +992,8 @@ export class SessionManager {
     void promise.then(result => {
       // Do not let a late response from a reset/closed turn repopulate usage.
       if (r.tracker.activeTurn === turn && result.usage !== undefined) r.lastTurnUsage = result.usage;
-      const failure = this.backendKind() === "agy" && r.tracker.activeTurn === turn && result.stopReason === "end_turn"
-        ? executorFailure(rawTurnText(turn)) : undefined;
+      const failure = r.tracker.activeTurn === turn && result.stopReason === "end_turn"
+        ? classifyExecutorFailureForBackend(this.backendKind(), rawTurnText(turn)) : undefined;
       if (failure === "rate_limited") turn.failureKind = "rate_limited";
       r.tracker.settle(rpcId, failure !== undefined, result.stopReason === "cancelled");
     }, error => {

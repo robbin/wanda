@@ -1,15 +1,21 @@
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, closeSync, fstatSync, lstatSync, openSync, opendirSync, readSync, realpathSync, type Stats } from "node:fs";
 import { basename, dirname, isAbsolute, posix, relative, resolve, sep, win32 } from "node:path";
-import { validateKnowledgeRoot, within } from "../../config.js";
+import { validateKnowledgeRoot } from "../../config.js";
+import { isValidInboxRelativePath, KNOWLEDGE_BASE_EXCLUDED, KNOWLEDGE_TOOL_EXCLUDED, within } from "../../path-utils.js";
 import { isSensitivePath } from "../../sensitive-paths.js";
-import { BinaryFileError, isProtectedStatePath, protectedStatePaths, readFdBounded } from "../file-safety.js";
+import {
+  BinaryFileError, isProtectedStatePath, protectedStatePaths, readFdBounded, validateInboxPrefixChain,
+  type InboxChainStatus, type PrefixCheckFs,
+} from "../file-safety.js";
 import { redactHistory } from "../memory/history.js";
 import { sameMemoryFile } from "../memory/memory.js";
 
+export {
+  isValidInboxRelativePath, KNOWLEDGE_BASE_EXCLUDED, KNOWLEDGE_TOOL_EXCLUDED, validateInboxPrefixChain,
+  type InboxChainStatus, type PrefixCheckFs,
+};
 export const KNOWLEDGE_RG_PATHS = ["/opt/homebrew/bin/rg", "/usr/local/bin/rg", "/usr/bin/rg"] as const;
-export const KNOWLEDGE_BASE_EXCLUDED = [".git", ".obsidian", ".trash", ".stversions", "node_modules"] as const;
-export const KNOWLEDGE_TOOL_EXCLUDED = [...KNOWLEDGE_BASE_EXCLUDED, ".agents", ".claude", ".stfolder", ".wrangler"] as const;
 export const KNOWLEDGE_SENSITIVE_GLOBS = [
   ...[".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config/{gh,gcloud,wanda,agy-telegram-bot}", ".wanda/state", ".wanda/bots/*/state", ".wanda/profiles/*/state", ".git/config", ".gemini/config"].flatMap(name => [`!**/${name}`, `!**/${name}/**`]),
   ...[".env", ".env.*", ".npmrc", ".pypirc", ".netrc", ".git-credentials", ".pgpass", "authorized_keys", "known_hosts",
@@ -62,13 +68,6 @@ export interface InboxInfo {
   exists: boolean;
 }
 
-export type InboxChainStatus = "exists" | "missing" | "invalid";
-
-export interface PrefixCheckFs {
-  lstatSync: typeof lstatSync;
-  realpathSync: typeof realpathSync;
-}
-
 export function knowledgeUnsafe(): never {
   throw new Error("knowledge_unavailable");
 }
@@ -97,64 +96,6 @@ export function rgExecutable(injected: string | null | undefined): string | unde
     if (!isAbsolute(path)) continue;
     try { accessSync(path, constants.X_OK); return path; } catch { /* Offline Node fallback. */ }
   }
-}
-
-export function isValidInboxRelativePath(value: string): boolean {
-  const trimmed = value.trim().replace(/\/+$/, "");
-  if (!trimmed || trimmed === "." || trimmed.length > 128 || trimmed.includes("\0")) return false;
-  if (isAbsolute(trimmed) || win32.isAbsolute(trimmed) || trimmed.includes("\\")) return false;
-  const segments = trimmed.split("/");
-  const excluded = new Set([...KNOWLEDGE_TOOL_EXCLUDED.map(s => s.toLowerCase()), "archive"]);
-  return segments.every(seg => seg.length > 0 && seg !== "." && seg !== ".." && !excluded.has(seg.toLowerCase()));
-}
-
-/**
- * Inspects every prefix segment from `knowledgeRoot` through `inboxRel`.
- * Allows a missing suffix (to be created on first capture) while rejecting any
- * existing non-directory, symlink (including dangling symlinks), sensitive path
- * or protected state overlap along the chain.
- */
-export function validateInboxPrefixChain(
-  knowledgeRoot: string,
-  inboxRel: string,
-  stateFile: string,
-  fsOps: PrefixCheckFs = { lstatSync, realpathSync },
-): InboxChainStatus {
-  const cleaned = inboxRel.trim().replace(/\/+$/, "");
-  if (!isValidInboxRelativePath(cleaned)) return "invalid";
-  const root = resolve(knowledgeRoot);
-  const abs = resolve(root, cleaned);
-  const states = protectedStatePaths(stateFile);
-  const blocked = (p: string) => isSensitivePath(p) || isProtectedStatePath(p, states) || states.some(s => within(s, p));
-  if (!within(abs, root) || blocked(abs)) return "invalid";
-
-  // Verify the knowledge root itself is a real non-symlink directory when it exists.
-  try {
-    const rootStat = fsOps.lstatSync(root);
-    if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || fsOps.realpathSync(root) !== root) return "invalid";
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing";
-    return "invalid";
-  }
-
-  let current = root;
-  let missingSuffix = false;
-  for (const segment of cleaned.split("/")) {
-    current = resolve(current, segment);
-    if (!within(current, root) || blocked(current)) return "invalid";
-    if (missingSuffix) continue;
-    try {
-      const st = fsOps.lstatSync(current);
-      if (!st.isDirectory() || st.isSymbolicLink() || fsOps.realpathSync(current) !== current) return "invalid";
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        missingSuffix = true;
-      } else {
-        return "invalid";
-      }
-    }
-  }
-  return missingSuffix ? "missing" : "exists";
 }
 
 export function openKnowledgeContext(

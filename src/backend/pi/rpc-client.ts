@@ -151,7 +151,7 @@ export class PiRpcClient implements AgentBackend {
     // Never inherit another bridge's private mount or unattended policy.
     delete env.WANDA_PI_BRAIN_MCP; delete env.WANDA_PI_ISOLATED; delete env.WANDA_PI_APPROVAL_MODE; delete env.WANDA_PI_PERMISSION_POLICY;
     env.WANDA_PI_APPROVAL_MODE = approvalMode;
-    const rawPolicy = this.options.permissionPolicy ?? (this.options.env ?? process.env).PERMISSION_POLICY;
+    const rawPolicy = this.options.permissionPolicy ?? this.options.env?.PERMISSION_POLICY;
     env.WANDA_PI_PERMISSION_POLICY = isPermissionPolicy(rawPolicy) ? rawPolicy : "relaxed";
     if (isolated) env.WANDA_PI_ISOLATED = "1";
     const brain = this.brain && buildBrainMcp(this.brain);
@@ -387,7 +387,7 @@ export class PiRpcClient implements AgentBackend {
     await this.ensureConnected();
     const file = sessionId ? findPiSessionFile(this.sessionDir, sessionId) : undefined;
     if (sessionId && !file) throw new Error("pi_session_not_found");
-    const mode = options.approvalMode ?? this.options.approvalMode ?? (this.options.env ?? process.env).PI_APPROVAL_MODE ?? "default";
+    const mode = options.approvalMode ?? this.options.approvalMode ?? this.options.env?.PI_APPROVAL_MODE ?? "default";
     if (!(APPROVAL_MODES as readonly string[]).includes(mode)) throw new BackendRpcError(-32602);
     const skillPaths = !options.ephemeral && this.brain ? piSkillPaths(this.brain) : [];
     const args = ["--mode", "rpc", "-e", piExtensionPath(),

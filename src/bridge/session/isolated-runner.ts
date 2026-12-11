@@ -1,12 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { executorFailure } from "../../backend/agy/quirks.js";
+import { classifyExecutorFailureForBackend } from "../../backend/quirks.js";
 import {
   BackendRpcError as AcpRpcError, sessionSchema,
   type AcpConfigOption, type AgentBackendKind, type CompatibleAgentBackend,
 } from "../../backend/types.js";
 import { UiError, UiErrorCode, type CardStatus } from "../../i18n.js";
 import { log, redactSecrets, redactStreamingSecrets } from "../../logger.js";
-import { parseChatKey } from "../../telegram/topics.js";
+import { parseChatKey } from "../chat-key.js";
 import { extractCronKvDirectives, type CronKvPatch } from "../cron/kv.js";
 import { buildSideContext } from "./handoff.js";
 import { appendHistory } from "../memory/history.js";
@@ -329,8 +329,8 @@ export class IsolatedRunner {
         const result = await client.prompt(sessionId, instructions + "\n\n" + context + "\n\n" + options.prompt, rpcOptions).promise;
         check();
         if (result.stopReason === "cancelled") abort("cancelled");
-        else if (client.capabilities?.kind !== "pi" && result.stopReason === "end_turn") {
-          const failure = executorFailure(run.text);
+        else if (result.stopReason === "end_turn") {
+          const failure = classifyExecutorFailureForBackend(client.capabilities?.kind, run.text);
           if (failure) { status = "error"; errorKind = failure; }
         }
       } catch (error) { failed(error); } // Also contain late failures after interruption wins the race; never expose their bodies.
