@@ -1,6 +1,6 @@
 {
   "name": "wanda",
-  "version": "0.7.3",
+  "version": "1.0.0",
   "description": "Wanda — lightweight shared-brain Telegram bridge and ACP proxy for Google Antigravity CLI (agy acp)",
   "license": "MIT",
   "private": true,
