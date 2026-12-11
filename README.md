@@ -1,6 +1,26 @@
-# Wanda
+<div align="center">
+  <a href="https://wandabot.app/">
+    <img src="./site/favicon.svg" width="68" alt="Wanda logo" />
+  </a>
+  <h1>Wanda</h1>
+  <p>
+    <a href="https://wandabot.app/">wandabot.app</a> ·
+    English | <a href="./README.zh-CN.md">简体中文</a>
+  </p>
+  <p>
+    <a href="./PHILOSOPHY.md">Design Philosophy</a> ·
+    <a href="./docs/memory-architecture.md">Memory Architecture</a> ·
+    <a href="./docs/usage-guide.md">Usage Guide</a> ·
+    <a href="./TODO.md">Roadmap</a> ·
+    <a href="./docs/reference.md">Detailed Reference</a>
+  </p>
+</div>
 
-English | [简体中文](./README.zh-CN.md) · [Design Philosophy](./PHILOSOPHY.md) · [Memory Architecture](./docs/memory-architecture.md) · [Usage Guide](./docs/usage-guide.md) · [Roadmap](./TODO.md) · [Detailed Reference](./docs/reference.md)
+<p align="center">
+  <a href="https://wandabot.app/">
+    <img src="./site/og-image.png" alt="Wanda — Own your AI brain. Keep your data assets forever." width="100%" />
+  </a>
+</p>
 
 A lightweight, local Personal Bot hub built to capture and compound what matters most in the agent era: your personal data assets—preferences, long-term memory, self-evolving skills, redacted and bounded searchable conversation archives (not complete raw tool logs or full attachment contents), isolated credentials, recurring schedules, and collaboration habits.
 

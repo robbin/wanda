@@ -1,6 +1,26 @@
-# Wanda
+<div align="center">
+  <a href="https://wandabot.app/zh-CN/">
+    <img src="./site/favicon.svg" width="68" alt="Wanda logo" />
+  </a>
+  <h1>Wanda</h1>
+  <p>
+    <a href="https://wandabot.app/zh-CN/">wandabot.app</a> ·
+    <a href="./README.md">English</a> | 简体中文
+  </p>
+  <p>
+    <a href="./PHILOSOPHY.zh-CN.md">产品设计哲学</a> ·
+    <a href="./docs/memory-architecture.zh-CN.md">记忆架构指南</a> ·
+    <a href="./docs/usage-guide.zh-CN.md">日常工作流指南</a> ·
+    <a href="./TODO.zh-CN.md">演进路线</a> ·
+    <a href="./docs/reference.zh-CN.md">详细参考手册</a>
+  </p>
+</div>
 
-[English](./README.md) | 简体中文 · [产品设计哲学](./PHILOSOPHY.zh-CN.md) · [记忆架构指南](./docs/memory-architecture.zh-CN.md) · [日常工作流指南](./docs/usage-guide.zh-CN.md) · [演进路线](./TODO.zh-CN.md) · [详细参考手册](./docs/reference.zh-CN.md)
+<p align="center">
+  <a href="https://wandabot.app/zh-CN/">
+    <img src="./site/og-image.png" alt="Wanda — 拥有你的 AI 大脑，长期沉淀个人数据资产" width="100%" />
+  </a>
+</p>
 
 面向本机原生 Agent CLI 的轻量 Personal Bot 中枢，专注沉淀 AI 时代真正有复利的个人数据资产：性格与偏好、长期记忆、习惯打磨出的专属技能、脱敏、有界的可检索对话归档（不保存完整工具原始日志或附件全文）、独立凭据、常规定时任务与协作偏好。
 
