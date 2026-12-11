@@ -2,6 +2,10 @@
 // extension (loaded directly by Pi) and Wanda's ACP permission forwarding layer.
 // This is a convenience and footgun-prevention guardrail, NOT an OS sandbox.
 import { isSensitivePath } from "../sensitive-paths.js";
+import {
+  FAIL_CLOSED_CMD, MAX_SHELL_COMMAND_CHARS, parseShellSegments, unwrapCommand,
+  type LexedSegment, type ParseBudget,
+} from "./shell-lexer.js";
 
 export const PERMISSION_POLICIES = ["relaxed", "strict"] as const;
 export type PermissionPolicy = (typeof PERMISSION_POLICIES)[number];
@@ -26,28 +30,7 @@ const SENSITIVE_WRITE_ONLY_PATH_PATTERN = new RegExp([
   String.raw`(?:^|/)\.(?:zshrc|zprofile|zshenv|bashrc|bash_profile|profile)$`,
 ].join("|"), "i");
 
-// High-risk command detection runs through the single-pass quote-aware shell lexer
-// below (`parseShellSegments` + `segmentHasHighRiskCommand` / `segmentTouchesCredentialPath`
-// / `segmentMutatesProtectedPath`), so comments and quoted literals are never misparsed.
-
-interface LexedSegment {
-  words: string[];
-  outputRedirects: string[];
-  inputRedirects: string[];
-  pipedIn: boolean;
-}
-
 const PIPED_SHELL_EXECUTORS = new Set(["sh", "bash", "zsh", "dash", "ksh", "eval"]);
-const SHELL_COMPOUND_PREFIXES = new Set(["if", "elif", "then", "else", "while", "until", "do", "{", "!", "coproc"]);
-const FAIL_CLOSED_CMD = "__wanda_fail_closed__";
-const MAX_SHELL_PARSE_DEPTH = 16;
-const MAX_SHELL_PARSE_SEGMENTS = 512;
-const MAX_SHELL_COMMAND_CHARS = 65_536;
-
-interface ParseBudget {
-  segments: number;
-  overflow: boolean;
-}
 
 function normalizePath(value: string): string {
   return value.trim().replace(/\\/g, "/");
@@ -58,514 +41,20 @@ function isWriteOnlyProtectedPath(value: string | undefined): boolean {
   return SENSITIVE_WRITE_ONLY_PATH_PATTERN.test(normalizePath(value));
 }
 
-function scanBalancedParen(command: string, openIndex: number, nesting = 0): { end: number; ambiguous: boolean } {
-  if (nesting > MAX_SHELL_PARSE_DEPTH) return { end: command.length, ambiguous: true };
-  let depth = 1;
-  let j = openIndex + 1;
-  let innerQuote: '"' | "'" | undefined;
-  const caseStack: Array<"word" | "in" | "pattern" | "body"> = [];
-  let commandPos = true;
-  let patternHasParenOrPipe = false;
-  let word = "";
-  let hasWord = false;
-  let wordQuoted = false;
-
-  const topCase = () => caseStack.at(-1);
-
-  const flushToken = () => {
-    if (!hasWord) return;
-    const token = word;
-    const quoted = wordQuoted;
-    word = "";
-    hasWord = false;
-    wordQuoted = false;
-
-    const state = topCase();
-    if (state === "word") {
-      caseStack[caseStack.length - 1] = "in";
-      commandPos = false;
-      return;
-    }
-    if (state === "in") {
-      if (!quoted && token === "in") {
-        caseStack[caseStack.length - 1] = "pattern";
-        patternHasParenOrPipe = false;
-        commandPos = false;
-      } else {
-        // Malformed case header: fail closed by leaving unclosed state.
-        caseStack.push("in");
-      }
-      return;
-    }
-    if (state === "pattern") {
-      if (!quoted && !patternHasParenOrPipe && token === "esac") {
-        caseStack.pop();
-        commandPos = false;
-      }
-      return;
-    }
-    // Normal command position or case body
-    if (commandPos) {
-      if (!quoted && token === "case") {
-        caseStack.push("word");
-        commandPos = false;
-        return;
-      }
-      if (!quoted && state === "body" && token === "esac") {
-        caseStack.pop();
-        commandPos = false;
-        return;
-      }
-      if (!quoted && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token) || SHELL_COMPOUND_PREFIXES.has(token))) {
-        // Stay in command position after env assignments and compound introducers (`if`, `then`, `do`, `{`, `!`, ...).
-        return;
-      }
-      commandPos = false;
-    }
-  };
-
-  while (j < command.length && depth > 0) {
-    const c = command[j]!;
-    if (c === "\\" && innerQuote !== "'") {
-      if (command[j + 1] === "\n") { j += 2; continue; }
-      if (command[j + 1] === "\r" && command[j + 2] === "\n") { j += 3; continue; }
-    }
-    if (innerQuote) {
-      if (innerQuote === '"' && c === "$" && command[j + 1] === "(") {
-        const nested = scanBalancedParen(command, j + 1, nesting + 1);
-        if (nested.ambiguous) return { end: command.length, ambiguous: true };
-        j = nested.end;
-        continue;
-      }
-      if (c === "\\" && innerQuote === '"' && j + 1 < command.length) j++;
-      else if (c === innerQuote) innerQuote = undefined;
-      j++;
-      continue;
-    }
-    if (c === "\\" && j + 1 < command.length) {
-      word += command[j + 1]!;
-      hasWord = true;
-      wordQuoted = true;
-      j += 2;
-      continue;
-    }
-    if (c === '"' || c === "'") {
-      innerQuote = c;
-      hasWord = true;
-      wordQuoted = true;
-      j++;
-      continue;
-    }
-    // Unquoted `#` at word boundary starts a comment until newline.
-    if (c === "#" && !hasWord) {
-      while (j + 1 < command.length && command[j + 1] !== "\n") j++;
-      j++;
-      continue;
-    }
-    // Heredocs (`<<`, excluding here-string `<<<`) inside `$(...)` can contain arbitrary `)`; fail closed.
-    if (c === "<" && command[j + 1] === "<" && command[j + 2] !== "<") {
-      return { end: command.length, ambiguous: true };
-    }
-    if (c === "\n") {
-      flushToken();
-      if (topCase() !== "word" && topCase() !== "in" && topCase() !== "pattern") {
-        commandPos = true;
-      }
-      j++;
-      continue;
-    }
-    if (/\s/.test(c)) {
-      flushToken();
-      j++;
-      continue;
-    }
-    if (c === ";" || c === "|" || c === "&") {
-      flushToken();
-      if (topCase() === "pattern" && c === "|") {
-        patternHasParenOrPipe = true;
-        j++;
-        continue;
-      }
-      if (topCase() === "body" && c === ";" && (command[j + 1] === ";" || command[j + 1] === "&")) {
-        caseStack[caseStack.length - 1] = "pattern";
-        patternHasParenOrPipe = false;
-        commandPos = false;
-        j += 2;
-        if (command[j] === "&") j++;
-        continue;
-      }
-      // Preserve `>&` / `&>` redirections without resetting commandPos.
-      if (c === "&" && (command[j - 1] === ">" || command[j + 1] === ">")) {
-        j++;
-        continue;
-      }
-      commandPos = true;
-      if ((c === "|" || c === "&") && (command[j + 1] === c || (c === "|" && command[j + 1] === "&"))) j++;
-      j++;
-      continue;
-    }
-    if (c === "(") {
-      flushToken();
-      if (topCase() === "pattern") {
-        patternHasParenOrPipe = true;
-      } else {
-        depth++;
-        commandPos = true;
-      }
-      j++;
-      continue;
-    }
-    if (c === ")") {
-      flushToken();
-      if (topCase() === "pattern") {
-        caseStack[caseStack.length - 1] = "body";
-        patternHasParenOrPipe = false;
-        commandPos = true;
-      } else {
-        depth--;
-        commandPos = false;
-      }
-      j++;
-      continue;
-    }
-    word += c;
-    hasWord = true;
-    j++;
-  }
-  flushToken();
-  return { end: j, ambiguous: depth !== 0 || caseStack.length !== 0 || innerQuote !== undefined };
-}
-
-function scanBacktick(command: string, openIndex: number): { end: number; ambiguous: boolean } {
-  let j = openIndex + 1;
-  while (j < command.length && command[j] !== "`") {
-    if (command[j] === "\\" && j + 1 < command.length) j++;
-    j++;
-  }
-  return { end: j, ambiguous: j >= command.length };
-}
-
-/**
- * Single-pass POSIX-style quote-aware shell lexer that splits segments while
- * handling line continuations (`\\\n` / `\\\r\n` outside single quotes),
- * `#` comments at word start, partial quote concatenation (`./"auth.json"`),
- * command/process substitutions preserving parent command context (`cp $(pwd)/a BOT.md`),
- * pipe tracking (`|`, `|&`, preserved across newlines/comments), and
- * input/output redirections with or without spaces (`cat<.env`, `echo x>BOT.md`).
- * Bounded by depth and segment budgets; budget overflow sets `budget.overflow` (fail-closed).
- */
-function parseShellSegments(command: string, depth = 0, budget: ParseBudget = { segments: 0, overflow: false }): LexedSegment[] {
-  if (budget.overflow || depth > MAX_SHELL_PARSE_DEPTH || command.length > MAX_SHELL_COMMAND_CHARS) {
-    budget.overflow = true;
-    return [];
-  }
-  const segments: LexedSegment[] = [];
-  let words: string[] = [];
-  let outputRedirects: string[] = [];
-  let inputRedirects: string[] = [];
-  let current = "";
-  let hasWord = false;
-  let quote: '"' | "'" | undefined;
-  let pendingRedirect: "out" | "out_dup" | "in" | "in_dup" | undefined;
-  let pipedIn = false;
-
-  const isFdDupTarget = (word: string) => /^(?:\d+|-|\d+-)$/.test(word);
-
-  const pushSegment = (seg: LexedSegment) => {
-    if (++budget.segments > MAX_SHELL_PARSE_SEGMENTS) {
-      budget.overflow = true;
-      return;
-    }
-    segments.push(seg);
-  };
-
-  const parseSubcommand = (inner: string) => {
-    for (const sub of parseShellSegments(inner, depth + 1, budget)) {
-      if (budget.overflow) return;
-      segments.push(sub);
-    }
-  };
-
-  const flushWord = () => {
-    if (!hasWord) return;
-    const word = current;
-    current = "";
-    hasWord = false;
-    if (pendingRedirect === "out") {
-      outputRedirects.push(word);
-      pendingRedirect = undefined;
-    } else if (pendingRedirect === "out_dup") {
-      // Distinguish fd duplication/close (`2>&1`, `>&-`) from Bash file redirect (`>&BOT.md`).
-      if (!isFdDupTarget(word)) outputRedirects.push(word);
-      pendingRedirect = undefined;
-    } else if (pendingRedirect === "in") {
-      inputRedirects.push(word);
-      pendingRedirect = undefined;
-    } else if (pendingRedirect === "in_dup") {
-      if (!isFdDupTarget(word)) inputRedirects.push(word);
-      pendingRedirect = undefined;
-    } else {
-      words.push(word);
-    }
-  };
-
-  const finishSegment = (isPipe: boolean, isNewline: boolean) => {
-    flushWord();
-    pendingRedirect = undefined;
-    if (words.length || outputRedirects.length || inputRedirects.length) {
-      pushSegment({ words, outputRedirects, inputRedirects, pipedIn });
-      words = [];
-      outputRedirects = [];
-      inputRedirects = [];
-      pipedIn = isPipe;
-    } else if (isPipe) {
-      pipedIn = true;
-    } else if (!isNewline) {
-      pipedIn = false;
-    }
-  };
-
-  for (let i = 0; i < command.length; i++) {
-    if (budget.overflow) return segments;
-    const ch = command[i]!;
-    // Line continuation `\` + newline (`\n` or `\r\n`) is removed outside single quotes.
-    if (ch === "\\" && quote !== "'") {
-      if (command[i + 1] === "\n") { i += 1; continue; }
-      if (command[i + 1] === "\r" && command[i + 2] === "\n") { i += 2; continue; }
-    }
-    if (quote) {
-      if (quote === '"' && ch === "$" && command[i + 1] === "(") {
-        const { end, ambiguous } = scanBalancedParen(command, i + 1);
-        if (ambiguous) { budget.overflow = true; return segments; }
-        parseSubcommand(command.slice(i + 2, end - 1));
-        current += command.slice(i, end);
-        hasWord = true;
-        i = end - 1;
-        continue;
-      }
-      if (quote === '"' && ch === "`") {
-        const { end, ambiguous } = scanBacktick(command, i);
-        if (ambiguous) { budget.overflow = true; return segments; }
-        parseSubcommand(command.slice(i + 1, end));
-        current += command.slice(i, end + 1);
-        hasWord = true;
-        i = end;
-        continue;
-      }
-      if (ch === "\\" && quote === '"' && i + 1 < command.length) {
-        const next = command[i + 1]!;
-        if (next === '"' || next === "\\" || next === "$" || next === "`") {
-          current += next;
-          i++;
-        } else {
-          current += ch;
-        }
-      } else if (ch === quote) {
-        quote = undefined;
-      } else {
-        current += ch;
-      }
-      hasWord = true;
-      continue;
-    }
-    if (ch === "\\" && i + 1 < command.length) {
-      current += command[++i]!;
-      hasWord = true;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      hasWord = true;
-      continue;
-    }
-    // Unquoted command substitution `$(...)` or `` `...` ``: inspect inner command while preserving outer word/command context.
-    if (ch === "$" && command[i + 1] === "(") {
-      const { end, ambiguous } = scanBalancedParen(command, i + 1);
-      if (ambiguous) { budget.overflow = true; return segments; }
-      parseSubcommand(command.slice(i + 2, end - 1));
-      current += command.slice(i, end);
-      hasWord = true;
-      i = end - 1;
-      continue;
-    }
-    if (ch === "`") {
-      const { end, ambiguous } = scanBacktick(command, i);
-      if (ambiguous) { budget.overflow = true; return segments; }
-      parseSubcommand(command.slice(i + 1, end));
-      current += command.slice(i, end + 1);
-      hasWord = true;
-      i = end;
-      continue;
-    }
-    // Unquoted `#` at the start of a word begins a shell comment until newline.
-    if (ch === "#" && !hasWord) {
-      while (i + 1 < command.length && command[i + 1] !== "\n") i++;
-      continue;
-    }
-    if (ch === "\n") {
-      finishSegment(false, true);
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      flushWord();
-      continue;
-    }
-    if (ch === "(" || ch === ")") {
-      // Bare subshells `(cmd)` and case clauses `pat) cmd` start a new command position;
-      // preserve pending `pipedIn` across leading `(` (e.g. `curl ... | (bash)`).
-      finishSegment(false, ch === "(");
-      continue;
-    }
-    if (ch === ";" || ch === "|" || ch === "&") {
-      // Preserve fd/clobber redirections like `2>&1`, `&>file` inside the current segment.
-      if (ch === "&" && command[i + 1] === ">") {
-        flushWord();
-        pendingRedirect = "out";
-        i++;
-        if (command[i + 1] === ">" || command[i + 1] === "|") i++;
-        continue;
-      }
-      const next = command[i + 1];
-      const isPipeStderr = ch === "|" && next === "&";
-      const isDouble = (ch === "|" || ch === "&") && next === ch;
-      const isPipe = (ch === "|" && !isDouble) || isPipeStderr;
-      finishSegment(isPipe, false);
-      if (isDouble || isPipeStderr) i++;
-      continue;
-    }
-    if (ch === ">" || ch === "<") {
-      // Process substitution `<(cmd)` / `>(cmd)`: inspect inner command while preserving outer word/command context.
-      if (command[i + 1] === "(") {
-        const { end, ambiguous } = scanBalancedParen(command, i + 1);
-        if (ambiguous) { budget.overflow = true; return segments; }
-        parseSubcommand(command.slice(i + 2, end - 1));
-        current += command.slice(i, end);
-        hasWord = true;
-        i = end - 1;
-        continue;
-      }
-      // Treat leading fd prefix (`1>`, `2>>`) as part of the redirection operator, not a word.
-      if (hasWord && /^\d+$/.test(current)) {
-        current = "";
-        hasWord = false;
-      } else {
-        flushWord();
-      }
-      pendingRedirect = ch === ">" ? "out" : "in";
-      const next = command[i + 1];
-      if (ch === ">" && (next === ">" || next === "|")) {
-        i++;
-      } else if (ch === ">" && next === "&") {
-        // `>&` may be fd duplication (`2>&1`, `>&-`) OR Bash file redirection (`>&BOT.md`, `>&.env`).
-        pendingRedirect = "out_dup";
-        i++;
-      } else if (ch === "<" && next === "<") {
-        i++;
-        if (command[i + 1] === "<") i++;
-      } else if (ch === "<" && next === "&") {
-        pendingRedirect = "in_dup";
-        i++;
-      }
-      continue;
-    }
-    current += ch;
-    hasWord = true;
-  }
-  finishSegment(false, false);
-  return segments;
-}
-
-function unwrapCommand(inputWords: string[], depth = 0): { cmd: string; args: string[] } | undefined {
-  if (depth > 8) return { cmd: FAIL_CLOSED_CMD, args: [] };
-  let words = inputWords;
-  let i = 0;
-  while (i < words.length) {
-    const word = words[i]!;
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) { i++; continue; }
-    if (SHELL_COMPOUND_PREFIXES.has(word)) { i++; continue; }
-    const base = word.replace(/^.*\//, "").toLowerCase();
-    if (base === "command" || base === "builtin" || base === "nohup" || base === "time") {
-      i++;
-      while (i < words.length && words[i]!.startsWith("-")) {
-        const flag = words[i++]!;
-        if (flag === "--") break;
-      }
-      continue;
-    }
-    if (base === "nice") {
-      i++;
-      while (i < words.length && words[i]!.startsWith("-")) {
-        const flag = words[i++]!;
-        if (flag === "--") break;
-        if (flag === "-n") { i++; continue; }
-      }
-      continue;
-    }
-    if (base === "env") {
-      i++;
-      while (i < words.length) {
-        const cur = words[i]!;
-        if (cur === "--") { i++; break; }
-        const combinedSplit = /^-[A-Za-z]*S(.*)$/.exec(cur);
-        if (combinedSplit || cur === "--split-string" || cur.startsWith("--split-string=")) {
-          let splitRaw: string | undefined;
-          let restIndex: number;
-          if (cur === "--split-string" || (combinedSplit && !combinedSplit[1])) {
-            splitRaw = words[i + 1];
-            restIndex = i + 2;
-          } else if (cur.startsWith("--split-string=")) {
-            splitRaw = cur.slice("--split-string=".length);
-            restIndex = i + 1;
-          } else {
-            splitRaw = combinedSplit![1];
-            restIndex = i + 1;
-          }
-          if (!splitRaw || !splitRaw.trim()) return { cmd: FAIL_CLOSED_CMD, args: [] };
-          const splitBudget: ParseBudget = { segments: 0, overflow: false };
-          const splitSegments = parseShellSegments(splitRaw, depth + 1, splitBudget);
-          if (splitBudget.overflow) return { cmd: FAIL_CLOSED_CMD, args: [] };
-          const splitWords = splitSegments.flatMap(s => s.words);
-          if (!splitWords.length) return { cmd: FAIL_CLOSED_CMD, args: [] };
-          // Keep parsing inside `env` option context so `-S '-i ...'` / `-S '-u FOO ...'` work identically to GNU/BSD env.
-          return unwrapCommand(["env", ...splitWords, ...words.slice(restIndex)], depth + 1);
-        }
-        if (cur === "-u" || cur === "-C") { i += 2; continue; }
-        if (cur.startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(cur)) { i++; continue; }
-        break;
-      }
-      continue;
-    }
-    return { cmd: base, args: words.slice(i + 1) };
-  }
-  return undefined;
-}
-
 function extractTargetDirectoriesAndPositionals(args: string[]): { targetDirs: string[]; positionals: string[] } {
   const targetDirs: string[] = [];
   const positionals: string[] = [];
   let endOfOpts = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (endOfOpts) {
-      positionals.push(arg);
-      continue;
-    }
-    if (arg === "--") {
-      endOfOpts = true;
-      continue;
-    }
+    if (endOfOpts) { positionals.push(arg); continue; }
+    if (arg === "--") { endOfOpts = true; continue; }
     if (arg === "-t" || arg === "--target-directory") {
       if (args[i + 1]) targetDirs.push(args[++i]!);
       continue;
     }
-    if (arg.startsWith("--target-directory=")) {
-      targetDirs.push(arg.slice("--target-directory=".length));
-      continue;
-    }
-    if (arg.startsWith("-t") && arg.length > 2) {
-      targetDirs.push(arg.slice(2));
-      continue;
-    }
+    if (arg.startsWith("--target-directory=")) { targetDirs.push(arg.slice("--target-directory=".length)); continue; }
+    if (arg.startsWith("-t") && arg.length > 2) { targetDirs.push(arg.slice(2)); continue; }
     if (arg.startsWith("-")) continue;
     positionals.push(arg);
   }
@@ -595,59 +84,38 @@ function segmentHasHighRiskCommand(lexed: LexedSegment, pipedIn: boolean): boole
   const { cmd, args } = unwrapped;
   if (cmd === FAIL_CLOSED_CMD) return true;
   if (pipedIn && PIPED_SHELL_EXECUTORS.has(cmd)) return true;
-  if (cmd === "rm") {
-    return args.some(a => /^-(?:[a-z]*[rf][a-z]*|-(?:recursive|force))$/i.test(a));
-  }
-  if (cmd === "rmdir" || cmd === "shred" || cmd === "unlink" || cmd === "truncate" || /^mkfs(?:\.\w+)?$/i.test(cmd)) {
-    return true;
-  }
-  if (cmd === "dd") {
-    return args.some(a => a.toLowerCase().startsWith("if="));
-  }
-  if (cmd === "diskutil") {
-    return args.some(a => /^erase\w*$/i.test(a));
-  }
-  if (cmd === "find") {
-    return args.includes("-delete");
-  }
-  if (["sudo", "doas", "su", "launchctl", "systemctl", "service", "shutdown", "reboot", "halt", "poweroff"].includes(cmd)) {
-    return true;
-  }
-  if (cmd === "security") {
-    return args.some(a => /^find-(?:generic|internet)-password$/i.test(a));
-  }
+  if (cmd === "rm") return args.some(a => /^-(?:[a-z]*[rf][a-z]*|-(?:recursive|force))$/i.test(a));
+  if (cmd === "rmdir" || cmd === "shred" || cmd === "unlink" || cmd === "truncate" || /^mkfs(?:\.\w+)?$/i.test(cmd)) return true;
+  if (cmd === "dd") return args.some(a => a.toLowerCase().startsWith("if="));
+  if (cmd === "diskutil") return args.some(a => /^erase\w*$/i.test(a));
+  if (cmd === "find") return args.includes("-delete");
+  if (["sudo", "doas", "su", "launchctl", "systemctl", "service", "shutdown", "reboot", "halt", "poweroff"].includes(cmd)) return true;
+  if (cmd === "security") return args.some(a => /^find-(?:generic|internet)-password$/i.test(a));
   return false;
 }
 
 function segmentMutatesProtectedPath(lexed: LexedSegment): boolean {
-  // 1. Any output redirection targeting a protected path (quote-aware, handles `>BOT.md`, `>>MEMORY.md`, `>|BOT.md`, `>./"BOT.md"`).
   if (lexed.outputRedirects.some(target => isWriteOnlyProtectedPath(target))) return true;
-
   const unwrapped = unwrapCommand(lexed.words);
   if (!unwrapped) return false;
   const { cmd, args } = unwrapped;
 
   if (cmd === "tee" || cmd === "rm" || cmd === "chmod" || cmd === "chown" || cmd === "chgrp" || cmd === "truncate") {
-    const { positionals } = extractTargetDirectoriesAndPositionals(args);
-    return positionals.some(arg => isWriteOnlyProtectedPath(arg));
+    return extractTargetDirectoriesAndPositionals(args).positionals.some(arg => isWriteOnlyProtectedPath(arg));
   }
   if (cmd === "mv") {
     const { targetDirs, positionals } = extractTargetDirectoriesAndPositionals(args);
-    return targetDirs.some(dir => isWriteOnlyProtectedPath(dir))
-      || positionals.some(arg => isWriteOnlyProtectedPath(arg));
+    return targetDirs.some(dir => isWriteOnlyProtectedPath(dir)) || positionals.some(arg => isWriteOnlyProtectedPath(arg));
   }
   if (cmd === "cp" || cmd === "ln" || cmd === "install") {
     const { targetDirs, positionals } = extractTargetDirectoriesAndPositionals(args);
     if (targetDirs.some(dir => isWriteOnlyProtectedPath(dir))) return true;
-    // When -t / --target-directory is specified, all positionals are sources, not destinations.
     if (targetDirs.length > 0) return false;
     return isWriteOnlyProtectedPath(positionals.at(-1));
   }
   if (cmd === "sed" || cmd === "perl") {
-    const inPlace = args.some(a => /^-(?:[a-z]*i.*|-in-place(?:=.*)?)$/i.test(a));
-    if (!inPlace) return false;
-    const { positionals } = extractTargetDirectoriesAndPositionals(args);
-    return positionals.some(arg => isWriteOnlyProtectedPath(arg));
+    if (!args.some(a => /^-(?:[a-z]*i.*|-in-place(?:=.*)?)$/i.test(a))) return false;
+    return extractTargetDirectoriesAndPositionals(args).positionals.some(arg => isWriteOnlyProtectedPath(arg));
   }
   if (cmd === "dd") {
     return args.some(a => a.toLowerCase().startsWith("of=") && isWriteOnlyProtectedPath(a.slice(3)));
@@ -675,13 +143,10 @@ export function isSensitiveCommand(value: string | undefined): boolean {
   if (value.length > MAX_SHELL_COMMAND_CHARS) return true; // Fail closed on oversized commands.
   const budget: ParseBudget = { segments: 0, overflow: false };
   const segments = parseShellSegments(value, 0, budget);
-  if (budget.overflow) return true; // Fail closed when recursion depth or segment budget is exceeded.
+  if (budget.overflow) return true; // Fail closed on deep nesting, ambiguity, or segment overflow.
   for (const lexed of segments) {
     if (segmentHasHighRiskCommand(lexed, lexed.pipedIn)) return true;
-    // Any reference (read or write) to a credential path in a shell command is high-risk.
     if (segmentTouchesCredentialPath(lexed)) return true;
-    // Write/mutation targets referencing protected core/state/system paths are high-risk,
-    // while plain reads (and quoted literal text like `echo 'a > BOT.md'`) remain allowed.
     if (segmentMutatesProtectedPath(lexed)) return true;
   }
   return false;
@@ -745,8 +210,7 @@ export interface ToolPermissionClassification {
 function normalizedName(toolCall: Record<string, unknown>): string {
   const name = typeof toolCall.name === "string" ? toolCall.name.trim() : "";
   if (name) return name;
-  const title = typeof toolCall.title === "string" ? toolCall.title.trim() : "";
-  return title;
+  return typeof toolCall.title === "string" ? toolCall.title.trim() : "";
 }
 
 /**
@@ -801,13 +265,10 @@ export function classifyAcpPermissionToolCall(toolCall: Record<string, unknown>)
       return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "spoofed_brain_server" };
     }
     if (ServerName === "wanda-brain") {
-      // Read-only wanda-brain tools are handled strictly by autoApproveReadOnlyBrainOption
-      // (which enforces mcpEnabled / historyArchiveEnabled / knowledgeRoot gates).
       if (ToolName === "memory_read" || ToolName === "session_search" || ToolName === "knowledge_search"
         || ToolName === "knowledge_overview" || ToolName === "knowledge_links") {
         return { sensitive: false, relaxedAutoApprove: false, readOnlySafe: false, reason: "brain_read_gated" };
       }
-      // Cooperative wanda-brain memory_write / inbox-scoped knowledge_capture: auto-approved in relaxed; once-only in strict.
       if (ToolName === "memory_write") {
         return { sensitive: false, relaxedAutoApprove: true, readOnlySafe: false, reason: "brain_memory_write" };
       }
@@ -816,7 +277,6 @@ export function classifyAcpPermissionToolCall(toolCall: Record<string, unknown>)
       }
       return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "unknown_brain_tool" };
     }
-    // External MCP tools: auto-approved in relaxed; session-grantable in strict.
     return {
       sensitive: false,
       relaxedAutoApprove: true,
@@ -842,13 +302,7 @@ export function classifyAcpPermissionToolCall(toolCall: Record<string, unknown>)
       return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "sensitive_command" };
     }
     const keyName = lowerName || lowerTitle || "execute";
-    return {
-      sensitive: false,
-      relaxedAutoApprove: true,
-      readOnlySafe: false,
-      sessionKey: `tool:${keyName}`,
-      reason: "ordinary_command",
-    };
+    return { sensitive: false, relaxedAutoApprove: true, readOnlySafe: false, sessionKey: `tool:${keyName}`, reason: "ordinary_command" };
   }
 
   // 4. Write / edit / move tools
@@ -858,13 +312,7 @@ export function classifyAcpPermissionToolCall(toolCall: Record<string, unknown>)
       return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "sensitive_write" };
     }
     const keyName = lowerName || lowerTitle || "edit";
-    return {
-      sensitive: false,
-      relaxedAutoApprove: true,
-      readOnlySafe: false,
-      sessionKey: `tool:${keyName}`,
-      reason: "ordinary_write",
-    };
+    return { sensitive: false, relaxedAutoApprove: true, readOnlySafe: false, sessionKey: `tool:${keyName}`, reason: "ordinary_write" };
   }
 
   // 5. Read / search / fetch / think tools
@@ -875,13 +323,7 @@ export function classifyAcpPermissionToolCall(toolCall: Record<string, unknown>)
       return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "sensitive_read" };
     }
     const keyName = lowerName || lowerTitle || "read";
-    return {
-      sensitive: false,
-      relaxedAutoApprove: true,
-      readOnlySafe: true,
-      sessionKey: `tool:${keyName}`,
-      reason: "ordinary_read",
-    };
+    return { sensitive: false, relaxedAutoApprove: true, readOnlySafe: true, sessionKey: `tool:${keyName}`, reason: "ordinary_read" };
   }
 
   // 6. Other tools: fail closed if rawInput touches sensitive paths; otherwise allow in relaxed.
@@ -892,11 +334,5 @@ export function classifyAcpPermissionToolCall(toolCall: Record<string, unknown>)
   if (!label) {
     return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "unknown_unnamed" };
   }
-  return {
-    sensitive: false,
-    relaxedAutoApprove: true,
-    readOnlySafe: false,
-    sessionKey: `tool:${label.slice(0, 120)}`,
-    reason: "other_tool",
-  };
+  return { sensitive: false, relaxedAutoApprove: true, readOnlySafe: false, sessionKey: `tool:${label.slice(0, 120)}`, reason: "other_tool" };
 }

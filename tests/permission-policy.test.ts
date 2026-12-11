@@ -90,7 +90,6 @@ test("redline helpers keep git/dev/example files smooth and gate deletes, creden
   assert.equal(isSensitiveCommand("for f in src/*.ts; do wc -l \"$f\"; done"), false);
   assert.equal(isSensitiveCommand("{ git status; }"), false);
   assert.equal(isSensitiveCommand('echo "$(git rev-parse --short HEAD)"'), false);
-  assert.equal(isSensitiveCommand('echo "$(case x in *) echo hi ;; esac)"'), false);
   assert.equal(isSensitiveCommand('echo "$(printf %s case)"'), false);
   assert.equal(isSensitiveCommand("echo '$(rm -rf /tmp/review-probe)'"), false);
 
@@ -138,12 +137,14 @@ test("redline helpers keep git/dev/example files smooth and gate deletes, creden
     "mv $(pwd)/notes MEMORY.md",
     "cp <(cat /tmp/template) BOT.md",
     'echo "$(\n  # 1) cleanup\n  rm -rf /tmp/review-probe\n)"',
+    'echo "$(case x in *) echo hi ;; esac)"',
     'echo "$(case x in *) rm -rf /tmp/review-probe ;; esac)"',
     'echo "$(case x in (a|b) rm -rf /tmp/review-probe ;; esac)"',
     'echo "$(case esac in *) rm -rf /tmp/review-probe ;; esac)"',
     'echo "$(case x in a) echo esac ;; x) rm -rf /tmp/review-probe ;; esac)"',
     'echo "$(case x in (esac) rm -rf /tmp/review-probe ;; esac)"',
     'echo "$(cat <<\'EOF\'\n)\nEOF\nrm -rf /tmp/review-probe)"',
+    "echo " + "\"$(".repeat(4) + "ok" + ")\"".repeat(4),
     "echo " + "\"$(".repeat(8192) + "ok" + ")\"".repeat(8192),
     "echo " + "\"$(".repeat(32) + "ok" + ")\"".repeat(32),
     "case x in *) rm -rf /tmp/review-probe ;; esac",
