@@ -179,3 +179,7 @@
   - [x] 实现 L0（`shared/USER.md` + `BOT.md` + `MEMORY.md`）→ L1（`memory/` 极简索引，最多 32 条／2 KiB，无目录严格零额外字节）→ L2（按显式 `memory/<slug>.md` 提及 > 绑定 Telegram `threadId` > 绑定 `cwd` 按需预载最多 2 份、每份 8 KiB）的三级渐进加载；每份主题笔记享有独立 16 KiB 预算，支持 `locked: true`、只读权限锁及畸形／空锁值 fail-closed。
   - [x] 新增 `dirname(STATE_FILE)/memory-backups/` 受保护严格私有（`0700`）改前纯文本轻备份：采用临时文件 + `fsync` + 原子 `rename` + 目录 `fsync`（不吞真实 I/O 错误），备份后替换前二次复核目标版本与锁状态，按目标留存 10 份／全局上限 100 份，自动覆盖 `memory_write` 与 `/review` 审批落盘。
   - [x] MCP `memory_read`／`memory_write` 扩展可选 `topic`（保持三工具与 2,556 B schema 预算），CLI 新增 `wanda memory topics`、`wanda memory backups` 与带完整安全／预算预检预览的 `wanda memory restore [--yes]`；全量验证 3,215 项测试全绿。
+- [x] 主题记忆写／改／删全闭环：`/review` 主题分流、主题过期清扫与轻量主动提议（v1.1.1）
+  - [x] `/review` 扩展提案外层可选 `topic` 路由：严格白名单校验拦截 `operation.topic` 夹带、兼容旧版 v1.1.0 存储与摘要、锁定原有 frontmatter 字节完整性（仅允许正文编辑）、并在审批落盘时复用改前备份与 Telegram 双语 `reviewLocked` 提示。
+  - [x] 零模型确定性 `· until YYYY-MM-DD` 过期清扫覆盖符合条件的未锁定 `memory/<topic>.md` 正文（完整保留 frontmatter 与首行标题文件级 `· until`，主题 slug 哈希化避免撞上凭据脱敏，按目标隔离覆盖／拒绝／失效，并将可选主题正文与过期提示严格纳入 24 KiB／128 KiB 预算且不向模型泄漏被排除主题）。
+  - [x] 仅在存在有效 `[Topic Memory Index]` 时于头部附带单行主动提议引导（引导针对未锁定主题提出记入建议，无 `memory/` 时严格 0 字节增量）；全量验证 3,222 项测试全绿。

@@ -118,7 +118,7 @@ export class McpSession {
         return error(id as string | number, -32602, "Invalid initialize parameters");
       this.initialized = true;
       return result({ protocolVersion: MCP_VERSIONS.find(v => v === params.protocolVersion) ?? MCP_VERSIONS[0],
-        capabilities: { tools: {} }, serverInfo: { name: "wanda-brain", version: "1.1.0" } });
+        capabilities: { tools: {} }, serverInfo: { name: "wanda-brain", version: "1.1.1" } });
     }
     if (!this.ready) return error(id as string | number, -32000, "Initialization required");
     if (method === "tools/list") {
