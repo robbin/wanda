@@ -4,9 +4,9 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, realpathSync, readdirSync, symlinkSync, linkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { queryHistory, type HistoryQueryResult } from "../src/bridge/history-query.js";
-import { MAX_HISTORY_BYTES, scanHistory, searchHistory, type HistoryOptions } from "../src/bridge/history.js";
-import { formatHistoryResult, parseHistoryArgs } from "../src/bridge/history-cli.js";
+import { queryHistory, type HistoryQueryResult } from "../src/bridge/memory/history-query.js";
+import { MAX_HISTORY_BYTES, scanHistory, searchHistory, type HistoryOptions } from "../src/bridge/memory/history.js";
+import { formatHistoryResult, parseHistoryArgs } from "../src/bridge/memory/history-cli.js";
 import { runCli } from "../src/cli.js";
 
 function setup(t: TestContext) {

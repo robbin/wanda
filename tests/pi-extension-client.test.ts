@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { PiRpcClient, type PiRpcClientOptions } from "../src/backend/pi/rpc-client.js";
 import { piPrivateSkills, piExtensionPath } from "../src/backend/pi/resources.js";
 import { decodePiDialog } from "../src/backend/pi/ui.js";
-import { parseQuestionForm } from "../src/bridge/questions.js";
+import { parseQuestionForm } from "../src/bridge/session/questions.js";
 import type { ElicitationRequest, PermissionRequest, SessionUpdate } from "../src/backend/types.js";
 import { temp, until } from "./helpers.js";
 

@@ -1,5 +1,5 @@
 import { InlineKeyboard, type Context } from "grammy";
-import type { BridgeEvent } from "../bridge/session-manager.js";
+import type { BridgeEvent } from "../bridge/session/manager.js";
 import { validateCwd } from "../config.js";
 import { UiError, UiErrorCode } from "../i18n.js";
 import { redactSecrets } from "../logger.js";

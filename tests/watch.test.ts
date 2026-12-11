@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Watch } from "../src/bridge/watch.js";
+import { Watch } from "../src/bridge/session/watch.js";
 test("stall detection is opt-in, busy/cancel suppressed, once per activity and suspend survives activity/clear", () => {
   let now = 0, stalls = 0;
   const watch = new Watch({ now: () => now, stallTimeoutMs: 1000, onStall: () => stalls++, onTimeout: () => {} });

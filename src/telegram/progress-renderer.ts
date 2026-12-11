@@ -1,7 +1,7 @@
-import { extractSkillProposalDirectives } from "../bridge/skill-proposals.js";
+import { extractSkillProposalDirectives } from "../bridge/skills/proposals.js";
 import { log, redact, redactSecrets, redactStreamingSecrets } from "../logger.js";
 import { extractOutboundFiles, type OutboundFileRequest } from "../bridge/outbound-files.js";
-import { turnText, type ActiveTurn, type TurnOutcome } from "../bridge/turn-tracker.js";
+import { turnText, type ActiveTurn, type TurnOutcome } from "../bridge/session/turn-tracker.js";
 import { abortable, sendFormatted, splitText, renderTables, telegramError, telegramRetry } from "./formatter.js";
 import { t, type Locale } from "../i18n.js";
 import { isThreadNotFoundError } from "./topics.js";

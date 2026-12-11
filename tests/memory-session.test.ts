@@ -5,9 +5,9 @@ import { resolve } from "node:path";
 import { setup, until } from "./helpers.js";
 import { emitUpdate } from "./telegram-helpers.js";
 import { imagePrompt } from "../src/telegram/attachments.js";
-import { Watch } from "../src/bridge/watch.js";
-import { continuationPrompt } from "../src/bridge/recovery.js";
-import type { BridgeEvent } from "../src/bridge/session-manager.js";
+import { Watch } from "../src/bridge/session/watch.js";
+import { continuationPrompt } from "../src/bridge/session/recovery.js";
+import type { BridgeEvent } from "../src/bridge/session/manager.js";
 
 type Harness = ReturnType<typeof setup>;
 function records(h: Harness) {

@@ -1,11 +1,11 @@
 import { basename } from "node:path";
 import { InlineKeyboard, type Context } from "grammy";
 import { formatUsageResult, type UsageResult } from "../backend/agy/usage.js";
-import { searchHistory } from "../bridge/history.js";
-import { knowledgeCapture, type KnowledgeCaptureInput } from "../bridge/knowledge-capture.js";
-import { loadLongTermMemory, MAX_MEMORY_BYTES } from "../bridge/memory.js";
+import { searchHistory } from "../bridge/memory/history.js";
+import { knowledgeCapture, type KnowledgeCaptureInput } from "../bridge/knowledge/capture.js";
+import { loadLongTermMemory, MAX_MEMORY_BYTES } from "../bridge/memory/memory.js";
 import { parseOutboundRequest } from "../bridge/outbound-files.js";
-import { listBotSkills, readBotSkill, skillDescription, SKILL_MANAGER_NAME } from "../bridge/skills.js";
+import { listBotSkills, readBotSkill, skillDescription, SKILL_MANAGER_NAME } from "../bridge/skills/skills.js";
 import type { FrontendProvider } from "../bridge/state-store.js";
 import { commands, help, resolveLocale, type Locale, type MessageKey } from "../i18n.js";
 import { log, redact, redactSecrets } from "../logger.js";

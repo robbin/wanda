@@ -1,8 +1,8 @@
 import { InlineKeyboard, type Context } from "grammy";
 import { randomBytes } from "node:crypto";
-import { ReviewService, batchProposalDigest, proposalHasUnsafeControl, type ReviewBatchItem, type ReviewProposal, type ReviewResult } from "../bridge/review.js";
-import type { ReviewAutoDelivery } from "../bridge/review-scheduler.js";
-import { formatProposalDetails, formatProposalSummary } from "../bridge/review-format.js";
+import { ReviewService, batchProposalDigest, proposalHasUnsafeControl, type ReviewBatchItem, type ReviewProposal, type ReviewResult } from "../bridge/review/review.js";
+import type { ReviewAutoDelivery } from "../bridge/review/scheduler.js";
+import { formatProposalDetails, formatProposalSummary } from "../bridge/review/format.js";
 import { parseChatKey } from "./topics.js";
 import { log } from "../logger.js";
 import { t, resolveLocale, type Locale, type MessageKey } from "../i18n.js";

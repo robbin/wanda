@@ -8,8 +8,8 @@ import { resolve } from "node:path";
 import { checkAgyVersion } from "../src/index.js";
 import { registerSecret } from "../src/logger.js";
 import { StateStore } from "../src/bridge/state-store.js";
-import { appendHistory, scanHistory } from "../src/bridge/history.js";
-import { TurnTracker, turnText } from "../src/bridge/turn-tracker.js";
+import { appendHistory, scanHistory } from "../src/bridge/memory/history.js";
+import { TurnTracker, turnText } from "../src/bridge/session/turn-tracker.js";
 import { temp } from "./helpers.js";
 
 const secret = "TEST_ONLY_boundary_credential_123456789";

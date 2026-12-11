@@ -3,16 +3,16 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { dirname, resolve } from "node:path";
 import { CronDeliveryStore, createPendingDelivery, deliverySummary, CRON_DELIVERIES_FILENAME, MAX_CRON_DELIVERIES_BYTES,
-  MAX_CRON_DELIVERY_TEXT_BYTES, CRON_DELIVERY_TTL_MS, type PendingCronDelivery } from "../src/bridge/cron-delivery.js";
-import { CronScheduler, CronStateStore, type CronDelivery, type CronJob, type CronDeliveryContext } from "../src/bridge/cron.js";
-import type { IsolatedTaskResult } from "../src/bridge/session-manager.js";
+  MAX_CRON_DELIVERY_TEXT_BYTES, CRON_DELIVERY_TTL_MS, type PendingCronDelivery } from "../src/bridge/cron/delivery.js";
+import { CronScheduler, CronStateStore, type CronDelivery, type CronJob, type CronDeliveryContext } from "../src/bridge/cron/scheduler.js";
+import type { IsolatedTaskResult } from "../src/bridge/session/manager.js";
 import { protectedStatePaths, isProtectedStatePath } from "../src/bridge/file-safety.js";
 import { prepareOutboundFile } from "../src/bridge/outbound-files.js";
 import { validateCwd } from "../src/config.js";
 import { safeLogs } from "../src/ops/service.js";
 import { t as text } from "../src/i18n.js";
 import { MAX_OUTPUT_QUEUE_PER_CHAT } from "../src/telegram/bot.js";
-import { Watch } from "../src/bridge/watch.js";
+import { Watch } from "../src/bridge/session/watch.js";
 import { mockTelegram } from "./telegram-helpers.js";
 import { temp, until, sleep } from "./helpers.js";
 

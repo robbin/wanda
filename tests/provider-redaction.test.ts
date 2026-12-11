@@ -2,7 +2,7 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { redactSecrets, redactStreamingSecrets, registerSecret } from "../src/logger.js";
 import { ProgressRenderer, type ProgressPort } from "../src/telegram/progress-renderer.js";
-import { TurnTracker, type TurnOutcome } from "../src/bridge/turn-tracker.js";
+import { TurnTracker, type TurnOutcome } from "../src/bridge/session/turn-tracker.js";
 import type { OutboundFileRequest } from "../src/bridge/outbound-files.js";
 
 const key = "TEST_ONLY_provider_streaming_key_93820471";

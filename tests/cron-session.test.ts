@@ -4,7 +4,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { AcpRpcError, type AcpClient, type AcpConfigOption } from "../src/backend/agy/client.js";
 import type { PromptResult, SessionUpdate } from "../src/backend/types.js";
-import { SessionManager, type IsolatedTaskOptions } from "../src/bridge/session-manager.js";
+import { SessionManager, type IsolatedTaskOptions } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { extractOutboundFiles } from "../src/bridge/outbound-files.js";
 import { temp, until } from "./helpers.js";

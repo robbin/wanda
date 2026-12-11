@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
-import { SkillProposalService, type SkillProposalResult } from "../src/bridge/skill-proposals.js";
+import { SkillProposalService, type SkillProposalResult } from "../src/bridge/skills/proposals.js";
 
 export const epoch = new Date("2026-06-01T00:00:00.000Z");
 export const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");

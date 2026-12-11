@@ -4,8 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { resolve } from "node:path";
 import { AcpRpcError, type AcpCallOptions, type AcpClient, type AcpConfigOption } from "../src/backend/agy/client.js";
 import type { ElicitationRequest, ElicitationResult, PermissionOutcome, PermissionRequest, PromptContentBlock, PromptResult, RpcId, SessionUpdate } from "../src/backend/types.js";
-import { Watch } from "../src/bridge/watch.js";
-import { SessionManager, type BridgeEvent } from "../src/bridge/session-manager.js";
+import { Watch } from "../src/bridge/session/watch.js";
+import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.js";
 import { StateStore, type ChatState, type PersistedState } from "../src/bridge/state-store.js";
 import { UiErrorCode } from "../src/i18n.js";
 import { idleClock } from "./hibernation-helpers.js";

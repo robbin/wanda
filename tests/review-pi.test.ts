@@ -4,10 +4,10 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { runPiReviewModel, type ReviewRunnerEvidence } from "../src/bridge/review-runner.js";
-import { ReviewService } from "../src/bridge/review.js";
-import { REVIEW_LIMITS } from "../src/bridge/review-history.js";
-import { ReviewError } from "../src/bridge/review-files.js";
+import { runPiReviewModel, type ReviewRunnerEvidence } from "../src/bridge/review/runner.js";
+import { ReviewService } from "../src/bridge/review/review.js";
+import { REVIEW_LIMITS } from "../src/bridge/review/history.js";
+import { ReviewError } from "../src/bridge/review/files.js";
 import { loadBrainConfig } from "../src/config.js";
 import { runCli } from "../src/cli.js";
 

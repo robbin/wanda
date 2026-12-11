@@ -1,6 +1,6 @@
 import type { Bot, Context, InlineKeyboard } from "grammy";
 import type { Config } from "../config.js";
-import type { SessionManager } from "../bridge/session-manager.js";
+import type { SessionManager } from "../bridge/session/manager.js";
 import type { OutboundFileRequest } from "../bridge/outbound-files.js";
 import type { AbortSignalLike, sendFormatted as formatted } from "./formatter.js";
 import type { MessageKey } from "../i18n.js";

@@ -9,7 +9,7 @@ import { resolveProfileLayout } from "../src/profiles.js";
 import { temp } from "./helpers.js";
 import { log, setLogStream } from "../src/logger.js";
 import { RestartGuard, restartGuardPath } from "../src/ops/restart-guard.js";
-import { appendHistory } from "../src/bridge/history.js";
+import { appendHistory } from "../src/bridge/memory/history.js";
 
 const token = "123456:PROFILE_TEST_SECRET", ids = "876543219,765432198", apiKey = "PROFILE_TEST_OTHER_API_KEY";
 function fixture(t: TestContext, platform = "linux") {

@@ -13,15 +13,15 @@ import {
   MAX_SKILL_PROPOSALS, MAX_SKILL_PROPOSALS_BYTES, SKILL_LOCK_FILENAME,
   SKILL_PROPOSALS_FILENAME, SKILL_PROPOSAL_TTL_MS, SkillProposalService,
   skillProposalDigest, type SkillProposal, type SkillProposalResult,
-} from "../src/bridge/skill-proposals.js";
-import { SKILL_LEDGER_FILENAME } from "../src/bridge/skill-ledger.js";
+} from "../src/bridge/skills/proposals.js";
+import { SKILL_LEDGER_FILENAME } from "../src/bridge/skills/ledger.js";
 import {
   buildSkillDiff, formatSkillProposalDetails, formatSkillProposalSummary,
-} from "../src/bridge/skill-proposal-format.js";
-import { executeSkillsArgs, formatSkillsCliResult, parseSkillsArgs } from "../src/bridge/skill-cli.js";
+} from "../src/bridge/skills/proposal-format.js";
+import { executeSkillsArgs, formatSkillsCliResult, parseSkillsArgs } from "../src/bridge/skills/cli.js";
 import { isProtectedStatePath, protectedStatePaths } from "../src/bridge/file-safety.js";
-import { MAX_SKILL_BYTES, MAX_SKILL_FILE_BYTES } from "../src/bridge/skills.js";
-import { canonicalReview } from "../src/bridge/review.js";
+import { MAX_SKILL_BYTES, MAX_SKILL_FILE_BYTES } from "../src/bridge/skills/skills.js";
+import { canonicalReview } from "../src/bridge/review/review.js";
 
 // Deliberately do not use tests/helpers.ts: every fixture (including link targets and
 // subprocess working directories) must stay inside this checkout, never ~/.wanda or /tmp.
@@ -71,7 +71,7 @@ function fixture(t: TestContext) {
   const readStore = (): Stored => JSON.parse(readFileSync(store, "utf8")) as Stored;
   const writeStore = (data: unknown) => writeFileSync(store, JSON.stringify(data) + "\n", { mode: 0o600 });
   const child = (method: "propose" | "approve" | "reject", args: unknown[]): SkillProposalResult => {
-    const module = new URL("../src/bridge/skill-proposals.ts", import.meta.url).href;
+    const module = new URL("../src/bridge/skills/proposals.ts", import.meta.url).href;
     const script = `import { SkillProposalService } from ${JSON.stringify(module)};\n` +
       `const s = new SkillProposalService(${JSON.stringify(options)}, { now: () => new Date(${clock}) });\n` +
       `console.log(JSON.stringify(s[${JSON.stringify(method)}](...${JSON.stringify(args)})));`;

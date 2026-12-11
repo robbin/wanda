@@ -6,8 +6,8 @@ import { isSensitivePath } from "./sensitive-paths.js";
 import { isProtectedStatePath, protectedStatePaths } from "./bridge/file-safety.js";
 import { UiError, UiErrorCode, type LocalePreference } from "./i18n.js";
 import { registerSecret } from "./logger.js";
-import { SKILL_NAME_PATTERN } from "./bridge/skills.js";
-import { isValidInboxRelativePath, validateInboxPrefixChain } from "./bridge/knowledge-fs.js";
+import { SKILL_NAME_PATTERN } from "./bridge/skills/skills.js";
+import { isValidInboxRelativePath, validateInboxPrefixChain } from "./bridge/knowledge/fs.js";
 import type { PermissionPolicy } from "./backend/permission-policy.js";
 
 export function expandPath(path: string, home = homedir()): string {

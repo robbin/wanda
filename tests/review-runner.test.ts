@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
-import { runReviewModel, reviewChildEnvironment, type ReviewRunnerEvidence } from "../src/bridge/review-runner.js";
+import { runReviewModel, reviewChildEnvironment, type ReviewRunnerEvidence } from "../src/bridge/review/runner.js";
 function fixture(t: TestContext, mode: string) {
   const root = mkdtempSync(resolve(tmpdir(), "wanda-review-fixture-")), binary = resolve(root, "agy-" + mode + ".mjs");
   writeFileSync(binary, `#!${process.execPath}\nimport ${JSON.stringify(pathToFileURL(resolve("tests/fixture-review.mjs")).href)};\n`, { mode: 0o700 });

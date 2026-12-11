@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { InlineKeyboard } from "grammy";
-import type { CronScheduler } from "../bridge/cron.js";
+import type { CronScheduler } from "../bridge/cron/scheduler.js";
 import { extractOutboundFiles } from "../bridge/outbound-files.js";
-import type { BridgeEvent, PendingApproval, PendingQuestion } from "../bridge/session-manager.js";
-import { extractSkillProposalDirectives } from "../bridge/skill-proposals.js";
+import type { BridgeEvent, PendingApproval, PendingQuestion } from "../bridge/session/manager.js";
+import { extractSkillProposalDirectives } from "../bridge/skills/proposals.js";
 import type { GeminiWeeklyQuotaProbe } from "../backend/agy/usage.js";
 import { formatCardStatus, type MessageKey } from "../i18n.js";
 import { redact, redactSecrets } from "../logger.js";

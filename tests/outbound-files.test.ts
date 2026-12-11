@@ -10,8 +10,8 @@ import { extractOutboundFiles, parseOutboundRequest, prepareOutboundFile, Outbou
   type OutboundFileErrorCode } from "../src/bridge/outbound-files.js";
 import { sendOutboundFile } from "../src/telegram/outbound.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
-import { TurnTracker } from "../src/bridge/turn-tracker.js";
-import { Watch } from "../src/bridge/watch.js";
+import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
+import { Watch } from "../src/bridge/session/watch.js";
 import { t as text } from "../src/i18n.js";
 import { log } from "../src/logger.js";
 import { setup, temp, until } from "./helpers.js";

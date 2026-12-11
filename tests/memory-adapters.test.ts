@@ -5,14 +5,14 @@ import { resolve, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { temp } from "./helpers.js";
 import { McpSession, type McpOptions, MEMORY_WRITE_TOOL } from "../src/mcp/server.js";
-import { memoryRead } from "../src/bridge/memory-store.js";
+import { memoryRead } from "../src/bridge/memory/store.js";
 import { runCli } from "../src/cli.js";
 import { buildBrainMcp } from "../src/backend/brain-mcp.js";
 import { protectedStatePaths, isProtectedStatePath } from "../src/bridge/file-safety.js";
 import { prepareOutboundFile } from "../src/bridge/outbound-files.js";
-import { appendHistory, scanHistory } from "../src/bridge/history.js";
-import { loadLongTermMemory } from "../src/bridge/memory.js";
-import { memoryInstructions } from "../src/bridge/instructions.js";
+import { appendHistory, scanHistory } from "../src/bridge/memory/history.js";
+import { loadLongTermMemory } from "../src/bridge/memory/memory.js";
+import { memoryInstructions } from "../src/bridge/session/instructions.js";
 import { memoryConsolidationPrompt } from "../src/i18n.js";
 
 function fixture(t: TestContext) {

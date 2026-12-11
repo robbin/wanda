@@ -646,14 +646,14 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
   }
 
   if (command === "history") {
-    const { parseHistoryArgs, formatHistoryResult, HISTORY_USAGE } = await import("./bridge/history-cli.js");
+    const { parseHistoryArgs, formatHistoryResult, HISTORY_USAGE } = await import("./bridge/memory/history-cli.js");
     if (args.includes("--help")) { ctx.stdout(HISTORY_USAGE); return 0; }
     let parsed;
     try { parsed = parseHistoryArgs(args); }
     catch { ctx.stderr(HISTORY_USAGE); return 1; }
     try {
       const { options } = loadCliBrainConfig(ctx, parsed.envFile);
-      const { queryHistory } = await import("./bridge/history-query.js");
+      const { queryHistory } = await import("./bridge/memory/history-query.js");
       const result = queryHistory(options, parsed.input);
       ctx.stdout(parsed.json ? JSON.stringify(result) : formatHistoryResult(result));
       return result.kind === "error" ? 1 : 0;
@@ -661,14 +661,14 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
   }
 
   if (command === "memory") {
-    const { parseMemoryArgs, formatMemoryResult, MEMORY_USAGE } = await import("./bridge/memory-cli.js");
+    const { parseMemoryArgs, formatMemoryResult, MEMORY_USAGE } = await import("./bridge/memory/cli.js");
     if (args.includes("--help")) { ctx.stdout(MEMORY_USAGE); return 0; }
     let parsed;
     try { parsed = parseMemoryArgs(args); }
     catch { ctx.stderr(MEMORY_USAGE); return 1; }
     try {
       const { options } = loadCliBrainConfig(ctx, parsed.envFile);
-      const { memoryRead, memoryWrite } = await import("./bridge/memory-store.js");
+      const { memoryRead, memoryWrite } = await import("./bridge/memory/store.js");
       const result = parsed.action === "read" ? memoryRead(options) : memoryWrite(options, parsed.input);
       ctx.stdout(parsed.json ? JSON.stringify(result) : formatMemoryResult(result));
       return result.kind === "error" ? 1 : 0;
@@ -676,13 +676,13 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
   }
 
   if (command === "review") {
-    const { parseReviewArgs, executeReviewArgs, formatReviewResult, REVIEW_USAGE } = await import("./bridge/review-cli.js");
+    const { parseReviewArgs, executeReviewArgs, formatReviewResult, REVIEW_USAGE } = await import("./bridge/review/cli.js");
     if (args.includes("--help")) { ctx.stdout(REVIEW_USAGE); return 0; }
     let parsed;
     try { parsed = parseReviewArgs(args); } catch { ctx.stderr(REVIEW_USAGE); return 1; }
     try {
       const { env, options } = loadCliBrainConfig(ctx, parsed.envFile);
-      const { ReviewService } = await import("./bridge/review.js");
+      const { ReviewService } = await import("./bridge/review/review.js");
       const service = new ReviewService(options, { env });
       const result = await executeReviewArgs(service, parsed);
       ctx.stdout(parsed.json ? JSON.stringify(result) : formatReviewResult(result));
@@ -691,19 +691,19 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
   }
 
   if (command === "skills") {
-    const { parseSkillsArgs, executeSkillsArgs, formatSkillsCliResult, SKILLS_USAGE } = await import("./bridge/skill-cli.js");
+    const { parseSkillsArgs, executeSkillsArgs, formatSkillsCliResult, SKILLS_USAGE } = await import("./bridge/skills/cli.js");
     if (args.includes("--help") || args.includes("-h")) { ctx.stdout(SKILLS_USAGE); return 0; }
     let parsed;
     try { parsed = parseSkillsArgs(args); } catch { ctx.stderr(SKILLS_USAGE); return 1; }
     try {
       const { env, options } = loadCliBrainConfig(ctx, parsed.envFile);
       if (parsed.action === "audit") {
-        const { auditBotSkills, formatSkillAuditReport } = await import("./bridge/skill-audit.js");
+        const { auditBotSkills, formatSkillAuditReport } = await import("./bridge/skills/audit.js");
         const report = auditBotSkills(options, parsed);
         ctx.stdout(parsed.json ? JSON.stringify(report) : formatSkillAuditReport(report, env.BOT_LOCALE === "zh" ? "zh" : "en", parsed));
         return 0;
       }
-      const { SkillProposalService } = await import("./bridge/skill-proposals.js");
+      const { SkillProposalService } = await import("./bridge/skills/proposals.js");
       const service = new SkillProposalService(options);
       const result = executeSkillsArgs(service, parsed);
       ctx.stdout(parsed.json ? JSON.stringify(result) : formatSkillsCliResult(result));

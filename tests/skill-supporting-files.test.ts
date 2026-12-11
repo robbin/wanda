@@ -4,12 +4,12 @@ import fs, { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, resolve } from "node:path";
 import { SkillProposalService, skillProposalDigest, MAX_SKILL_PROPOSAL_FILES, MAX_SKILL_PROPOSAL_TOTAL_BYTES,
-  isValidSkillSupportingPath, scanSkillScriptWarnings, type SkillProposalFileInput } from "../src/bridge/skill-proposals.js";
-import { appendLedgerEntry, checkedLedgerStore, makeSkillLedgerEntry, ledgerEntryHasUnsafeControl, type SkillLedgerStore } from "../src/bridge/skill-ledger.js";
-import { buildSkillDiff, formatSkillProposalDetails, formatSkillProposalSummary, formatSkillLedgerDetails, formatSkillLedgerSummary } from "../src/bridge/skill-proposal-format.js";
-import { canonicalReview } from "../src/bridge/review.js";
-import { snapshotBotSkills, MAX_SKILL_BYTES, MAX_SKILL_FILE_BYTES, BUILTIN_SKILL_MANAGER_MD, LEGACY_BUILTIN_SKILL_MANAGER_HASHES } from "../src/bridge/skills.js";
-import { auditBotSkills } from "../src/bridge/skill-audit.js";
+  isValidSkillSupportingPath, scanSkillScriptWarnings, type SkillProposalFileInput } from "../src/bridge/skills/proposals.js";
+import { appendLedgerEntry, checkedLedgerStore, makeSkillLedgerEntry, ledgerEntryHasUnsafeControl, type SkillLedgerStore } from "../src/bridge/skills/ledger.js";
+import { buildSkillDiff, formatSkillProposalDetails, formatSkillProposalSummary, formatSkillLedgerDetails, formatSkillLedgerSummary } from "../src/bridge/skills/proposal-format.js";
+import { canonicalReview } from "../src/bridge/review/review.js";
+import { snapshotBotSkills, MAX_SKILL_BYTES, MAX_SKILL_FILE_BYTES, BUILTIN_SKILL_MANAGER_MD, LEGACY_BUILTIN_SKILL_MANAGER_HASHES } from "../src/bridge/skills/skills.js";
+import { auditBotSkills } from "../src/bridge/skills/audit.js";
 import { fixture, body, ok, error, sha, epoch } from "./skill-lifecycle-helpers.js";
 
 const create = (files?: SkillProposalFileInput[]) => ({ name: "demo", action: "create", rationale: "Verified procedure", content: body(), ...(files ? { files } : {}) });

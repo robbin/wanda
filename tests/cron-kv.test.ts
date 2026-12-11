@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CronKvStore, parseCronKvPatch, applyCronKvPatch, extractCronKvDirectives,
-  MAX_CRON_KV_BYTES, MAX_CRON_KV_JOB_BYTES, MAX_CRON_KV_KEYS, type CronKvPatch } from "../src/bridge/cron-kv.js";
+  MAX_CRON_KV_BYTES, MAX_CRON_KV_JOB_BYTES, MAX_CRON_KV_KEYS, type CronKvPatch } from "../src/bridge/cron/kv.js";
 
 function fixture(t: TestContext) {
   const root = fs.mkdtempSync(join(tmpdir(), "wanda-kv-"));

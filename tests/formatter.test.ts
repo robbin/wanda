@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { splitText, toSafeHtml, sendFormatted, telegramRetry, renderTables } from "../src/telegram/formatter.js";
 import { displayWidth } from "../src/telegram/markdown.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
-import { TurnTracker } from "../src/bridge/turn-tracker.js";
+import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { createTelegramBot, isAuthorized, COMMANDS } from "../src/telegram/bot.js";
 import { redact, log } from "../src/logger.js";
 import { setup, sleep, until } from "./helpers.js";

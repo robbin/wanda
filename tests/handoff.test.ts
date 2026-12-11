@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
-import { buildHandoff, type HandoffInput } from "../src/bridge/handoff.js";
-import { type HistoryOptions, type HistoryRow } from "../src/bridge/history.js";
+import { buildHandoff, type HandoffInput } from "../src/bridge/session/handoff.js";
+import { type HistoryOptions, type HistoryRow } from "../src/bridge/memory/history.js";
 import { registerSecret } from "../src/logger.js";
 
 // Entirely offline, raw archive fixtures only: no manager, provider, environment keys or home config.

@@ -7,9 +7,9 @@ import { mkdtempSync, realpathSync, mkdirSync, writeFileSync, readFileSync, exis
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ReviewService } from "../dist/bridge/review.js";
-import { runReviewModel } from "../dist/bridge/review-runner.js";
-import { memoryRead, previewMemoryWrite } from "../dist/bridge/memory-store.js";
+import { ReviewService } from "../dist/bridge/review/review.js";
+import { runReviewModel } from "../dist/bridge/review/runner.js";
+import { memoryRead, previewMemoryWrite } from "../dist/bridge/memory/store.js";
 const args = process.argv.slice(2);
 if (!args.includes("--run") || args.some(a => !["--run", "--keychain-home"].includes(a))) throw new Error("Opt in with --run [--keychain-home]");
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), ".."), target = resolve(repo, "docs/phase4-evidence/agy-1.5.25.json");

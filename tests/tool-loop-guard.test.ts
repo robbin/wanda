@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ToolLoopGuard } from "../src/bridge/tool-loop-guard.js";
+import { ToolLoopGuard } from "../src/bridge/session/tool-loop-guard.js";
 import { busySetup } from "./busy-helpers.js";
 import { until } from "./helpers.js";
 import { loadConfig } from "../src/config.js";

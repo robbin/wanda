@@ -8,7 +8,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { syncBuiltinESMExports } from "node:module";
 import { appendHistory, redactHistory, searchHistory, MAX_HISTORY_BYTES, MAX_HISTORY_FILES,
-  MAX_HISTORY_MATCHES, MAX_HISTORY_TEXT_CHARACTERS, type HistoryEntry, type HistoryOptions } from "../src/bridge/history.js";
+  MAX_HISTORY_MATCHES, MAX_HISTORY_TEXT_CHARACTERS, type HistoryEntry, type HistoryOptions } from "../src/bridge/memory/history.js";
 
 // Standalone and entirely offline: no manager, ACP process, Telegram client, home config, or shared test fixture.
 function fixture(t: TestContext) {
@@ -72,7 +72,7 @@ test("v2 IDs are immutable and unique even for identical inputs; origin comes on
 });
 test("cooperating processes append complete unique v2 records through the same entry point", async t => {
   const h = fixture(t);
-  const script = `import { appendHistory } from './src/bridge/history.ts';
+  const script = `import { appendHistory } from './src/bridge/memory/history.ts';
     const options = JSON.parse(process.argv[1]); options.now = new Date(options.now);
     for (let n = 0; n < 30; n++) appendHistory(options, {
       role: 'user', chatKey: process.argv[2], kind: 'message', origin: 'interactive',

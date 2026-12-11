@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { buildSessionInstructions } from "../src/bridge/instructions.js";
-import { BUILTIN_SKILL_MANAGER_MD, parseSkillFrontmatter, SKILL_MANAGER_NAME } from "../src/bridge/skills.js";
+import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
+import { BUILTIN_SKILL_MANAGER_MD, parseSkillFrontmatter, SKILL_MANAGER_NAME } from "../src/bridge/skills/skills.js";
 import { McpSession } from "../src/mcp/server.js";
 import { skillDraftPrompt } from "../src/i18n.js";
 

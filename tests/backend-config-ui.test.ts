@@ -7,7 +7,7 @@ import { isProtectedStatePath, protectedStatePaths } from "../src/bridge/file-sa
 import { prepareOutboundFile } from "../src/bridge/outbound-files.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { PI_CAPABILITIES } from "../src/backend/types.js";
-import { ReviewService } from "../src/bridge/review.js";
+import { ReviewService } from "../src/bridge/review/review.js";
 import { t as text } from "../src/i18n.js";
 import { emitUpdate, mockTelegram } from "./telegram-helpers.js";
 import { temp, until } from "./helpers.js";

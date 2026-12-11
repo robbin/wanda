@@ -13,18 +13,18 @@ import {
   SkillLedgerError, SkillLedgerFiles, appendLedgerEntry, checkedLedgerStore,
   ledgerEntryHasUnsafeControl, makeSkillLedgerEntry, skillLedgerDigest,
   type SkillLedgerEntry, type SkillLedgerStore,
-} from "../src/bridge/skill-ledger.js";
+} from "../src/bridge/skills/ledger.js";
 import {
   SKILL_LOCK_FILENAME, SkillProposalService,
   type SkillLedgerEntryView, type SkillProposal, type SkillProposalResult,
-} from "../src/bridge/skill-proposals.js";
+} from "../src/bridge/skills/proposals.js";
 import {
   formatSkillLedgerDetails, formatSkillLedgerSummary,
-} from "../src/bridge/skill-proposal-format.js";
+} from "../src/bridge/skills/proposal-format.js";
 import {
   executeSkillsArgs, formatSkillsCliResult, parseSkillsArgs,
-} from "../src/bridge/skill-cli.js";
-import { MAX_SKILL_BYTES } from "../src/bridge/skills.js";
+} from "../src/bridge/skills/cli.js";
+import { MAX_SKILL_BYTES } from "../src/bridge/skills/skills.js";
 
 const repository = fileURLToPath(new URL("../", import.meta.url));
 const epoch = Date.parse("2026-06-01T00:00:00.000Z");
@@ -90,7 +90,7 @@ function fixture(t: TestContext) {
     return proposal(svc.approve(p.proposalId, p.digest));
   };
   const child = (method: "rollback" | "approve" | "propose", args: unknown[]): SkillProposalResult => {
-    const module = new URL("../src/bridge/skill-proposals.ts", import.meta.url).href;
+    const module = new URL("../src/bridge/skills/proposals.ts", import.meta.url).href;
     const script = `import { SkillProposalService } from ${JSON.stringify(module)};\n` +
       `const s = new SkillProposalService(${JSON.stringify(options)}, { now: () => new Date(${clock}) });\n` +
       `console.log(JSON.stringify(s[${JSON.stringify(method)}](...${JSON.stringify(args)})));`;

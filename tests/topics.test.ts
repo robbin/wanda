@@ -6,9 +6,9 @@ import { Api, Context } from "grammy";
 import type { Update } from "grammy/types";
 import { encodeChatKey, parseChatKey, parentChatKey, threadOption, extractThreadId, chatKeyFromContext,
   isTopicServiceMessage, isThreadNotFoundError, sanitizeTopicName } from "../src/telegram/topics.js";
-import { SessionManager } from "../src/bridge/session-manager.js";
+import { SessionManager } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
-import { TurnTracker } from "../src/bridge/turn-tracker.js";
+import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
 import { sendOutboundFile } from "../src/telegram/outbound.js";
 import { safeLogs } from "../src/ops/service.js";

@@ -9,7 +9,7 @@ import type { TelegramUiHost } from "../src/telegram/ui-host.js";
 import type { Update } from "grammy/types";
 import { bridgeAbortSignal, type AbortSignalLike } from "../src/telegram/formatter.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
-import { TurnTracker } from "../src/bridge/turn-tracker.js";
+import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { mockTelegram } from "./telegram-helpers.js";
 import { sleep, until } from "./helpers.js";
 

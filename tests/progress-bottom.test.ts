@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Update } from "grammy/types";
-import { TurnTracker } from "../src/bridge/turn-tracker.js";
+import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
 import { DeletedTopicError } from "../src/telegram/ui-host.js";
 import { sleep, until } from "./helpers.js";

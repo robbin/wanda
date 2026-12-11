@@ -2,7 +2,7 @@ import type { TestContext } from "node:test";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { temp } from "./helpers.js";
-import { SessionManager, type BridgeEvent } from "../src/bridge/session-manager.js";
+import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { AGY_CAPABILITIES, PI_CAPABILITIES, type CompatibleAgentBackend } from "../src/backend/types.js";
 import type { PermissionRequest, PromptResult, SessionUpdate } from "../src/backend/types.js";

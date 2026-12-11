@@ -9,7 +9,7 @@ import { dirname, resolve } from "node:path";
 import { loadConfig, loadBrainConfig, sanitizeChildEnv, validateCwd, type Config } from "../src/config.js";
 import { createGeminiApiTransport, getGeminiApiProfileDir, prepareGeminiApiProfile, validateGeminiApiProfile } from "../src/backend/agy/gemini-profile.js";
 import { StdioTransport } from "../src/backend/agy/transport.js";
-import { reviewChildEnvironment } from "../src/bridge/review-runner.js";
+import { reviewChildEnvironment } from "../src/bridge/review/runner.js";
 import { queryUsage } from "../src/backend/agy/usage.js";
 import { protectedStatePaths, isProtectedStatePath } from "../src/bridge/file-safety.js";
 import { redact, redactSecrets, registerSecret } from "../src/logger.js";

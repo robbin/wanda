@@ -1,16 +1,16 @@
 import test, { type TestContext } from "node:test";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { ReviewFiles } from "../src/bridge/review-files.js";
+import { ReviewFiles } from "../src/bridge/review/files.js";
 import assert from "node:assert/strict";
 import { writeFileSync, readFileSync, rmSync, statSync, renameSync, chmodSync, symlinkSync, linkSync, existsSync, appendFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { batchProposalDigest, canonicalReview, proposalDigest, proposalId, type ProposalOperation, type ReviewModel, type ReviewProposal, type ReviewResult } from "../src/bridge/review.js";
-import { REVIEW_LIMITS } from "../src/bridge/review-history.js";
-import { memoryRead } from "../src/bridge/memory-store.js";
+import { batchProposalDigest, canonicalReview, proposalDigest, proposalId, type ProposalOperation, type ReviewModel, type ReviewProposal, type ReviewResult } from "../src/bridge/review/review.js";
+import { REVIEW_LIMITS } from "../src/bridge/review/history.js";
+import { memoryRead } from "../src/bridge/memory/store.js";
 import { protectedStatePaths, isProtectedStatePath } from "../src/bridge/file-safety.js";
 import { prepareOutboundFile } from "../src/bridge/outbound-files.js";
-import { parseReviewArgs } from "../src/bridge/review-cli.js";
+import { parseReviewArgs } from "../src/bridge/review/cli.js";
 import { runCli } from "../src/cli.js";
 
 import { reviewFixture, ok, err } from "./review-helpers.js";
@@ -173,7 +173,7 @@ test("batch rejection consent is canonical, ordered, case-insensitive; one statu
   assert.notEqual(batchProposalDigest(reversed), f.digest);
   const uppercase = f.items.map(p => ({ proposalId: p.proposalId.toUpperCase(), digest: p.digest.toUpperCase() }));
   assert.equal(batchProposalDigest(uppercase), f.digest);
-  const { hash } = await import("../src/bridge/review-files.js");
+  const { hash } = await import("../src/bridge/review/files.js");
   assert.equal(f.digest, hash(canonicalReview(f.items)));
   let writes = 0, saves = 0;
   const rename = fs.renameSync, save = ReviewFiles.prototype.save;

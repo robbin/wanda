@@ -9,7 +9,7 @@ import {
   isSensitiveReadPath,
   isSensitiveWritePath,
 } from "../src/backend/permission-policy.js";
-import type { PendingApproval } from "../src/bridge/session-manager.js";
+import type { PendingApproval } from "../src/bridge/session/manager.js";
 
 const STD_OPTIONS = [
   { optionId: "always", name: "Always Allow", kind: "allow_always" },

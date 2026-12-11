@@ -6,7 +6,7 @@ import { commands, help, messages, resolveLocale, t as text, UiError, UiErrorCod
   type Locale, type MessageKey, type CardStatus } from "../src/i18n.js";
 import { loadConfig } from "../src/config.js";
 import { StateStore } from "../src/bridge/state-store.js";
-import { SessionManager } from "../src/bridge/session-manager.js";
+import { SessionManager } from "../src/bridge/session/manager.js";
 import { RpcAcpClient } from "../src/backend/agy/client.js";
 import { StdioTransport } from "../src/backend/agy/transport.js";
 import { parseUsage, formatUsage, formatUsageResult, type UsageResult } from "../src/backend/agy/usage.js";
@@ -14,8 +14,8 @@ import { AttachmentError, imagePrompt, MAX_ATTACHMENT_BYTES } from "../src/teleg
 import { createTelegramBot } from "../src/telegram/bot.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
 import { formatContextUsage } from "../src/telegram/formatter.js";
-import { TurnTracker } from "../src/bridge/turn-tracker.js";
-import { Watch } from "../src/bridge/watch.js";
+import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
+import { Watch } from "../src/bridge/session/watch.js";
 import { redact } from "../src/logger.js";
 import type { PromptContentBlock } from "../src/backend/types.js";
 import { mockTelegram, elicit, TEST_TOKEN } from "./telegram-helpers.js";

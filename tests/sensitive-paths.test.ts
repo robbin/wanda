@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { isSensitivePath } from "../src/sensitive-paths.js";
 import { isSensitiveReadPath, isSensitiveWritePath } from "../src/backend/permission-policy.js";
 import { prepareOutboundFile, isSensitivePath as compatibleExport, OutboundFileError } from "../src/bridge/outbound-files.js";
-import { knowledgeSearch, KNOWLEDGE_RG_PATHS } from "../src/bridge/knowledge-search.js";
+import { knowledgeSearch, KNOWLEDGE_RG_PATHS } from "../src/bridge/knowledge/search.js";
 import { isProtectedStatePath, protectedStatePaths } from "../src/bridge/file-safety.js";
 import { temp } from "./helpers.js";
 

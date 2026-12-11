@@ -5,11 +5,11 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { dirname, resolve } from "node:path";
 import { mockTelegram, emitUpdate } from "./telegram-helpers.js";
 import { temp, until } from "./helpers.js";
-import { Watch } from "../src/bridge/watch.js";
-import { SkillProposalService, extractSkillProposalDirectives, MAX_SKILL_PROPOSALS_PER_TURN, type SkillProposalResult, type SkillProposal } from "../src/bridge/skill-proposals.js";
-import { formatSkillProposalDetails } from "../src/bridge/skill-proposal-format.js";
+import { Watch } from "../src/bridge/session/watch.js";
+import { SkillProposalService, extractSkillProposalDirectives, MAX_SKILL_PROPOSALS_PER_TURN, type SkillProposalResult, type SkillProposal } from "../src/bridge/skills/proposals.js";
+import { formatSkillProposalDetails } from "../src/bridge/skills/proposal-format.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
-import { TurnTracker } from "../src/bridge/turn-tracker.js";
+import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { t as text } from "../src/i18n.js";
 
 const ok = (r: SkillProposalResult) => { assert.equal(r.kind, "ok", JSON.stringify(r)); return r as Extract<SkillProposalResult, { kind: "ok" }>; };

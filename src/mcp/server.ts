@@ -1,12 +1,12 @@
 import type { Readable, Writable } from "node:stream";
 import { ndjsonFrames, writeSerial } from "../backend/agy/proxy.js";
-import { queryHistory } from "../bridge/history-query.js";
-import { memoryRead, memoryWrite, type MemoryFailure } from "../bridge/memory-store.js";
-import type { HistoryOptions } from "../bridge/history.js";
-import { knowledgeSearch, type KnowledgeSearchOptions } from "../bridge/knowledge-search.js";
-import { knowledgeOverview } from "../bridge/knowledge-overview.js";
-import { knowledgeLinks } from "../bridge/knowledge-links.js";
-import { knowledgeCapture } from "../bridge/knowledge-capture.js";
+import { queryHistory } from "../bridge/memory/history-query.js";
+import { memoryRead, memoryWrite, type MemoryFailure } from "../bridge/memory/store.js";
+import type { HistoryOptions } from "../bridge/memory/history.js";
+import { knowledgeSearch, type KnowledgeSearchOptions } from "../bridge/knowledge/search.js";
+import { knowledgeOverview } from "../bridge/knowledge/overview.js";
+import { knowledgeLinks } from "../bridge/knowledge/links.js";
+import { knowledgeCapture } from "../bridge/knowledge/capture.js";
 
 export const MAX_MCP_FRAME_BYTES = 1024 * 1024;
 export const MCP_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;

@@ -2,11 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { auditBotSkills, formatSkillAuditReport } from "../src/bridge/skill-audit.js";
-import { recordSkillUsage } from "../src/bridge/skill-usage.js";
-import { BUILTIN_SKILL_MANAGER_MD, checkBuiltinSkillManager, MAX_SKILL_FILE_BYTES } from "../src/bridge/skills.js";
+import { auditBotSkills, formatSkillAuditReport } from "../src/bridge/skills/audit.js";
+import { recordSkillUsage } from "../src/bridge/skills/usage.js";
+import { BUILTIN_SKILL_MANAGER_MD, checkBuiltinSkillManager, MAX_SKILL_FILE_BYTES } from "../src/bridge/skills/skills.js";
 import { fixture, body, epoch, ok, sha } from "./skill-lifecycle-helpers.js";
-import { cleanMemoryText } from "../src/bridge/memory.js";
+import { cleanMemoryText } from "../src/bridge/memory/memory.js";
 const now = new Date("2026-08-01T00:00:00.000Z");
 const ago = (days: number) => new Date(now.getTime() - days * 86400000);
 

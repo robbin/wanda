@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { CronScheduler, type CronJob } from "../src/bridge/cron.js";
-import type { IsolatedTaskResult } from "../src/bridge/session-manager.js";
+import { CronScheduler, type CronJob } from "../src/bridge/cron/scheduler.js";
+import type { IsolatedTaskResult } from "../src/bridge/session/manager.js";
 import { mockTelegram } from "./telegram-helpers.js";
 import { sleep, until } from "./helpers.js";
 

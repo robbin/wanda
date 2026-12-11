@@ -8,8 +8,8 @@ import { setup, until } from "./helpers.js";
 
 import type { LocalePreference } from "../src/i18n.js";
 import type { PermissionPolicy } from "../src/backend/permission-policy.js";
-import type { AsyncOutputOptions } from "../src/bridge/async-output.js";
-import type { RecoveryOptions } from "../src/bridge/recovery.js";
+import type { AsyncOutputOptions } from "../src/bridge/session/async-output.js";
+import type { RecoveryOptions } from "../src/bridge/session/recovery.js";
 
 export const TEST_TOKEN = "42:offline-test-only";
 const botInfo: Bot["botInfo"] = { id: 42, is_bot: true, first_name: "fixture", username: "fixture_bot", can_join_groups: false,

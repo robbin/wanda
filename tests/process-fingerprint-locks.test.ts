@@ -4,9 +4,9 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { resolve } from "node:path";
 import { getOwnProcessFingerprint } from "../src/ops/process-fingerprint.js";
-import { memoryWrite } from "../src/bridge/memory-store.js";
-import { ReviewFiles } from "../src/bridge/review-files.js";
-import { recordSkillUsage } from "../src/bridge/skill-usage.js";
+import { memoryWrite } from "../src/bridge/memory/store.js";
+import { ReviewFiles } from "../src/bridge/review/files.js";
+import { recordSkillUsage } from "../src/bridge/skills/usage.js";
 import { fixture, body } from "./skill-lifecycle-helpers.js";
 
 for (const name of ["memory.lock", "review.lock", "skills.lock", "skill-usage.lock"]) {

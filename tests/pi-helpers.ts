@@ -8,7 +8,7 @@ import { captureProcessFingerprint } from "../src/ops/process-fingerprint.js";
 import { stopProcessGroup, type GroupStopOptions } from "../src/backend/process-group.js";
 import type { SessionUpdate } from "../src/backend/types.js";
 import { StateStore } from "../src/bridge/state-store.js";
-import { SessionManager, type BridgeEvent } from "../src/bridge/session-manager.js";
+import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.js";
 import { temp } from "./helpers.js";
 const fixture = fileURLToPath(new URL("./fixture-pi.mjs", import.meta.url));
 export function piSetup(t: TestContext, options: Partial<PiRpcClientOptions> = {}) {

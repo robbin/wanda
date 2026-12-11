@@ -7,7 +7,7 @@ import { idleClock } from "./hibernation-helpers.js";
 import { until } from "./helpers.js";
 import { RpcAcpClient } from "../src/backend/agy/client.js";
 import type { PermissionRequest, SessionUpdate } from "../src/backend/types.js";
-import { turnText } from "../src/bridge/turn-tracker.js";
+import { turnText } from "../src/bridge/session/turn-tracker.js";
 
 const relay = "01234567-89ab-cdef-0123-456789abcdef:call";
 const text = (text: string): SessionUpdate => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });

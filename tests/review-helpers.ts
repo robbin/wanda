@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { ReviewService, type ReviewModel, type ReviewResult } from "../src/bridge/review.js";
+import { ReviewService, type ReviewModel, type ReviewResult } from "../src/bridge/review/review.js";
 
 export function reviewFixture(t: TestContext) {
   const root = mkdtempSync(resolve(tmpdir(), "wanda-review-test-")), brain = resolve(root, "brain"), state = resolve(root, "private");

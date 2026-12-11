@@ -4,15 +4,15 @@ import fs, { mkdirSync, writeFileSync, readFileSync, existsSync, lstatSync, syml
 import { syncBuiltinESMExports } from "node:module";
 import { createHash } from "node:crypto";
 import { runCli } from "../src/cli.js";
-import { parseSkillsArgs, executeSkillsArgs, formatSkillsCliResult } from "../src/bridge/skill-cli.js";
-import { SkillProposalService } from "../src/bridge/skill-proposals.js";
+import { parseSkillsArgs, executeSkillsArgs, formatSkillsCliResult } from "../src/bridge/skills/cli.js";
+import { SkillProposalService } from "../src/bridge/skills/proposals.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import { resolve, dirname } from "node:path";
 import { loadConfig } from "../src/config.js";
 import { safeLogs } from "../src/ops/service.js";
 import { seedSkillManager, checkBuiltinSkillManager, parseSkillFrontmatter, listBotSkills, readBotSkill, buildCrossCwdSkillIndex,
   BUILTIN_SKILL_MANAGER_MD, SKILL_FILENAME, SKILL_MANAGER_NAME, MAX_SKILL_BYTES, MAX_SKILL_FILE_BYTES,
-  MAX_SKILLS_LIST, MAX_SKILL_INDEX_SKILLS, MAX_SKILL_INDEX_BYTES } from "../src/bridge/skills.js";
+  MAX_SKILLS_LIST, MAX_SKILL_INDEX_SKILLS, MAX_SKILL_INDEX_BYTES } from "../src/bridge/skills/skills.js";
 import { temp } from "./helpers.js";
 
 function fixture(t: TestContext) {

@@ -4,11 +4,11 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { setup, until, temp } from "./helpers.js";
 import { emitUpdate, mockTelegram } from "./telegram-helpers.js";
-import { TurnTracker } from "../src/bridge/turn-tracker.js";
-import { readSkillUsage } from "../src/bridge/skill-usage.js";
+import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
+import { readSkillUsage } from "../src/bridge/skills/usage.js";
 import { AcpProxy } from "../src/backend/agy/proxy.js";
 import { loadBrainConfig, loadConfig } from "../src/config.js";
-import type { BridgeEvent } from "../src/bridge/session-manager.js";
+import type { BridgeEvent } from "../src/bridge/session/manager.js";
 
 test("live observation never waits on an active usage lock", async t => {
   const h = setup(t, { historyArchiveEnabled: false }); await h.manager.newSession("1");

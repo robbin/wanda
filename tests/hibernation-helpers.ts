@@ -1,4 +1,4 @@
-import type { SessionManager } from "../src/bridge/session-manager.js";
+import type { SessionManager } from "../src/bridge/session/manager.js";
 
 /** Drive only the idle clock, leaving backend/Telegram RPCs on their normal test fixtures. */
 export function idleClock(manager: SessionManager) {

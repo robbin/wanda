@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { MEMORY_FILENAME } from "../bridge/memory.js";
+import { MEMORY_FILENAME } from "../bridge/memory/memory.js";
 import type { FrontendProvider } from "../bridge/state-store.js";
 import { memoryConsolidationPrompt } from "../i18n.js";
 import { log } from "../logger.js";

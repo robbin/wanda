@@ -5,14 +5,14 @@ import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, 
 import { dirname, resolve } from "node:path";
 import { loadBrainConfig, loadConfig } from "../src/config.js";
 import { UiError, UiErrorCode, t as text } from "../src/i18n.js";
-import { buildSessionInstructions } from "../src/bridge/instructions.js";
+import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
 import { buildCrossCwdSkillIndex, listBotSkills, readBotSkill, seedSkillManager,
-  MAX_KNOWLEDGE_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_SKILLS, MAX_SKILLS_LIST, type SkillOptions } from "../src/bridge/skills.js";
-import { extractSkillNamesFromToolUpdate, readSkillUsage } from "../src/bridge/skill-usage.js";
-import { auditBotSkills } from "../src/bridge/skill-audit.js";
-import { SkillProposalService, skillProposalDigest } from "../src/bridge/skill-proposals.js";
-import { CronScheduler, SchedulesStore, jobDigest } from "../src/bridge/cron.js";
-import type { IsolatedTaskOptions } from "../src/bridge/session-manager.js";
+  MAX_KNOWLEDGE_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_SKILLS, MAX_SKILLS_LIST, type SkillOptions } from "../src/bridge/skills/skills.js";
+import { extractSkillNamesFromToolUpdate, readSkillUsage } from "../src/bridge/skills/usage.js";
+import { auditBotSkills } from "../src/bridge/skills/audit.js";
+import { SkillProposalService, skillProposalDigest } from "../src/bridge/skills/proposals.js";
+import { CronScheduler, SchedulesStore, jobDigest } from "../src/bridge/cron/scheduler.js";
+import type { IsolatedTaskOptions } from "../src/bridge/session/manager.js";
 import type { PromptContentBlock } from "../src/backend/types.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { AcpProxy } from "../src/backend/agy/proxy.js";

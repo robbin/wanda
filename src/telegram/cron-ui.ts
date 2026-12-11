@@ -1,7 +1,7 @@
 import { InlineKeyboard, type Context } from "grammy";
 import { randomBytes } from "node:crypto";
-import { jobDigest, type CronScheduler, type CronJobView, type CronDelivery } from "../bridge/cron.js";
-import { appendHistory, redactHistory } from "../bridge/history.js";
+import { jobDigest, type CronScheduler, type CronJobView, type CronDelivery } from "../bridge/cron/scheduler.js";
+import { appendHistory, redactHistory } from "../bridge/memory/history.js";
 import { encodeChatKey, isThreadNotFoundError, parseChatKey } from "./topics.js";
 import { log, redact, redactSecrets } from "../logger.js";
 import { extractOutboundFiles } from "../bridge/outbound-files.js";

@@ -2,12 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { redactHistory } from "../src/bridge/history.js";
-import { canonicalReview, proposalDigest, ReviewService, reviewWarnings } from "../src/bridge/review.js";
-import { formatProposalDetails, formatProposalSummary } from "../src/bridge/review-format.js";
-import { scanSkillScriptWarnings } from "../src/bridge/skill-supporting-files.js";
-import { scanSkillRegressionWarnings, SkillProposalService, skillProposalDigest } from "../src/bridge/skill-proposals.js";
-import { formatSkillProposalDetails, formatSkillProposalSummary } from "../src/bridge/skill-proposal-format.js";
+import { redactHistory } from "../src/bridge/memory/history.js";
+import { canonicalReview, proposalDigest, ReviewService, reviewWarnings } from "../src/bridge/review/review.js";
+import { formatProposalDetails, formatProposalSummary } from "../src/bridge/review/format.js";
+import { scanSkillScriptWarnings } from "../src/bridge/skills/supporting-files.js";
+import { scanSkillRegressionWarnings, SkillProposalService, skillProposalDigest } from "../src/bridge/skills/proposals.js";
+import { formatSkillProposalDetails, formatSkillProposalSummary } from "../src/bridge/skills/proposal-format.js";
 import { fixture, body, ok as skillOk, sha, epoch } from "./skill-lifecycle-helpers.js";
 import { reviewFixture, ok } from "./review-helpers.js";
 

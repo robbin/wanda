@@ -1,8 +1,8 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { Recovery, continuationPrompt, type RecoveryOptions } from "../src/bridge/recovery.js";
-import { TurnTracker, type ActiveTurn } from "../src/bridge/turn-tracker.js";
-import { Watch } from "../src/bridge/watch.js";
+import { Recovery, continuationPrompt, type RecoveryOptions } from "../src/bridge/session/recovery.js";
+import { TurnTracker, type ActiveTurn } from "../src/bridge/session/turn-tracker.js";
+import { Watch } from "../src/bridge/session/watch.js";
 import { setup, until } from "./helpers.js";
 import type { SessionUpdate } from "../src/backend/types.js";
 import { mockTelegram } from "./telegram-helpers.js";

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isValidTimeZone, parseCronExpression as parse, matchesCron, slotKeyAt, nextCronRun } from "../src/bridge/cron-expr.js";
+import { isValidTimeZone, parseCronExpression as parse, matchesCron, slotKeyAt, nextCronRun } from "../src/bridge/cron/expr.js";
 
 test("five fields support lists, ranges and all step forms", () => {
   const e = parse("1,5-9/2,20/15 */6 1-31/2 2,6-8 0,7");

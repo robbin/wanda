@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
-import { runCronPreflight, validatePreflightCommand, type CronPreflightOptions, type CronPreflightResult } from "../src/bridge/cron-preflight.js";
+import { runCronPreflight, validatePreflightCommand, type CronPreflightOptions, type CronPreflightResult } from "../src/bridge/cron/preflight.js";
 
 const error = { outcome: "error", errorKind: "preflight" };
 const sleep = (ms: number) => new Promise<void>(done => setTimeout(done, ms));

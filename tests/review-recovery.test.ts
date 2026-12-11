@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync, existsSync, rmSync, renameSync } from "node:fs";
 import { resolve } from "node:path";
 import { reviewFixture, ok, err } from "./review-helpers.js";
-import { ReviewFiles } from "../src/bridge/review-files.js";
-import { ReviewService } from "../src/bridge/review.js";
-import { REVIEW_LIMITS } from "../src/bridge/review-history.js";
+import { ReviewFiles } from "../src/bridge/review/files.js";
+import { ReviewService } from "../src/bridge/review/review.js";
+import { REVIEW_LIMITS } from "../src/bridge/review/history.js";
 
 test("new appends after proposal/cursor crash cannot expand replay batch or repeat model", async t => {
   const f = reviewFixture(t); f.archive([f.row("a")]); let calls = 0;

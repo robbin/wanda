@@ -4,11 +4,11 @@ import { createHash } from "node:crypto";
 import fs, { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, resolve } from "node:path";
-import { CronScheduler, CronStateStore, SchedulesStore, jobDigest, type CronJob, type CronDeliveryContext } from "../src/bridge/cron.js";
-import { CronOutputStore } from "../src/bridge/cron-outputs.js";
-import { CronKvStore } from "../src/bridge/cron-kv.js";
+import { CronScheduler, CronStateStore, SchedulesStore, jobDigest, type CronJob, type CronDeliveryContext } from "../src/bridge/cron/scheduler.js";
+import { CronOutputStore } from "../src/bridge/cron/outputs.js";
+import { CronKvStore } from "../src/bridge/cron/kv.js";
 import { protectedStatePaths, isProtectedStatePath } from "../src/bridge/file-safety.js";
-import type { IsolatedTaskOptions, IsolatedTaskResult } from "../src/bridge/session-manager.js";
+import type { IsolatedTaskOptions, IsolatedTaskResult } from "../src/bridge/session/manager.js";
 import { temp, until } from "./helpers.js";
 import { safeLogs } from "../src/ops/service.js";
 

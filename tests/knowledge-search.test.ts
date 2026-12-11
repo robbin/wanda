@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { accessSync, chmodSync, constants, linkSync, mkdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
-import { knowledgeSearch, KNOWLEDGE_RG_PATHS, KNOWLEDGE_SEARCH_LIMITS, type KnowledgeSearchOptions, type KnowledgeSearchResult } from "../src/bridge/knowledge-search.js";
+import { knowledgeSearch, KNOWLEDGE_RG_PATHS, KNOWLEDGE_SEARCH_LIMITS, type KnowledgeSearchOptions, type KnowledgeSearchResult } from "../src/bridge/knowledge/search.js";
 import { McpSession, KNOWLEDGE_SEARCH_TOOL, type McpOptions } from "../src/mcp/server.js";
 import { temp } from "./helpers.js";
 

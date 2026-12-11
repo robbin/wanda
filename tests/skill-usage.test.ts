@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { extractSkillNamesFromToolUpdate, readSkillUsage, recordSkillUsage, MAX_SKILL_USAGE_BYTES, MAX_SKILL_USAGE_ENTRIES } from "../src/bridge/skill-usage.js";
+import { extractSkillNamesFromToolUpdate, readSkillUsage, recordSkillUsage, MAX_SKILL_USAGE_BYTES, MAX_SKILL_USAGE_ENTRIES } from "../src/bridge/skills/usage.js";
 import { protectedStatePaths, isProtectedStatePath } from "../src/bridge/file-safety.js";
 import { safeLogs } from "../src/ops/service.js";
 import { fixture, epoch, body } from "./skill-lifecycle-helpers.js";
@@ -110,7 +110,7 @@ test("usage lock is never taken over and read reports readOnly", t => {
   assert.equal(readFileSync(path, "utf8"), "operator inspection required"); assert.equal(existsSync(resolve(f.state, "skill-usage.json")), false);
 });
 test("concurrent processes serialize usage updates without lost increments", async t => {
-  const f = fixture(t), module = new URL("../src/bridge/skill-usage.ts", import.meta.url).href;
+  const f = fixture(t), module = new URL("../src/bridge/skills/usage.ts", import.meta.url).href;
   const script = `import {recordSkillUsage} from ${JSON.stringify(module)}; for(let i=0;i<8;i++){const r=recordSkillUsage(${JSON.stringify(f.options)}, {skills:['demo','demo'],channel:'acp',hadFailure:true}); if(r.kind!=='ok')process.exit(2);}`;
   const codes = await Promise.all(Array.from({ length: 4 }, () => new Promise<number | null>((res, reject) => {
     const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { cwd: resolve("."), stdio: "ignore", env: { ...process.env, HOME: f.root } });

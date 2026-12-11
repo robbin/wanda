@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs, { mkdirSync, writeFileSync, existsSync, renameSync, symlinkSync, unlinkSync, rmSync, statSync, utimesSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, resolve } from "node:path";
-import { snapshotBotSkills, formatSkillDeltaNotice, MAX_SKILLS_LIST, MAX_SKILL_FILE_BYTES, type SkillSnapshotEntry } from "../src/bridge/skills.js";
+import { snapshotBotSkills, formatSkillDeltaNotice, MAX_SKILLS_LIST, MAX_SKILL_FILE_BYTES, type SkillSnapshotEntry } from "../src/bridge/skills/skills.js";
 import { temp } from "./helpers.js";
 
 function fixture(t: TestContext) {

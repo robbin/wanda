@@ -5,11 +5,11 @@ import nativeFs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { CronKvStore, MAX_CRON_KV_BYTES } from "../src/bridge/cron-kv.js";
-import { CronOutputStore, MAX_CRON_OUTPUTS_BYTES, MAX_CRON_OUTPUT_TEXT_BYTES, MAX_CRON_JOBS } from "../src/bridge/cron-outputs.js";
+import { CronKvStore, MAX_CRON_KV_BYTES } from "../src/bridge/cron/kv.js";
+import { CronOutputStore, MAX_CRON_OUTPUTS_BYTES, MAX_CRON_OUTPUT_TEXT_BYTES, MAX_CRON_JOBS } from "../src/bridge/cron/outputs.js";
 import { CronBroadcastStore, MAX_CRON_BROADCASTS_BYTES, MAX_CRON_BROADCAST_MESSAGES, CRON_BROADCAST_TTL_MS,
   MAX_CRON_BROADCAST_SUMMARY_BYTES, MAX_CRON_MIRROR_SUMMARY_BYTES, MAX_CRON_MIRROR_CHATS,
-  CRON_MIRROR_TTL_MS, type CronMirrorEntry } from "../src/bridge/cron-broadcasts.js";
+  CRON_MIRROR_TTL_MS, type CronMirrorEntry } from "../src/bridge/cron/broadcasts.js";
 
 const NOW = Date.parse("2026-04-03T12:00:00.000Z");
 const run = (i = 1) => i.toString(16).padStart(16, "0");

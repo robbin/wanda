@@ -7,12 +7,12 @@ import { temp } from "./helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
 import { BinaryFileError, protectedStatePaths, readFdBounded } from "../src/bridge/file-safety.js";
 import { prepareOutboundFile, MAX_OUTBOUND_FILE_BYTES } from "../src/bridge/outbound-files.js";
-import { loadCustomBotInstructions, MAX_BOT_INSTRUCTIONS_BYTES } from "../src/bridge/instructions.js";
-import { loadLongTermMemory } from "../src/bridge/memory.js";
-import { readBotSkill } from "../src/bridge/skills.js";
+import { loadCustomBotInstructions, MAX_BOT_INSTRUCTIONS_BYTES } from "../src/bridge/session/instructions.js";
+import { loadLongTermMemory } from "../src/bridge/memory/memory.js";
+import { readBotSkill } from "../src/bridge/skills/skills.js";
 import { saveUpload } from "../src/bridge/uploads.js";
 import { redact } from "../src/logger.js";
-import { parseCronExpression, matchesCron } from "../src/bridge/cron-expr.js";
+import { parseCronExpression, matchesCron } from "../src/bridge/cron/expr.js";
 
 function fixture(t: TestContext) {
   const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "custom-state", "chat.json");

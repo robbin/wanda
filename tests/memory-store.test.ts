@@ -6,9 +6,9 @@ import { createHash } from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { memoryRead, memoryWrite } from "../src/bridge/memory-store.js";
-import { MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES, loadLongTermMemory } from "../src/bridge/memory.js";
-import { buildSessionInstructions } from "../src/bridge/instructions.js";
+import { memoryRead, memoryWrite } from "../src/bridge/memory/store.js";
+import { MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES, loadLongTermMemory } from "../src/bridge/memory/memory.js";
+import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
 import { temp } from "./helpers.js";
 
 function fixture(t: TestContext) {
@@ -143,7 +143,7 @@ function child(code: string): Promise<any> {
 }
 test("multi-process writers with one base version have one winner; reviewed retries preserve every update", async t => {
   const h = fixture(t); h.put("base\n");
-  const module = pathToFileURL(resolve("src/bridge/memory-store.ts")).href;
+  const module = pathToFileURL(resolve("src/bridge/memory/store.ts")).href;
   const script = (i: number, retry: boolean) => `import {memoryWrite,memoryRead} from ${JSON.stringify(module)};
     const o=${JSON.stringify(h.options)};let v=${JSON.stringify(h.read().version)},r;
     for(let n=0;n<20;n++){r=memoryWrite(o,{expectedVersion:v,op:'add',text:'writer-${i}\\n'});if(r.kind==='ok'||!${retry})break;v=memoryRead(o).version;}

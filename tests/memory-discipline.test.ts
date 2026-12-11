@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { memoryInstructions, skillInstructions } from "../src/bridge/instructions.js";
+import { memoryInstructions, skillInstructions } from "../src/bridge/session/instructions.js";
 import { memoryConsolidationPrompt } from "../src/i18n.js";
 
 for (const channel of ["telegram", "acp"] as const) test("memory discipline and existing safety boundaries: " + channel, () => {
