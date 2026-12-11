@@ -355,7 +355,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
     })();
     const cronIncident = /^ci:([a-f0-9]{16})$/.exec(data);
     if (cronIncident) return (async () => {
-      // Look up & consume before pruning so an expired bound card still clears its buttons cleanly.
+      // Look up & consume before pruning so an expired bound card still clears its buttons cleanly until the next periodic prune.
       const action = cronIncidentActions.consume(cronIncident[1]!, chatKey, ctx.callbackQuery!.message?.message_id, {
         allowExpired: true,
         consumeMessage: true,

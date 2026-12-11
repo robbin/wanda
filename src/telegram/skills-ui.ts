@@ -362,7 +362,7 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
   const handleCallback = (ctx: Context, data: string, chatKey: string, ack: (text: string) => Promise<unknown>): Promise<void> | undefined => {
     const nudge = /^sn:([dx]):([a-f0-9]{16})$/.exec(data);
     if (nudge) return (async () => {
-      // Look up & consume before pruning so an expired bound card still clears its buttons cleanly.
+      // Look up & consume before pruning so an expired bound card still clears its buttons cleanly until the next periodic prune.
       const action = skillNudgeActions.consume(nudge[2]!, chatKey, ctx.callbackQuery!.message?.message_id, { allowExpired: true });
       prune();
       if (!action) { await ack(host.ct(ctx, "skillNudgeExpired")); return; }

@@ -158,6 +158,7 @@ export function readSafeUtf8Snapshot(
     const after = io.fstatSync(fd), current = io.lstatSync(path);
     verify();
     if (!sameNode(stat, current) || !current.isFile() || current.isSymbolicLink() || current.nlink !== 1 || after.nlink !== 1 ||
+      (options.requireReadableMode && (!(after.mode & 0o444) || !(current.mode & 0o444))) ||
       stat.size !== data.length || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs ||
       current.size !== after.size || current.mtimeMs !== after.mtimeMs || current.ctimeMs !== after.ctimeMs ||
       data.includes(0) || (options.checkCanonical && String(io.realpathSync(path)) !== path)) fail();
@@ -291,6 +292,7 @@ export class PrivateStateFiles {
   }
 
   readSnapshot(name: string, maxBytes: number): FileSnapshot {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) this.fail();
     const path = resolve(this.directory, name);
     const snap = readSafeUtf8Snapshot(path, maxBytes, () => this.verify(), () => this.fail(), { requireReadableMode: true });
     return snap ? { data: snap.data, stat: snap.stat } : {};
@@ -318,7 +320,7 @@ export class PrivateStateFiles {
     value: unknown,
     options: { maxBytes: number; budgetCode: string; verifyStaged?: boolean; verifySaved?: boolean },
   ): void {
-    if (!this.dirs.length || !this.snapshots.has(name)) this.fail();
+    if (!this.dirs.length || !this.snapshots.has(name) || !Number.isSafeInteger(options.maxBytes) || options.maxBytes < 0) this.fail();
     const data = JSON.stringify(value) + "\n";
     if (Buffer.byteLength(data, "utf8") > options.maxBytes) this.fail(options.budgetCode);
     const unchanged = () => this.assertUnchanged(name, options.maxBytes);

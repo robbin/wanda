@@ -19,7 +19,11 @@ export class CardActionStore<T extends BoundCardAction> {
     private readonly defaultTtlMs: number,
     private readonly tokenBytes = 8,
     private readonly now: () => number = () => Date.now(),
-  ) {}
+  ) {
+    if (!Number.isSafeInteger(maxSize) || maxSize < 1) throw new RangeError("CardActionStore maxSize must be a positive safe integer");
+    if (!Number.isSafeInteger(tokenBytes) || tokenBytes < 1) throw new RangeError("CardActionStore tokenBytes must be a positive safe integer");
+    if (!Number.isFinite(defaultTtlMs) || defaultTtlMs < 0) throw new RangeError("CardActionStore defaultTtlMs must be a finite non-negative number");
+  }
 
   get size(): number { return this.items.size; }
   has(token: string): boolean { return this.items.has(token); }
@@ -27,6 +31,7 @@ export class CardActionStore<T extends BoundCardAction> {
   entries(): IterableIterator<[string, T]> { return this.items.entries(); }
   values(): IterableIterator<T> { return this.items.values(); }
 
+  /** Generate a candidate hex token unused in the store or `exclude` (does not create an in-flight reservation). */
   reserveToken(exclude?: ReadonlySet<string>): string {
     let token: string;
     do { token = randomBytes(this.tokenBytes).toString("hex"); }

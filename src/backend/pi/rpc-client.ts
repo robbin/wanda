@@ -89,7 +89,10 @@ interface ProcessSession {
   turn?: Turn; tools: Map<string, { name: string; title: string }>; approvalMode: ApprovalMode; isolated: boolean;
 }
 export interface PiRpcClientOptions {
-  binary?: string; stateFile: string; model?: string; thinking?: string; approvalMode?: string; permissionPolicy?: PermissionPolicy; env?: NodeJS.ProcessEnv;
+  binary?: string; stateFile: string; model?: string; thinking?: string;
+  /** Explicit approval mode and permission policy. If omitted, only `options.env` is consulted
+   * (never ambient `process.env`), falling back to `"default"` and `"relaxed"`. */
+  approvalMode?: string; permissionPolicy?: PermissionPolicy; env?: NodeJS.ProcessEnv;
   startupTimeoutMs?: number; maxSessions?: number; gracefulExitMs?: number;
   /** Injectable process seams for deterministic offline fixtures; production uses Node spawn. */
   spawn?: typeof spawn;
