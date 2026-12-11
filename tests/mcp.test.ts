@@ -80,7 +80,7 @@ for (const configured of [false, true]) test(`mounted entry cleans env, no PATH 
   const h = setup(t), knowledgeRoot = configured ? resolve(h.root, "knowledge") : undefined;
   if (knowledgeRoot) { mkdirSync(knowledgeRoot); writeFileSync(resolve(knowledgeRoot, "needle.md"), "# Offline note\nbody password=DO_NOT_RETAIN"); }
   const server = buildBrainMcp({ defaultCwd: h.cwd, allowedCwdRoots: [h.root], stateFile: h.options.stateFile, knowledgeRoot })!;
-  const expectedKeys = BRAIN_ENV_KEYS.filter(k => configured || k !== "KNOWLEDGE_ROOT").sort();
+  const expectedKeys = BRAIN_ENV_KEYS.filter(k => k !== "KNOWLEDGE_INBOX" && (configured || k !== "KNOWLEDGE_ROOT")).sort();
   assert.equal(server.command, realpathSync(process.execPath)); assert.ok(server.args.at(-1)!.startsWith("/"));
   assert.deepEqual(server.env.map(e => e.name).sort(), expectedKeys);
   const env = { ...process.env, KNOWLEDGE_ROOT: undefined, ...Object.fromEntries(server.env.map(e => [e.name, e.value])), HOME: h.root,
@@ -90,7 +90,7 @@ for (const configured of [false, true]) test(`mounted entry cleans env, no PATH 
   const output = execFileSync(server.command, server.args, { env, cwd: h.root, input: frames.map(wire).join(""), encoding: "utf8", timeout: 10_000 });
   const replies = output.trim().split("\n").map(s => JSON.parse(s)); assert.equal(replies.length, 4);
   const tools = replies[2]!.result.tools;
-  assert.equal(tools.length, configured ? 4 : 3); assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < 3500);
+  assert.equal(tools.length, configured ? 7 : 3); assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < (configured ? 5500 : 3500));
   const knowledge = JSON.parse(replies[3]!.result.content[0].text);
   if (configured) {
     assert.equal(knowledge.kind, "ok"); assert.equal(knowledge.results[0].path, "needle.md");

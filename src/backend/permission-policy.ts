@@ -803,12 +803,16 @@ export function classifyAcpPermissionToolCall(toolCall: Record<string, unknown>)
     if (ServerName === "wanda-brain") {
       // Read-only wanda-brain tools are handled strictly by autoApproveReadOnlyBrainOption
       // (which enforces mcpEnabled / historyArchiveEnabled / knowledgeRoot gates).
-      if (ToolName === "memory_read" || ToolName === "session_search" || ToolName === "knowledge_search") {
+      if (ToolName === "memory_read" || ToolName === "session_search" || ToolName === "knowledge_search"
+        || ToolName === "knowledge_overview" || ToolName === "knowledge_links") {
         return { sensitive: false, relaxedAutoApprove: false, readOnlySafe: false, reason: "brain_read_gated" };
       }
-      // Cooperative wanda-brain memory_write: auto-approved in relaxed; once-only in strict.
+      // Cooperative wanda-brain memory_write / inbox-scoped knowledge_capture: auto-approved in relaxed; once-only in strict.
       if (ToolName === "memory_write") {
         return { sensitive: false, relaxedAutoApprove: true, readOnlySafe: false, reason: "brain_memory_write" };
+      }
+      if (ToolName === "knowledge_capture") {
+        return { sensitive: false, relaxedAutoApprove: true, readOnlySafe: false, reason: "brain_knowledge_capture" };
       }
       return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "unknown_brain_tool" };
     }

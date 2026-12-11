@@ -14,6 +14,7 @@ import type { ContextUsage, ElicitationRequest, ElicitationResult, PermissionReq
 import { Watch } from "../acp/watch.js";
 import { canonicalPath, validateCwd, type Config } from "../config.js";
 import { redact, redactSecrets, redactStreamingSecrets, log } from "../logger.js";
+import { containsHighRiskSecret } from "./knowledge-capture.js";
 import { StateStore, type ChatState, type FrontendProvider } from "./state-store.js";
 import { buildHandoff, buildSideContext } from "./handoff.js";
 import { MAX_TURN_TEXT_CHARS, TurnTracker, turnText, rawTurnText, type ActiveTurn, type TurnOutcome } from "./turn-tracker.js";
@@ -84,14 +85,14 @@ export interface InboundBatch {
 }
 export interface AvailableCommand { name: string; description?: string }
 const RESERVED_COMMANDS = new Set([
-  "help", "new", "cancel", "cwd", "status", "model", "effort", "mode", "sessions", "resume", "usage", "provider", "send", "commands", "topic", "memory", "history", "skills", "cron", "review", "queue", "btw", "bg",
+  "help", "new", "cancel", "cwd", "status", "model", "effort", "mode", "sessions", "resume", "usage", "provider", "send", "commands", "topic", "memory", "history", "note", "skills", "cron", "review", "queue", "btw", "bg",
 ]);
 const BRAIN_MCP_SERVER_NAME = "wanda-brain";
-const BRAIN_READ_ONLY_TOOLS = new Set(["memory_read", "session_search", "knowledge_search"]);
+const BRAIN_READ_ONLY_TOOLS = new Set(["memory_read", "session_search", "knowledge_search", "knowledge_overview", "knowledge_links"]);
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
-function matchReadOnlyBrainTool(toolCall: PermissionRequest["toolCall"]): "memory_read" | "session_search" | "knowledge_search" | undefined {
+function matchReadOnlyBrainTool(toolCall: PermissionRequest["toolCall"]): "memory_read" | "session_search" | "knowledge_search" | "knowledge_overview" | "knowledge_links" | undefined {
   const { name, kind, title, rawInput, args } = toolCall as Record<string, unknown>;
   if (name !== "call_mcp_tool" || kind !== "execute" || !isRecord(rawInput)) return undefined;
   const { ServerName, ToolName, Arguments } = rawInput;
@@ -103,7 +104,7 @@ function matchReadOnlyBrainTool(toolCall: PermissionRequest["toolCall"]): "memor
     if (args.Arguments !== undefined && !isRecord(args.Arguments)) return undefined;
     if (!isDeepStrictEqual(args.Arguments, Arguments)) return undefined;
   }
-  return ToolName as "memory_read" | "session_search" | "knowledge_search";
+  return ToolName as "memory_read" | "session_search" | "knowledge_search" | "knowledge_overview" | "knowledge_links";
 }
 interface FailedInput {
   content: string | PromptContentBlock[]; archiveText: string; explicitSkill?: string;
@@ -263,7 +264,7 @@ export class SessionManager {
   backendCapabilities() { return this.subscriptionClient.capabilities ?? AGY_CAPABILITIES; }
   permissionPolicy(): PermissionPolicy { return this.config.permissionPolicy ?? "relaxed"; }
   constructor(readonly subscriptionClient: CompatibleAgentBackend, private store: StateStore,
-    private config: Pick<Config, "knowledgeRoot" | "knowledgeSkills" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "locale" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "skillNudgeMinTools" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "permissionPolicy">> & RecoveryOptions & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number },
+    private config: Pick<Config, "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "locale" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "skillNudgeMinTools" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "permissionPolicy">> & RecoveryOptions & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number },
     private apiClientFactory?: () => CompatibleAgentBackend) {
     this.now = config.now ?? Date.now;
     this.lastIdleTick = this.now();
@@ -631,7 +632,7 @@ export class SessionManager {
     return r;
   }
   memoryOptions(): MemoryOptions {
-    return { ...(this.config.knowledgeRoot ? { knowledgeRoot: this.config.knowledgeRoot } : {}), ...(this.config.knowledgeSkills !== undefined ? { knowledgeSkills: [...this.config.knowledgeSkills] } : {}), defaultCwd: this.config.defaultCwd, allowedRoots: [...this.config.allowedCwdRoots], stateFile: this.config.stateFile };
+    return { ...(this.config.knowledgeRoot ? { knowledgeRoot: this.config.knowledgeRoot } : {}), ...(this.config.knowledgeSkills !== undefined ? { knowledgeSkills: [...this.config.knowledgeSkills] } : {}), ...(this.config.knowledgeInbox ? { knowledgeInbox: this.config.knowledgeInbox } : {}), defaultCwd: this.config.defaultCwd, allowedRoots: [...this.config.allowedCwdRoots], stateFile: this.config.stateFile };
   }
   private archive(chatKey: string, role: "user" | "assistant", kind: "message" | "async" | "partial", text: string, sessionId?: string, origin: HistoryOrigin = "interactive"): void {
     const state = this.runtimes.get(chatKey)?.state;
@@ -1507,7 +1508,7 @@ export class SessionManager {
     const toolName = matchReadOnlyBrainTool(req.toolCall);
     if (!toolName) return undefined;
     if (toolName === "session_search" && this.config.historyArchiveEnabled === false) return undefined;
-    if (toolName === "knowledge_search" && !this.config.knowledgeRoot) return undefined;
+    if ((toolName === "knowledge_search" || toolName === "knowledge_overview" || toolName === "knowledge_links") && !this.config.knowledgeRoot) return undefined;
     return this.singleAllowOnceOption(req);
   }
   private permission(req: PermissionRequest, client = this.client): void {
@@ -1536,9 +1537,17 @@ export class SessionManager {
       const classification = classifyAcpPermissionToolCall(req.toolCall as Record<string, unknown>);
       const currentMode = isolated?.bgTaskId ? isolated.approvalMode : (r?.options.find(o => o.id === "mode")?.currentValue ?? r?.state.preferredMode);
       const inPlanMode = currentMode === "plan";
+      const rawIn = isRecord(req.toolCall.rawInput) ? req.toolCall.rawInput : undefined;
+      const targetsBrainCapture = classification.reason === "brain_knowledge_capture"
+        || (rawIn?.ServerName === BRAIN_MCP_SERVER_NAME && rawIn?.ToolName === "knowledge_capture");
+      if (inPlanMode && targetsBrainCapture) {
+        void client.respondPermission(req.rpcId, { outcome: "cancelled" }).catch(() => {});
+        return;
+      }
       const allowOnce = this.singleAllowOnceOption(req);
       const relaxedAllowed = this.permissionPolicy() === "relaxed" && !classification.sensitive && classification.relaxedAutoApprove
         && (classification.reason !== "brain_memory_write" || this.config.mcpEnabled !== false)
+        && (classification.reason !== "brain_knowledge_capture" || (this.config.mcpEnabled !== false && !!this.config.knowledgeRoot))
         && (!inPlanMode || classification.readOnlySafe);
       const sessionAllowed = !isolated?.bgTaskId && !!r && !inPlanMode && !classification.sensitive
         && !!classification.sessionKey && r.sessionAllowedPermissions.has(classification.sessionKey);
@@ -1550,7 +1559,7 @@ export class SessionManager {
         void client.respondPermission(req.rpcId, { outcome: "selected", optionId: allowOnce.optionId }).catch(() => {});
         return;
       }
-      onceOnly = classification.sensitive || classification.reason === "brain_memory_write";
+      onceOnly = classification.sensitive || classification.reason === "brain_memory_write" || classification.reason === "brain_knowledge_capture";
       if (!isolated?.bgTaskId && !inPlanMode && !onceOnly && classification.sessionKey && allowOnce) {
         sessionGrantKey = classification.sessionKey;
       }
@@ -1564,9 +1573,29 @@ export class SessionManager {
     do { token = randomBytes(4).toString("hex"); } while (this.approvals.has(token));
     // Only show selected, useful fields. Unknown/nested values may contain credentials.
     const input = req.toolCall.rawInput;
-    const summary = input && typeof input === "object" ? Object.entries(input)
-      .filter(([key, value]) => ["command", "commandline", "cmd", "path", "file_path", "filepath", "cwd", "url"].includes(key.toLowerCase()) && typeof value === "string")
-      .map(([key, value]) => key + ": " + redact(String(value))).join("\n") : "";
+    const isPiCapture = req.toolCall.title === "mcp__wanda_brain__knowledge_capture";
+    const allowedSummaryKeys = isPiCapture
+      ? ["command", "commandline", "cmd", "path", "file_path", "filepath", "cwd", "url", "mode", "title", "contentlength"]
+      : ["command", "commandline", "cmd", "path", "file_path", "filepath", "cwd", "url"];
+    let summary = input && typeof input === "object" ? Object.entries(input)
+      .filter(([key, value]) => allowedSummaryKeys.includes(key.toLowerCase()) && typeof value === "string")
+      .map(([key, value]) => key + ": " + (key.toLowerCase() === "title" && containsHighRiskSecret(String(value)) ? "[REDACTED]" : redact(String(value)))).join("\n") : "";
+    if (!summary && isRecord(input) && input.ServerName === BRAIN_MCP_SERVER_NAME && input.ToolName === "knowledge_capture" && isRecord(input.Arguments)) {
+      const capArgs = input.Arguments;
+      const lines: string[] = [];
+      lines.push("mode: " + (capArgs.mode === "append" ? "append" : "note"));
+      if (typeof capArgs.title === "string" && capArgs.title.trim()) {
+        const cleanTitle = capArgs.title.replace(/[\r\n]+/g, " ").trim();
+        lines.push("title: " + (containsHighRiskSecret(cleanTitle) ? "[REDACTED]" : redact(cleanTitle).slice(0, 80)));
+      }
+      if (typeof capArgs.content === "string") {
+        lines.push(`contentLength: ${Buffer.byteLength(capArgs.content)} bytes`);
+      }
+      if (Array.isArray(capArgs.tags) && capArgs.tags.length) {
+        lines.push(`tags: ${capArgs.tags.length}`);
+      }
+      summary = lines.join("\n");
+    }
     const approval: PendingApproval = { token, request: req, sessionId: req.sessionId, chatId: chatKey, bgTaskId: isolated?.bgTaskId,
       onceOnly, sessionGrantKey,
       ...(r ? { modeRevision: r.modeRevision, sessionEpoch: r.sessionEpoch, turnId: r.tracker.activeTurn?.turnId, inputRevision: r.inputRevision } : {}),

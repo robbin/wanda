@@ -6,6 +6,7 @@ import type { CronScheduler } from "../bridge/cron.js";
 import { ReviewService } from "../bridge/review.js";
 import { SkillProposalService, extractSkillProposalDirectives } from "../bridge/skill-proposals.js";
 import { searchHistory } from "../bridge/history.js";
+import { knowledgeCapture, type KnowledgeCaptureInput } from "../bridge/knowledge-capture.js";
 import type { auditBotSkills } from "../bridge/skill-audit.js";
 import type { readSkillUsage } from "../bridge/skill-usage.js";
 import { listBotSkills, readBotSkill, skillDescription, SKILL_MANAGER_NAME } from "../bridge/skills.js";
@@ -46,6 +47,7 @@ interface SessionMenu { messageId: number; expires: number; sessions: SessionInf
 interface MemoryAction { chatKey: string; sessionId: string; messageId: number; text: string; expires: number }
 export interface BotServices { fetch?: typeof globalThis.fetch; queryUsage?: typeof queryUsage;
   loadLongTermMemory?: typeof loadLongTermMemory; searchHistory?: typeof searchHistory;
+  knowledgeCapture?: typeof knowledgeCapture;
   cron?: CronScheduler;
   review?: ReviewService;
   skillProposals?: Pick<SkillProposalService, "list" | "show" | "approve" | "reject"> & Partial<Pick<SkillProposalService, "history" | "showHistory" | "rollback">>;
@@ -763,6 +765,49 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     });
     await reply(ctx, [ct(ctx, entries.length ? "historyTitle" : "historyEmpty"), ...(result.relaxed ? [ct(ctx, "historyRelaxed")] : []), ...entries,
       ...(result.hasMore ? [ct(ctx, "historyMore")] : []), ...(result.budgetReached ? [ct(ctx, "historyBudget")] : [])].join("\n\n"));
+  }));
+  bot.command("note", safe(async ctx => {
+    const options = manager.memoryOptions();
+    if (!options.knowledgeRoot) { await reply(ctx, ct(ctx, "noteNoKnowledge")); return; }
+    const raw = argument(ctx);
+    const appendMatch = /^(?:--append|-a)(?=\s|$)/.exec(raw);
+    const mode: KnowledgeCaptureInput["mode"] = appendMatch ? "append" : "note";
+    const body = (appendMatch ? raw.slice(appendMatch[0].length) : raw).trim();
+    const quoteText = (ctx.message?.quote?.text ?? "").trim();
+    const replyMsg = ctx.message?.reply_to_message;
+    const replyText = quoteText || (replyMsg?.text ?? replyMsg?.caption ?? "").trim();
+
+    let title: string | undefined;
+    let content = "";
+    const firstNewline = body.indexOf("\n");
+    const firstLine = firstNewline >= 0 ? body.slice(0, firstNewline) : body;
+    const restLines = firstNewline >= 0 ? body.slice(firstNewline + 1) : "";
+    const sepIndex = firstLine.indexOf(" | ");
+    if (sepIndex > 0 && sepIndex + 3 < firstLine.length) {
+      title = firstLine.slice(0, sepIndex).trim() || undefined;
+      const afterSep = firstLine.slice(sepIndex + 3).trim();
+      content = [afterSep, restLines.trim(), replyText].filter(Boolean).join("\n\n");
+    } else if (replyText) {
+      if (!body) content = replyText;
+      else if (firstNewline < 0 && body.length <= 80) { title = body; content = replyText; }
+      else content = `${body}\n\n${replyText}`;
+    } else {
+      content = body;
+    }
+
+    if (!content.trim()) { await reply(ctx, ct(ctx, "noteUsage")); return; }
+    const result = await (services.knowledgeCapture ?? knowledgeCapture)(options, {
+      content,
+      ...(title ? { title } : {}),
+      mode,
+    });
+    if (result.kind !== "ok") {
+      const keyName = result.error === "sensitive_content" ? "noteSensitive"
+        : (result.error === "invalid_input" || result.error === "budget") ? "noteInvalid" : "noteFailed";
+      await reply(ctx, ct(ctx, keyName));
+      return;
+    }
+    await reply(ctx, ct(ctx, result.mode === "append" && !result.created ? "noteAppended" : "noteSaved", { path: result.path }));
   }));
   bot.command("send", safe(async ctx => {
     const body = argument(ctx);

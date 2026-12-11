@@ -1,0 +1,691 @@
+import test, { type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { performance } from "node:perf_hooks";
+import { loadBrainConfig, loadConfig } from "../src/config.js";
+import { buildBrainMcp } from "../src/acp/brain-mcp.js";
+import { McpSession, MCP_VERSIONS } from "../src/mcp/server.js";
+import { extractMarkdownLinks, KNOWLEDGE_RG_PATHS } from "../src/bridge/knowledge-fs.js";
+import { knowledgeOverview } from "../src/bridge/knowledge-overview.js";
+import { knowledgeLinks } from "../src/bridge/knowledge-links.js";
+import { knowledgeCapture, containsHighRiskSecret, resolveCaptureLockDir } from "../src/bridge/knowledge-capture.js";
+import { buildCrossCwdSkillIndex, MAX_KNOWLEDGE_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_BYTES } from "../src/bridge/skills.js";
+import { classifyAcpPermissionToolCall } from "../src/backend/permission-policy.js";
+import wandaPiExtension, { APPROVAL_PREFIX } from "../src/backend/pi-extension.js";
+import { decodePiDialog } from "../src/backend/pi-ui.js";
+import { createDependencies, runService } from "../src/ops/service.js";
+import { t as text } from "../src/i18n.js";
+import { setup, temp, until } from "./helpers.js";
+import { mockTelegram } from "./telegram-helpers.js";
+
+const HOST_HAS_RG = KNOWLEDGE_RG_PATHS.some(p => { try { accessSync(p, constants.X_OK); return true; } catch { return false; } });
+
+function fixture(t: TestContext) {
+  const root = temp(t);
+  const defaultCwd = resolve(root, "brain");
+  const knowledgeRoot = resolve(root, "vault");
+  const outside = resolve(root, "outside");
+  for (const dir of [defaultCwd, knowledgeRoot, outside]) mkdirSync(dir, { recursive: true });
+  const stateFile = resolve(root, "state/state.json");
+  const options = { defaultCwd, knowledgeRoot, stateFile, allowedRoots: [root] };
+  const env = {
+    DEFAULT_CWD: defaultCwd,
+    KNOWLEDGE_ROOT: knowledgeRoot,
+    STATE_FILE: stateFile,
+    ALLOWED_CWD_ROOTS: root,
+    TELEGRAM_BOT_TOKEN: "42:offline-test-only",
+    TELEGRAM_ALLOWED_USER_IDS: "987654321",
+    AUTO_SEED_SKILL_MANAGER: "false",
+    WANDA_MCP_ENABLED: "false",
+  };
+  return { root, defaultCwd, knowledgeRoot, outside, stateFile, options, env };
+}
+
+function writeNote(root: string, rel: string, content: string, mtimeIso?: string) {
+  const abs = resolve(root, rel);
+  mkdirSync(dirname(abs), { recursive: true });
+  writeFileSync(abs, content);
+  if (mtimeIso) {
+    const dt = new Date(mtimeIso);
+    utimesSync(abs, dt, dt);
+  }
+  return abs;
+}
+
+test("knowledge_overview returns tree, >4KiB UTF-8 note titles, AGENTS.md and inbox status while honoring exclusions and redaction", t => {
+  const h = fixture(t);
+  writeNote(h.knowledgeRoot, "AGENTS.md", "# Vault Guide\n", "2026-12-01T00:00:00Z");
+  writeNote(h.knowledgeRoot, "Notes/Inbox/idea.md", "---\ntitle: Fresh Idea\n---\nBody\n", "2026-12-10T10:00:00Z");
+  writeNote(h.knowledgeRoot, "Knowledge/BookNotes/alpha.md", "# Alpha Note\npassword=DO_NOT_LEAK_OVERVIEW\n", "2026-12-09T10:00:00Z");
+  // > 4 KiB UTF-8 file where the 4096-byte boundary splits a 3-byte Chinese character
+  const longChinese = `---\ntitle: "超长中文文档标题"\n---\n\n` + "汉字测试内容。".repeat(800);
+  assert.ok(Buffer.byteLength(longChinese) > 10_000);
+  writeNote(h.knowledgeRoot, "Knowledge/Startup/beta.md", longChinese, "2026-12-11T01:00:00Z");
+  writeNote(h.knowledgeRoot, "Archive/old.md", "# Archived\n", "2026-12-11T05:00:00Z");
+  writeNote(h.knowledgeRoot, ".obsidian/app.md", "# Hidden\n", "2026-12-11T06:00:00Z");
+  writeNote(h.outside, "secret.md", "# Outside\n");
+  symlinkSync(h.outside, resolve(h.knowledgeRoot, "LinkedDir"));
+
+  assert.equal(knowledgeOverview({ ...h.options, knowledgeRoot: undefined }).kind, "error");
+  assert.equal(knowledgeOverview(h.options, { depth: 4 }).kind, "error");
+  assert.equal(knowledgeOverview(h.options, { scope: "../outside" }).kind, "error");
+  assert.equal(knowledgeOverview(h.options, { unknown: true }).kind, "error");
+
+  const res = knowledgeOverview(h.options, { depth: 2, recentLimit: 5 });
+  assert.equal(res.kind, "ok");
+  if (res.kind !== "ok") return;
+  assert.equal(res.hasAgentsGuide, true);
+  assert.deepEqual(res.inbox, { path: "Notes/Inbox", source: "detected", exists: true, markdownFiles: 1 });
+  assert.equal(res.summary.markdownFiles, 4);
+  assert.ok(res.tree.some(n => n.path === "Knowledge" && n.markdownFiles === 2 && n.children?.length === 2));
+  assert.ok(!res.tree.some(n => n.path === "Archive" || n.path === ".obsidian" || n.path === "LinkedDir"));
+  assert.equal(res.recent[0]?.path, "Knowledge/Startup/beta.md");
+  assert.equal(res.recent[0]?.title, "超长中文文档标题");
+  assert.doesNotMatch(JSON.stringify(res), /DO_NOT_LEAK_OVERVIEW|Archived|Outside/);
+
+  const withArchive = knowledgeOverview(h.options, { includeArchive: true });
+  assert.equal(withArchive.kind, "ok");
+  if (withArchive.kind === "ok") {
+    assert.ok(withArchive.tree.some(n => n.path === "Archive"));
+    assert.equal(withArchive.recent[0]?.path, "Archive/old.md");
+  }
+});
+
+for (const rgMode of ["default", "node"] as const) {
+  test(`knowledge_links resolves wikilinks, embeds, parenthesized & percent-encoded links, multiline code spans, same-dir priority (${rgMode})`, t => {
+    const h = fixture(t);
+    const opts = rgMode === "node" ? { ...h.options, rgBinary: null } : h.options;
+    writeNote(h.knowledgeRoot, "Writing/Strategy.md", [
+      "# Content Strategy",
+      "See [[Playbook/Brand|Brand Guide]] and [[MissingTarget]].",
+      "Also ![embed](../Playbook/Brand.md#logo), [paren](../Playbook/Note(1).md), and [ext](https://example.com).",
+      "Same dir bare wikilink: [[Sibling]].",
+      "```markdown",
+      "[[FakeInFence]] and [fake](../Playbook/Brand.md)",
+      "```",
+      "Inline `[[FakeInline]]` and multiline ``code",
+      "[[FakeMultilineCodeSpan]]",
+      "span`` must be ignored.",
+    ].join("\n"));
+    writeNote(h.knowledgeRoot, "Writing/Sibling.md", "# Writing Sibling\n");
+    writeNote(h.knowledgeRoot, "Sibling.md", "# Root Sibling\n");
+    writeNote(h.knowledgeRoot, "Playbook/Brand.md", "# Brand\n");
+    writeNote(h.knowledgeRoot, "Playbook/Note(1).md", "# Paren Note\n");
+    writeNote(h.knowledgeRoot, "Docs/中文笔记.md", "# Chinese Target\n");
+    writeNote(h.knowledgeRoot, "Root.md", [
+      "Backref via short wikilink [[Strategy]] and heading [[Writing/Strategy#Content]].",
+      "Embedded ![[Strategy]] too.",
+      "Relative link [go](./Writing/Strategy.md \"title\").",
+      "Percent-encoded Chinese link [zh](Docs/%E4%B8%AD%E6%96%87%E7%AC%94%E8%AE%B0.md).",
+      "Partial encoded link [zh2](Docs/中文%E7%AC%94%E8%AE%B0.md).",
+      "```",
+      "[[Strategy]] inside code fence should not count.",
+      "```",
+      "Multiline ``backtick",
+      "[[Strategy]]",
+      "span`` should not count.",
+      "password=DO_NOT_LEAK_BACKLINK [[Strategy]]",
+    ].join("\n"));
+    writeNote(h.knowledgeRoot, "Archive/OldRef.md", "Archived ref [[Strategy]].\n");
+
+    const res = knowledgeLinks(opts, { path: "Writing/Strategy.md" });
+    assert.equal(res.kind, "ok");
+    if (res.kind !== "ok") return;
+    assert.equal(res.engine, rgMode === "node" ? "node" : (HOST_HAS_RG ? "rg" : "node"));
+    assert.equal(res.target.exists, true);
+    assert.equal(res.counts.outlinks, 5);
+    assert.equal(res.counts.brokenOutlinks, 1);
+    assert.ok(res.outlinks.some(l => l.resolvedPath === "Playbook/Brand.md" && l.exists));
+    assert.ok(res.outlinks.some(l => l.resolvedPath === "Playbook/Note(1).md" && l.exists));
+    assert.ok(res.outlinks.some(l => l.raw === "[[Sibling]]" && l.resolvedPath === "Writing/Sibling.md"), "same-dir beats root");
+    assert.ok(res.outlinks.some(l => l.raw === "[[MissingTarget]]" && !l.exists));
+    assert.ok(!res.outlinks.some(l => /FakeInFence|FakeInline|FakeMultilineCodeSpan|example\.com/.test(l.raw)));
+
+    assert.equal(res.counts.backlinks, 5);
+    assert.ok(res.backlinks.every(b => b.path === "Root.md"));
+    assert.doesNotMatch(JSON.stringify(res), /DO_NOT_LEAK_BACKLINK|OldRef/);
+
+    // Percent-encoded full and partial Chinese backlinks must match identically under rg and node
+    const zhLinks = knowledgeLinks(opts, { path: "Docs/中文笔记.md", direction: "backlinks" });
+    assert.equal(zhLinks.kind, "ok");
+    if (zhLinks.kind === "ok") {
+      assert.equal(zhLinks.engine, rgMode === "node" ? "node" : (HOST_HAS_RG ? "rg" : "node"));
+      assert.equal(zhLinks.counts.backlinks, 2);
+      assert.ok(zhLinks.backlinks.every(b => b.path === "Root.md"));
+    }
+
+    const withArchive = knowledgeLinks(opts, { path: "Writing/Strategy.md", direction: "backlinks", includeArchive: true });
+    assert.equal(withArchive.kind, "ok");
+    if (withArchive.kind === "ok") {
+      assert.ok(withArchive.backlinks.some(b => b.path === "Archive/OldRef.md"));
+    }
+
+    // Dangling backlinks for a non-existent / deleted note
+    const dangling = knowledgeLinks(opts, { path: "MissingTarget.md", direction: "backlinks" });
+    assert.equal(dangling.kind, "ok");
+    if (dangling.kind === "ok") {
+      assert.equal(dangling.target.exists, false);
+      assert.equal(dangling.counts.backlinks, 1);
+      assert.equal(dangling.backlinks[0]?.path, "Writing/Strategy.md");
+    }
+
+    // Security rejections
+    assert.equal(knowledgeLinks(opts, { path: "../outside/secret.md" }).kind, "error");
+    assert.equal(knowledgeLinks(opts, { path: ".obsidian/app.md" }).kind, "error");
+    assert.equal(knowledgeLinks(opts, { path: "Archive/OldRef.md" }).kind, "error");
+  });
+}
+
+test("extractMarkdownLinks stays linear O(n) on adversarial unclosed brackets/parens and honors deadline", () => {
+  const pathological = "x" + "[a](".repeat(8000) + "\n" + "[".repeat(16_000) + "\nx " + "`".repeat(4000) + "\n[[RealTarget]]";
+  const start = performance.now();
+  const parsed = extractMarkdownLinks(pathological);
+  const elapsed = performance.now() - start;
+  assert.equal(parsed.timedOut, false);
+  assert.equal(parsed.links.length, 1);
+  assert.equal(parsed.links[0]?.target, "RealTarget");
+  assert.ok(elapsed < 200, `expected linear parse (<200ms), got ${elapsed.toFixed(1)}ms`);
+
+  // Deadline must be checked reliably even when cursor jumps past power-of-two byte offsets
+  let checks = 0;
+  const timedOut = extractMarkdownLinks("x" + "[a](".repeat(4000), () => { checks++; return true; });
+  assert.equal(timedOut.timedOut, true);
+  assert.ok(checks >= 1);
+});
+
+test("knowledge_capture creates inbox by default, serializes YAML tags safely, blocks all secret forms, and shares cross-profile locks", t => {
+  const h = fixture(t);
+  const fixedNow = new Date("2026-12-11T10:30:00+08:00");
+
+  // 1. Default auto-create Inbox/ + safe YAML serialization of special tags
+  const first = knowledgeCapture({ ...h.options, now: fixedNow }, {
+    title: "Quick Thought",
+    content: "key: 核心竞争力\nsession: 下午复盘一下。",
+    tags: ["*todo", "true", "123", "ai"],
+    source: "https://example.com/post",
+  });
+  assert.equal(first.kind, "ok");
+  if (first.kind !== "ok") return;
+  assert.equal(first.inbox, "Inbox");
+  assert.equal(first.inboxSource, "created_default");
+  assert.equal(first.mode, "note");
+  assert.equal(first.created, true);
+  assert.match(first.path, /^Inbox\/2026-12-11-Quick-Thought\.md$/);
+  const body1 = readFileSync(resolve(h.knowledgeRoot, first.path), "utf8");
+  assert.match(body1, /title: "Quick Thought"/);
+  assert.match(body1, /tags: \["\*todo", "true", "123", "ai"\]/);
+  assert.match(body1, /source: "https:\/\/example\.com\/post"/);
+  assert.match(body1, /核心竞争力/);
+
+  // 2. Collision never overwrites existing note
+  const second = knowledgeCapture({ ...h.options, now: fixedNow }, {
+    title: "Quick Thought",
+    content: "Second distinct body",
+  });
+  assert.equal(second.kind, "ok");
+  if (second.kind === "ok") {
+    assert.notEqual(second.path, first.path);
+    assert.match(second.path, /-2\.md$/);
+  }
+
+  // 3. Append mode creates then appends to YYYY-MM-DD-captures.md
+  const app1 = knowledgeCapture({ ...h.options, now: fixedNow }, { mode: "append", content: "First bullet" });
+  assert.equal(app1.kind, "ok");
+  if (app1.kind === "ok") {
+    assert.equal(app1.created, true);
+    assert.equal(app1.path, "Inbox/2026-12-11-captures.md");
+  }
+  const app2 = knowledgeCapture({ ...h.options, now: new Date("2026-12-11T11:45:00+08:00") }, {
+    mode: "append",
+    title: "Follow-up",
+    content: "Second bullet",
+  });
+  assert.equal(app2.kind, "ok");
+  if (app2.kind === "ok") {
+    assert.equal(app2.created, false);
+    const daily = readFileSync(resolve(h.knowledgeRoot, app2.path), "utf8");
+    assert.match(daily, /First bullet/);
+    assert.match(daily, /Follow-up/);
+    assert.match(daily, /Second bullet/);
+  }
+
+  // 4. Multi-profile shared lock convergence: default + named profile and note + append share the exact same inbox lock
+  const defaultState = resolve(h.root, "wanda-home/state/state.json");
+  const lokiState = resolve(h.root, "wanda-home/profiles/loki/state/state.json");
+  const sharedLockDir = resolveCaptureLockDir(defaultState);
+  assert.equal(resolveCaptureLockDir(lokiState), sharedLockDir);
+  mkdirSync(sharedLockDir, { recursive: true, mode: 0o700 });
+  const inboxAbs = resolve(h.knowledgeRoot, "Inbox");
+  const lockDigest = createHash("sha256").update(`inbox:${inboxAbs}`).digest("hex").slice(0, 16);
+  const sharedLockFile = resolve(sharedLockDir, `capture-${lockDigest}.lock`);
+  writeFileSync(sharedLockFile, "held-by-default-profile\n", { mode: 0o600 });
+  const contendedAppend = knowledgeCapture({ ...h.options, stateFile: lokiState, now: fixedNow }, {
+    mode: "append",
+    content: "Should wait and time out on shared inbox lock",
+  });
+  assert.equal(contendedAppend.kind, "error");
+  if (contendedAppend.kind === "error") assert.equal(contendedAppend.error, "lock_timeout");
+  const contendedNote = knowledgeCapture({ ...h.options, stateFile: lokiState, now: fixedNow }, {
+    mode: "note",
+    title: "captures",
+    content: "Note mode shares the exact same inbox lock as append",
+  });
+  assert.equal(contendedNote.kind, "error");
+  if (contendedNote.kind === "error") assert.equal(contendedNote.error, "lock_timeout");
+
+  // 5. Configured KNOWLEDGE_INBOX takes precedence over detected Inbox
+  const configured = knowledgeCapture({ ...h.options, knowledgeInbox: "Custom/Drop", now: fixedNow }, {
+    content: "Dropped into custom inbox",
+  });
+  assert.equal(configured.kind, "ok");
+  if (configured.kind === "ok") {
+    assert.equal(configured.inbox, "Custom/Drop");
+    assert.equal(configured.inboxSource, "configured");
+    assert.ok(existsSync(resolve(h.knowledgeRoot, configured.path)));
+  }
+
+  // 6. Comprehensive high-risk secret rejection (JSON, ENV, CLI, token=, private_key=, YAML block, userinfo, URL query, PEM, sk-)
+  for (const secret of [
+    "My OpenAI key is sk-proj1234567890abcdef",
+    "-----BEGIN RSA PRIVATE KEY-----\nabc",
+    "password=SuperSecretValue123",
+    "private_key=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "password: |\n  myVeryLongYamlSecretValue",
+    "alice:s3cr3tPass@db.example.com",
+    "{\"password\": \"jsonSecret99\"}",
+    "OPENAI_API_KEY=envSecretValue99",
+    "curl --api-key cliSecretValue99 https://api.example.com",
+    "token=genericToken99",
+    "https://example.com/hook?token=querySecret99",
+    "Authorization: Bearer abcdefghijklmnopqrstuvwx",
+  ]) {
+    assert.equal(containsHighRiskSecret(secret), true, `must detect: ${secret}`);
+    const rejected = knowledgeCapture({ ...h.options, now: fixedNow }, { content: secret });
+    assert.equal(rejected.kind, "error");
+    if (rejected.kind === "error") assert.equal(rejected.error, "sensitive_content");
+  }
+
+  // Benign prose should not false-positive
+  assert.equal(containsHighRiskSecret("key: 核心竞争力\nsession: 复盘\npassword: <placeholder>"), false);
+
+  // 7. Symlink inbox rejected (no file written outside)
+  symlinkSync(h.outside, resolve(h.knowledgeRoot, "EscapeInbox"));
+  const escaped = knowledgeCapture({ ...h.options, knowledgeInbox: "EscapeInbox", now: fixedNow }, { content: "nope" });
+  assert.equal(escaped.kind, "error");
+  assert.equal(existsSync(resolve(h.outside, "2026-12-11-nope.md")), false);
+
+  // 8. Invalid source protocol / empty content rejected
+  assert.equal(knowledgeCapture(h.options, { content: "ok", source: "file:///etc/passwd" }).kind, "error");
+  assert.equal(knowledgeCapture(h.options, { content: "   " }).kind, "error");
+});
+
+test("MCP session exposes all 4 knowledge tools when bound and isolates capture circuit breaker from memory_write", t => {
+  const h = fixture(t);
+  const session = new McpSession(h.options);
+  const call = (frame: object) => session.handle(JSON.stringify({ jsonrpc: "2.0", ...frame })) as Record<string, any>;
+  call({ id: 1, method: "initialize", params: { protocolVersion: MCP_VERSIONS[0], capabilities: {}, clientInfo: { name: "test", version: "1" } } });
+  call({ method: "notifications/initialized" });
+  const tools = call({ id: 2, method: "tools/list" }).result.tools as Array<{ name: string }>;
+  assert.deepEqual(tools.map(t => t.name), [
+    "session_search", "memory_read", "memory_write",
+    "knowledge_search", "knowledge_overview", "knowledge_links", "knowledge_capture",
+  ]);
+
+  // Trigger 3 consecutive knowledge_capture failures -> circuit_open with stopRetry
+  for (let i = 1; i <= 3; i++) {
+    const r = call({ id: 10 + i, method: "tools/call", params: { name: "knowledge_capture", arguments: { content: "" } } });
+    assert.equal(r.result.isError, true);
+    const payload = JSON.parse(r.result.content[0].text);
+    if (i < 3) assert.equal(payload.stopRetry, undefined);
+    else assert.equal(payload.stopRetry, true);
+  }
+  const blocked = call({ id: 14, method: "tools/call", params: { name: "knowledge_capture", arguments: { content: "valid" } } });
+  assert.equal(JSON.parse(blocked.result.content[0].text).error, "circuit_open");
+
+  // memory_write circuit breaker is genuinely independent and still writes cleanly
+  const memWrite = call({ id: 15, method: "tools/call", params: {
+    name: "memory_write",
+    arguments: { expectedVersion: "missing", op: "add", text: "- Durable fact\n" },
+  } });
+  assert.equal(JSON.parse(memWrite.result.content[0].text).kind, "ok");
+});
+
+test("KNOWLEDGE_INBOX validates full prefix chain, handles same-directory degeneration cleanly, and matches doctor checks", async t => {
+  const h = fixture(t);
+  for (const loader of [loadConfig, loadBrainConfig]) {
+    assert.throws(() => loader({ ...h.env, KNOWLEDGE_ROOT: "", KNOWLEDGE_INBOX: "Notes/Inbox" }, h.root), /KNOWLEDGE_INBOX requires KNOWLEDGE_ROOT/);
+    for (const bad of ["../escape", "/abs/path", "Archive/Inbox", ".obsidian/Inbox", "a\\b"]) {
+      assert.throws(() => loader({ ...h.env, KNOWLEDGE_INBOX: bad }, h.root), /Invalid KNOWLEDGE_INBOX/, bad);
+    }
+    const ok = loader({ ...h.env, KNOWLEDGE_INBOX: "Notes/Inbox/" }, h.root);
+    assert.equal(ok.knowledgeInbox, "Notes/Inbox");
+  }
+
+  // Symlink parent with missing child and dangling symlink must be rejected at config load & doctor
+  symlinkSync(h.outside, resolve(h.knowledgeRoot, "SymParent"));
+  symlinkSync(resolve(h.outside, "nonexistent"), resolve(h.knowledgeRoot, "DanglingInbox"));
+  for (const loader of [loadConfig, loadBrainConfig]) {
+    assert.throws(() => loader({ ...h.env, KNOWLEDGE_INBOX: "SymParent/MissingChild" }, h.root), /Invalid KNOWLEDGE_INBOX/);
+    assert.throws(() => loader({ ...h.env, KNOWLEDGE_INBOX: "DanglingInbox" }, h.root), /Invalid KNOWLEDGE_INBOX/);
+  }
+
+  // Same-directory mode (KNOWLEDGE_ROOT === DEFAULT_CWD) + KNOWLEDGE_INBOX must not break child MCP loadBrainConfig
+  const sameDirParent = loadBrainConfig({ ...h.env, WANDA_MCP_ENABLED: "true", KNOWLEDGE_ROOT: h.defaultCwd, KNOWLEDGE_INBOX: "Notes/Inbox" }, h.root);
+  assert.equal(sameDirParent.knowledgeRoot, undefined);
+  assert.equal(sameDirParent.knowledgeInbox, undefined);
+  const sameDirServer = buildBrainMcp(sameDirParent)!;
+  assert.equal(sameDirServer.env.some(e => e.name === "KNOWLEDGE_INBOX"), false);
+  const childEnv = Object.fromEntries(sameDirServer.env.map(e => [e.name, e.value]));
+  const reloadedChild = loadBrainConfig(childEnv, h.root, { readOnly: true });
+  assert.equal(reloadedChild.knowledgeRoot, undefined);
+
+  // Normal KNOWLEDGE_INBOX env forwarding
+  const server = buildBrainMcp({
+    defaultCwd: h.defaultCwd,
+    allowedCwdRoots: [h.root],
+    stateFile: h.stateFile,
+    knowledgeRoot: h.knowledgeRoot,
+    knowledgeInbox: "Notes/Inbox",
+  })!;
+  assert.ok(server.env.some(e => e.name === "KNOWLEDGE_INBOX" && e.value === "Notes/Inbox"));
+
+  // doctor checks on missing suffix, existing safe dir, and symlink parent
+  const envFile = resolve(h.root, ".env");
+  const deps = createDependencies({ platform: "darwin", home: h.root, repoRoot: resolve("."), cwd: h.root, env: {}, run: () => ({ code: 0, stdout: "v24.18.0" }) });
+  writeFileSync(envFile, Object.entries({ ...h.env, KNOWLEDGE_INBOX: "Notes/Inbox" }).map(([k, v]) => `${k}=${v}`).join("\n") + "\n", { mode: 0o600 });
+  const missingReport = await runService(["doctor", "--dry-run", "--env-file", envFile], deps);
+  assert.match(missingReport.output, /\[OK\] KNOWLEDGE_INBOX valid/);
+
+  mkdirSync(resolve(h.knowledgeRoot, "Notes/Inbox"), { recursive: true });
+  const existingReport = await runService(["doctor", "--dry-run", "--env-file", envFile], deps);
+  assert.match(existingReport.output, /\[OK\] KNOWLEDGE_INBOX exists and is a safe directory/);
+
+  writeFileSync(envFile, Object.entries({ ...h.env, KNOWLEDGE_INBOX: "SymParent/MissingChild" }).map(([k, v]) => `${k}=${v}`).join("\n") + "\n", { mode: 0o600 });
+  const symParentReport = await runService(["doctor", "--dry-run", "--env-file", envFile], deps);
+  assert.match(symParentReport.output, /\[FAIL\] KNOWLEDGE_INBOX/);
+});
+
+test("ACP & Pi permissions align on plan-mode deny, mount-gated trust, spoof blocking, and safe capture summaries", async t => {
+  // ACP classification
+  for (const toolName of ["knowledge_overview", "knowledge_links"]) {
+    const c = classifyAcpPermissionToolCall({
+      name: "call_mcp_tool",
+      kind: "execute",
+      title: `MCP Tool ${toolName}`,
+      rawInput: { ServerName: "wanda-brain", ToolName: toolName, Arguments: {} },
+    });
+    assert.equal(c.reason, "brain_read_gated");
+    assert.equal(c.sensitive, false);
+  }
+  const cap = classifyAcpPermissionToolCall({
+    name: "call_mcp_tool",
+    kind: "execute",
+    title: "MCP Tool knowledge_capture",
+    rawInput: { ServerName: "wanda-brain", ToolName: "knowledge_capture", Arguments: { content: "hi" } },
+  });
+  assert.equal(cap.reason, "brain_knowledge_capture");
+  assert.equal(cap.relaxedAutoApprove, true);
+  assert.equal(cap.readOnlySafe, false);
+
+  // ACP SessionManager: read-only auto-approves when bound; capture in strict shows redacted summary without body; plan cancels immediately
+  const h = setup(t, { knowledgeWorkspace: true, permissionPolicy: "strict" });
+  await h.manager.prompt("1", "hold");
+  await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
+  const sessionId = h.manager.snapshot("1").state.activeSessionId!;
+  const opts = [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }];
+  const sendPerm = (rpcId: string, toolName: string, argsObj: Record<string, unknown> = {}) => h.transports[0]!.send({
+    jsonrpc: "2.0",
+    id: "inj-" + rpcId,
+    method: "test/permission",
+    params: {
+      sessionId,
+      rpcId,
+      toolCall: {
+        name: "call_mcp_tool",
+        kind: "execute",
+        title: `MCP Tool ${toolName}`,
+        rawInput: { ServerName: "wanda-brain", ToolName: toolName, Arguments: argsObj },
+      },
+      options: opts,
+    },
+  });
+
+  await sendPerm("p-ov", "knowledge_overview");
+  await until(() => h.sent.find(f => f.id === "p-ov"));
+  assert.deepEqual(h.sent.find(f => f.id === "p-ov")!.result, { outcome: { outcome: "selected", optionId: "allow" } });
+
+  await sendPerm("p-ln", "knowledge_links");
+  await until(() => h.sent.find(f => f.id === "p-ln"));
+  assert.deepEqual(h.sent.find(f => f.id === "p-ln")!.result, { outcome: { outcome: "selected", optionId: "allow" } });
+
+  // Strict capture -> onceOnly approval card with safe summary (mode/title/length, never body, redacts token in title)
+  await sendPerm("p-cap", "knowledge_capture", { mode: "append", title: "My Idea", content: "PRIVATE_CAPTURE_BODY" });
+  await until(() => h.events.some(e => e.kind === "approval" && e.approval.request.rpcId === "p-cap"));
+  const cardEvent = h.events.find(e => e.kind === "approval" && e.approval.request.rpcId === "p-cap")!;
+  assert.equal(cardEvent.kind, "approval");
+  if (cardEvent.kind === "approval") {
+    assert.equal(cardEvent.approval.onceOnly, true);
+    assert.match(cardEvent.approval.text, /mode: append/);
+    assert.match(cardEvent.approval.text, /title: My Idea/);
+    assert.match(cardEvent.approval.text, /contentLength: 20 bytes/);
+    assert.doesNotMatch(cardEvent.approval.text, /PRIVATE_CAPTURE_BODY/);
+  }
+  await sendPerm("p-cap-sec", "knowledge_capture", { mode: "note", title: "ghp_1234567890abcdef1234", content: "ok" });
+  await until(() => h.events.some(e => e.kind === "approval" && e.approval.request.rpcId === "p-cap-sec"));
+  const secCard = h.events.find(e => e.kind === "approval" && e.approval.request.rpcId === "p-cap-sec")!;
+  if (secCard.kind === "approval") {
+    assert.match(secCard.approval.text, /title: \[REDACTED\]/);
+    assert.doesNotMatch(secCard.approval.text, /ghp_1234567890/);
+  }
+  await h.manager.cancel("1");
+
+  // ACP plan mode must immediately cancel knowledge_capture without emitting an approval card
+  const planH = setup(t, { knowledgeWorkspace: true, permissionPolicy: "relaxed" });
+  await planH.manager.setConfig("1", "mode", "plan");
+  await planH.manager.prompt("1", "hold");
+  await until(() => planH.manager.snapshot("1").turn?.currentSegmentText);
+  const planSid = planH.manager.snapshot("1").state.activeSessionId!;
+  await planH.transports[0]!.send({
+    jsonrpc: "2.0",
+    id: "inj-plan-cap",
+    method: "test/permission",
+    params: {
+      sessionId: planSid,
+      rpcId: "p-plan-cap",
+      toolCall: {
+        name: "call_mcp_tool",
+        kind: "execute",
+        title: "MCP Tool knowledge_capture",
+        rawInput: { ServerName: "wanda-brain", ToolName: "knowledge_capture", Arguments: { content: "blocked" } },
+      },
+      options: opts,
+    },
+  });
+  await until(() => planH.sent.find(f => f.id === "p-plan-cap"));
+  assert.deepEqual(planH.sent.find(f => f.id === "p-plan-cap")!.result, { outcome: { outcome: "cancelled" } });
+  assert.equal(planH.events.some(e => e.kind === "approval" && e.approval.request.rpcId === "p-plan-cap"), false);
+  await planH.manager.cancel("1");
+
+  // Pi extension rules bound strictly to mounted WANDA_PI_BRAIN_MCP and KNOWLEDGE_ROOT
+  const runPiCheck = async (
+    env: Record<string, string | undefined>,
+    toolName: string,
+    input: unknown = {},
+  ) => {
+    let handler: ((event: { toolName: string; input: unknown }, ctx: { hasUI: boolean; ui: { select: (title: string, options: string[]) => Promise<string> } }) => Promise<{ block: true; reason: string } | undefined>) | undefined;
+    let promptTitle: string | undefined;
+    let promptOptions: string[] | undefined;
+    wandaPiExtension({
+      on(event, fn) { if (event === "tool_call") handler = fn as typeof handler; },
+      registerCommand() {},
+      registerMcpServer() {},
+    }, env);
+    const res = await handler!({ toolName, input }, {
+      hasUI: true,
+      ui: { select: async (title, options) => { promptTitle = title; promptOptions = options; return "allow_once"; } },
+    });
+    return { res, prompted: promptTitle !== undefined, promptTitle, promptOptions };
+  };
+
+  const mountedWithKnowledge = JSON.stringify({ command: "node", env: { KNOWLEDGE_ROOT: "/vault" } });
+  const mountedNoKnowledge = JSON.stringify({ command: "node", env: {} });
+
+  // Mounted with KNOWLEDGE_ROOT
+  assert.equal((await runPiCheck({ WANDA_PI_APPROVAL_MODE: "plan", WANDA_PI_PERMISSION_POLICY: "strict", WANDA_PI_BRAIN_MCP: mountedWithKnowledge }, "mcp__wanda_brain__knowledge_overview")).prompted, false);
+  assert.equal((await runPiCheck({ WANDA_PI_APPROVAL_MODE: "plan", WANDA_PI_PERMISSION_POLICY: "strict", WANDA_PI_BRAIN_MCP: mountedWithKnowledge }, "mcp__wanda_brain__knowledge_links")).prompted, false);
+  assert.equal((await runPiCheck({ WANDA_PI_APPROVAL_MODE: "plan", WANDA_PI_PERMISSION_POLICY: "relaxed", WANDA_PI_BRAIN_MCP: mountedWithKnowledge }, "mcp__wanda_brain__knowledge_capture")).res?.block, true);
+  assert.equal((await runPiCheck({ WANDA_PI_APPROVAL_MODE: "default", WANDA_PI_PERMISSION_POLICY: "relaxed", WANDA_PI_BRAIN_MCP: mountedWithKnowledge }, "mcp__wanda_brain__knowledge_capture")).prompted, false);
+
+  // Strict capture in Pi prompts once-only with auditable summary (no body) AND decodes cleanly through decodePiDialog
+  const strictPi = await runPiCheck(
+    { WANDA_PI_APPROVAL_MODE: "default", WANDA_PI_PERMISSION_POLICY: "strict", WANDA_PI_BRAIN_MCP: mountedWithKnowledge },
+    "mcp__wanda_brain__knowledge_capture",
+    { mode: "append", title: "Pi Note", content: "SECRET_PI_BODY" },
+  );
+  assert.equal(strictPi.prompted, true);
+  assert.deepEqual(strictPi.promptOptions, ["allow_once", "deny"]);
+  const parsedPiPrompt = JSON.parse(strictPi.promptTitle!.slice(APPROVAL_PREFIX.length));
+  assert.equal(parsedPiPrompt.summary.mode, "append");
+  assert.equal(parsedPiPrompt.summary.title, "Pi Note");
+  assert.equal(parsedPiPrompt.summary.contentLength, "14 bytes");
+  assert.doesNotMatch(strictPi.promptTitle!, /SECRET_PI_BODY/);
+
+  // End-to-end Pi extension -> decodePiDialog -> SessionManager approval card
+  const decoded = decodePiDialog({
+    type: "extension_ui_request",
+    id: "pi-cap-1",
+    method: "select",
+    title: strictPi.promptTitle!,
+    options: strictPi.promptOptions!,
+  }, "pi-s1");
+  assert.ok(decoded && decoded.kind === "permission");
+  assert.deepEqual(decoded.request.toolCall.rawInput, {
+    mode: "append",
+    title: "Pi Note",
+    contentLength: "14 bytes",
+  });
+
+  // Unmounted brain MCP or missing KNOWLEDGE_ROOT must NEVER auto-allow knowledge tools
+  for (const env of [
+    { WANDA_PI_APPROVAL_MODE: "default", WANDA_PI_PERMISSION_POLICY: "relaxed" },
+    { WANDA_PI_APPROVAL_MODE: "default", WANDA_PI_PERMISSION_POLICY: "relaxed", WANDA_PI_BRAIN_MCP: mountedNoKnowledge },
+  ]) {
+    for (const toolName of [
+      "mcp__wanda_brain__knowledge_search",
+      "mcp__wanda_brain__knowledge_overview",
+      "mcp__wanda_brain__knowledge_links",
+      "mcp__wanda_brain__knowledge_capture",
+      "mcp__wanda-brain__knowledge_capture",
+      "mcp__wanda_brain__knowledge_capture_extra",
+    ]) {
+      const r = await runPiCheck(env, toolName, { content: "x" });
+      assert.equal(r.prompted, true, `${toolName} must prompt when unmounted or without KNOWLEDGE_ROOT`);
+      assert.deepEqual(r.promptOptions, ["allow_once", "deny"]);
+    }
+  }
+});
+
+test("cross-cwd skill index keeps 4 KiB legacy budget unbound and expands to 12 KiB only when KNOWLEDGE_ROOT is bound", t => {
+  const h = fixture(t);
+  const project = resolve(h.root, "project");
+  mkdirSync(project);
+  const writeSkill = (root: string, name: string) => {
+    const file = resolve(root, ".agents/skills", name, "SKILL.md");
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `---\nname: ${name}\ndescription: Detailed reusable workflow description for ${name} covering steps, checks and output deliverables across platforms.\n---\n# ${name}\n`);
+  };
+  for (let i = 0; i < 20; i++) writeSkill(h.defaultCwd, `bot-${String(i).padStart(2, "0")}`);
+  const unboundIndex = buildCrossCwdSkillIndex({ ...h.options, knowledgeRoot: undefined }, project);
+  assert.ok(Buffer.byteLength(unboundIndex) <= MAX_SKILL_INDEX_BYTES);
+
+  // With knowledgeRoot bound, 20+ mixed skills fit cleanly without dropping trailing maintenance skills
+  const boundRoot = fixture(t);
+  const boundProject = resolve(boundRoot.root, "project");
+  mkdirSync(boundProject);
+  for (const name of ["a-bot", "b-bot", "c-bot", "d-bot", "skill-manager"]) writeSkill(boundRoot.defaultCwd, name);
+  for (const name of [
+    "create-article", "create-clip", "create-live-script", "create-live-transcript",
+    "create-topic", "create-video", "create-video-lite", "create-x",
+    "crm", "ingest", "lint", "query", "relax", "save", "wealth-planning",
+  ]) writeSkill(boundRoot.knowledgeRoot, name);
+
+  const boundIndex = buildCrossCwdSkillIndex(boundRoot.options, boundProject);
+  assert.ok(Buffer.byteLength(boundIndex) <= MAX_KNOWLEDGE_SKILL_INDEX_BYTES);
+  assert.doesNotMatch(boundIndex, /skills omitted/);
+  for (const mustHave of ["crm [knowledge]", "ingest [knowledge]", "lint [knowledge]", "query [knowledge]", "save [knowledge]"]) {
+    assert.ok(boundIndex.includes(mustHave), `missing ${mustHave}`);
+  }
+});
+
+test("Telegram /note saves directly to inbox, prefers selected quote.text over full reply, supports external quote, and blocks secrets", async t => {
+  const unbound = mockTelegram(t, {}, "normal", { languageCode: "zh" });
+  await unbound.message("/note test");
+  assert.equal(unbound.launches(), 0);
+  const lastUnbound = String(unbound.calls.filter(c => c.method === "sendMessage").at(-1)?.payload.text);
+  assert.equal(lastUnbound, text("zh", "noteNoKnowledge"));
+
+  const bound = mockTelegram(t, {}, "normal", { knowledgeWorkspace: true, languageCode: "zh" });
+  const lastMsg = () => String(bound.calls.filter(c => c.method === "sendMessage").at(-1)?.payload.text);
+
+  await bound.message("/note");
+  assert.equal(lastMsg(), text("zh", "noteUsage"));
+
+  await bound.message("/note 产品灵感 | 把知识库做成通用底座");
+  assert.match(lastMsg(), /已保存到知识库收件箱：Inbox\/.*产品灵感\.md/);
+  assert.equal(bound.launches(), 0);
+
+  await bound.message("/note -a 随手记一条追加");
+  assert.match(lastMsg(), /Inbox\/.*-captures\.md/);
+
+  // Partial selected quote.text must take priority over the full reply_to_message.text
+  await bound.ui.bot.handleUpdate({
+    update_id: 9001,
+    message: {
+      message_id: 9001,
+      date: Math.floor(Date.now() / 1000),
+      chat: { id: 1, type: "private" },
+      from: { id: 1, is_bot: false, first_name: "Owner", language_code: "zh" },
+      text: "/note 精选一句",
+      entities: [{ type: "bot_command", offset: 0, length: 5 }],
+      quote: { text: "只有这一句被选中引用。", position: 0 },
+      reply_to_message: {
+        message_id: 9000,
+        date: Math.floor(Date.now() / 1000),
+        chat: { id: 1, type: "private" },
+        from: { id: 1, is_bot: false, first_name: "Owner" },
+        text: "整段未选中的上下文内容。只有这一句被选中引用。后面还有废话。",
+      },
+    },
+  } as any);
+  const quoteSaved = lastMsg();
+  assert.match(quoteSaved, /已保存到知识库收件箱：Inbox\/.*精选一句\.md/);
+  const quoteRel = quoteSaved.replace(/^已保存到知识库收件箱：/, "").trim();
+  const quoteBody = readFileSync(resolve(bound.config.knowledgeRoot!, quoteRel), "utf8");
+  assert.match(quoteBody, /只有这一句被选中引用/);
+  assert.doesNotMatch(quoteBody, /后面还有废话/);
+
+  // External reply with quote.text and no reply_to_message text
+  await bound.ui.bot.handleUpdate({
+    update_id: 9002,
+    message: {
+      message_id: 9002,
+      date: Math.floor(Date.now() / 1000),
+      chat: { id: 1, type: "private" },
+      from: { id: 1, is_bot: false, first_name: "Owner", language_code: "zh" },
+      text: "/note",
+      entities: [{ type: "bot_command", offset: 0, length: 5 }],
+      quote: { text: "来自外部消息的纯引用文本。", position: 0 },
+    },
+  } as any);
+  const extSaved = lastMsg();
+  assert.match(extSaved, /已保存到知识库收件箱：Inbox\//);
+  const extRel = extSaved.replace(/^已保存到知识库收件箱：/, "").trim();
+  assert.match(readFileSync(resolve(bound.config.knowledgeRoot!, extRel), "utf8"), /来自外部消息的纯引用文本/);
+
+  // Secret rejected
+  await bound.message("/note OPENAI_API_KEY=sk-secret1234567890abcdef");
+  assert.equal(lastMsg(), text("zh", "noteSensitive"));
+  assert.equal(bound.launches(), 0);
+});

@@ -25,7 +25,10 @@ export function decodePiDialog(frame: PiFrame, sessionId: string): PiDialog | un
     if (!data || Object.keys(data).some(k => !["toolName", "summary"].includes(k)) ||
       typeof data.toolName !== "string" || !/^[A-Za-z0-9_.:-]{1,200}$/.test(data.toolName)) return;
     const summary = object(data.summary);
-    if (!summary || Object.entries(summary).some(([k, v]) => !["command", "path", "file_path", "cwd", "url"].includes(k) || typeof v !== "string" || v.length > 500)) return;
+    const allowedSummaryKeys = data.toolName === "mcp__wanda_brain__knowledge_capture"
+      ? ["command", "path", "file_path", "cwd", "url", "mode", "title", "contentLength"]
+      : ["command", "path", "file_path", "cwd", "url"];
+    if (!summary || Object.entries(summary).some(([k, v]) => !allowedSummaryKeys.includes(k) || typeof v !== "string" || v.length > 500)) return;
     const rawInput = Object.fromEntries(Object.entries(summary).map(([k, v]) => [k, clean(v as string, 300)]));
     const kind = ["bash", "powershell"].includes(data.toolName) ? "execute" : ["write", "edit"].includes(data.toolName) ? "edit" : "other";
     return { kind: "permission", choices: frame.options, request: { rpcId: frame.id, sessionId,

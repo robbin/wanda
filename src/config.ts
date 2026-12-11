@@ -7,6 +7,7 @@ import { isProtectedStatePath, protectedStatePaths } from "./bridge/file-safety.
 import { UiError, UiErrorCode, type LocalePreference } from "./i18n.js";
 import { registerSecret } from "./logger.js";
 import { SKILL_NAME_PATTERN } from "./bridge/skills.js";
+import { isValidInboxRelativePath, validateInboxPrefixChain } from "./bridge/knowledge-fs.js";
 import type { PermissionPolicy } from "./backend/permission-policy.js";
 
 export function expandPath(path: string, home = homedir()): string {
@@ -65,6 +66,19 @@ function configuredKnowledgeSkills(value: string, configuredRoot: string): strin
     throw new Error("Invalid KNOWLEDGE_SKILLS (values omitted)");
   return [...new Set(names)];
 }
+function configuredKnowledgeInbox(value: string, configuredRoot: string, knowledgeRoot?: string, stateFile?: string): string | undefined {
+  if (!value) return undefined;
+  if (!configuredRoot) throw new Error("KNOWLEDGE_INBOX requires KNOWLEDGE_ROOT (values omitted)");
+  const cleaned = value.trim().replace(/\/+$/, "");
+  if (!isValidInboxRelativePath(cleaned)) throw new Error("Invalid KNOWLEDGE_INBOX (values omitted)");
+  // When KNOWLEDGE_ROOT normalizes away (same directory as DEFAULT_CWD), drop knowledgeInbox as well
+  // so child MCP processes never receive KNOWLEDGE_INBOX without KNOWLEDGE_ROOT.
+  if (!knowledgeRoot) return undefined;
+  if (stateFile && validateInboxPrefixChain(knowledgeRoot, cleaned, stateFile) === "invalid") {
+    throw new Error("Invalid KNOWLEDGE_INBOX (values omitted)");
+  }
+  return cleaned;
+}
 const envSchema = z.object({
   TOOL_LOOP_GUARD_ENABLED: z.enum(["true", "false"]).default("true"),
   BG_TIMEOUT_SECONDS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(86400)).default(1200),
@@ -85,6 +99,7 @@ const envSchema = z.object({
   DEFAULT_CWD: z.string().default("~/.wanda/workspace"),
   KNOWLEDGE_ROOT: z.string().trim().default(""),
   KNOWLEDGE_SKILLS: z.string().trim().default(""),
+  KNOWLEDGE_INBOX: z.string().trim().default(""),
   STATE_FILE: z.string().default("~/.wanda/state/state.json"),
   ALLOWED_CWD_ROOTS: z.string().default(""),
   AGENT_BACKEND: z.enum(["agy", "pi"]).default("agy"),
@@ -111,7 +126,7 @@ const envSchema = z.object({
   REVIEW_AUTO_MAX_RUNS_PER_DAY: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(24)).default(4),
 });
 const brainEnvSchema = envSchema.pick({
-  DEFAULT_CWD: true, KNOWLEDGE_ROOT: true, KNOWLEDGE_SKILLS: true, STATE_FILE: true, ALLOWED_CWD_ROOTS: true, AGY_BINARY: true,
+  DEFAULT_CWD: true, KNOWLEDGE_ROOT: true, KNOWLEDGE_SKILLS: true, KNOWLEDGE_INBOX: true, STATE_FILE: true, ALLOWED_CWD_ROOTS: true, AGY_BINARY: true,
   HISTORY_ARCHIVE_ENABLED: true, AUTO_SEED_SKILL_MANAGER: true, WANDA_MCP_ENABLED: true,
   AGENT_BACKEND: true, PI_BINARY: true, PI_MODEL: true, PI_THINKING: true,
 }).extend({ ACP_PROXY_SOURCE: z.string().regex(/^[a-zA-Z0-9._-]{1,32}$/).default("paseo") });
@@ -120,6 +135,7 @@ export interface BrainConfig {
   agentBackend?: "agy" | "pi"; piBinary?: string; piModel?: string; piThinking?: Config["piThinking"];
   knowledgeRoot?: string;
   knowledgeSkills?: string[];
+  knowledgeInbox?: string;
   defaultCwd: string; stateFile: string; allowedCwdRoots: string[]; agyBinary: string;
   historyArchiveEnabled: boolean; autoSeedSkillManager: boolean; proxySource: string; mcpEnabled: boolean;
 }
@@ -133,10 +149,12 @@ export function loadBrainConfig(env: NodeJS.ProcessEnv = process.env, home = hom
   validateCwdStateIsolation(defaultCwd, stateFile);
   if (!roots.some(root => within(canonicalPath(defaultCwd), root))) throw new Error("Default cwd is outside allowed roots");
   const knowledgeRoot = configuredKnowledgeRoot(e.KNOWLEDGE_ROOT, defaultCwd, roots, stateFile, home, options.readOnly);
+  const knowledgeInbox = configuredKnowledgeInbox(e.KNOWLEDGE_INBOX, e.KNOWLEDGE_ROOT, knowledgeRoot, stateFile);
   if (!options.readOnly) mkdirSync(defaultCwd, { recursive: true, mode: 0o700 });
   return {
     ...(knowledgeRoot ? { knowledgeRoot } : {}),
     ...(knowledgeSkills !== undefined ? { knowledgeSkills } : {}),
+    ...(knowledgeInbox ? { knowledgeInbox } : {}),
     defaultCwd: options.readOnly && !existsSync(defaultCwd)
       ? canonicalPath(defaultCwd) : validateCwd(defaultCwd, roots, stateFile, home),
     stateFile, allowedCwdRoots: roots, agyBinary: e.AGY_BINARY,
@@ -163,6 +181,7 @@ export interface Config {
   geminiFallbackApiKey?: string; geminiFallbackModel?: string; geminiFallbackEffort?: string;
   knowledgeRoot?: string;
   knowledgeSkills?: string[];
+  knowledgeInbox?: string;
   cronEnabled: boolean; cronMaxConcurrency: number;
   locale: LocalePreference;
   autoSeedSkillManager: boolean;
@@ -192,8 +211,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
   validateCwdStateIsolation(defaultCwd, stateFile);
   if (!roots.some(r => within(canonicalPath(defaultCwd), r))) throw new Error("默认目录不在允许范围内");
   const knowledgeRoot = configuredKnowledgeRoot(e.KNOWLEDGE_ROOT, defaultCwd, roots, stateFile, home, options.readOnly);
+  const knowledgeInbox = configuredKnowledgeInbox(e.KNOWLEDGE_INBOX, e.KNOWLEDGE_ROOT, knowledgeRoot, stateFile);
   if (!options.readOnly) mkdirSync(defaultCwd, { recursive: true, mode: 0o700 });
-  return { ...(knowledgeRoot ? { knowledgeRoot } : {}), ...(knowledgeSkills !== undefined ? { knowledgeSkills } : {}), skillNudgeMinTools: e.SKILL_NUDGE_MIN_TOOLS, mcpEnabled: e.WANDA_MCP_ENABLED === "true", cronEnabled: e.CRON_ENABLED === "true", cronMaxConcurrency: e.CRON_MAX_CONCURRENCY, autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true", historyArchiveEnabled: e.HISTORY_ARCHIVE_ENABLED === "true", contextWarnPercent: e.CONTEXT_WARN_PERCENT, messageBatchMs: e.MESSAGE_BATCH_MS, albumDebounceMs: e.ALBUM_DEBOUNCE_MS, locale: e.BOT_LOCALE, token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids),
+  return { ...(knowledgeRoot ? { knowledgeRoot } : {}), ...(knowledgeSkills !== undefined ? { knowledgeSkills } : {}), ...(knowledgeInbox ? { knowledgeInbox } : {}), skillNudgeMinTools: e.SKILL_NUDGE_MIN_TOOLS, mcpEnabled: e.WANDA_MCP_ENABLED === "true", cronEnabled: e.CRON_ENABLED === "true", cronMaxConcurrency: e.CRON_MAX_CONCURRENCY, autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true", historyArchiveEnabled: e.HISTORY_ARCHIVE_ENABLED === "true", contextWarnPercent: e.CONTEXT_WARN_PERCENT, messageBatchMs: e.MESSAGE_BATCH_MS, albumDebounceMs: e.ALBUM_DEBOUNCE_MS, locale: e.BOT_LOCALE, token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids),
     defaultCwd: options.readOnly && !existsSync(defaultCwd)
       ? canonicalPath(defaultCwd) : validateCwd(defaultCwd, roots, stateFile, home), stateFile,
     allowedCwdRoots: roots, agyBinary: e.AGY_BINARY,

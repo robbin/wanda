@@ -34,18 +34,21 @@ interface PiAPI {
   }): void;
 }
 
-const READ_ONLY_TOOLS = new Set([
+const BASE_READ_ONLY_TOOLS = new Set([
   "read", "grep", "find", "ls",
   // QuickJS sandbox / tool discovery: zero direct OS/FS/network access;
   // every nested tools.<name>() call re-enters tool_call and is checked individually.
   "codemode", "tool_search",
-  "mcp__wanda_brain__memory_read",
-  "mcp__wanda_brain__session_search",
-  "mcp__wanda_brain__knowledge_search",
 ]);
 const WRITE_TOOLS = new Set(["write", "edit"]);
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
+const MEMORY_READ = "mcp__wanda_brain__memory_read";
+const SESSION_SEARCH = "mcp__wanda_brain__session_search";
+const KNOWLEDGE_SEARCH = "mcp__wanda_brain__knowledge_search";
+const KNOWLEDGE_OVERVIEW = "mcp__wanda_brain__knowledge_overview";
+const KNOWLEDGE_LINKS = "mcp__wanda_brain__knowledge_links";
 const MEMORY_WRITE = "mcp__wanda_brain__memory_write";
+const KNOWLEDGE_CAPTURE = "mcp__wanda_brain__knowledge_capture";
 const SPOOFED_BRAIN_MCP_PATTERN = /^mcp__wanda[-_]brain__/i;
 const EXTERNAL_MCP_TOOL_PATTERN = /^mcp__(?!wanda[-_]brain__)[a-z0-9_-]+__[a-z0-9_-]+$/i;
 const SUMMARY_FIELDS = ["command", "path", "file_path", "cwd", "url"] as const;
@@ -116,8 +119,8 @@ function summarizeField(value: string, field: string): string {
   return safe.length > 300 ? safe.slice(0, 299) + "…" : safe;
 }
 
-function summary(input: unknown): Partial<Record<(typeof SUMMARY_FIELDS)[number], string>> {
-  const fields: Partial<Record<(typeof SUMMARY_FIELDS)[number], string>> = {};
+function summary(input: unknown, toolName?: string): Record<string, string> {
+  const fields: Record<string, string> = {};
   if (!isRecord(input)) return fields;
   for (const field of SUMMARY_FIELDS) {
     // Do not invoke getters, stringify objects, or include inherited fields.
@@ -125,6 +128,14 @@ function summary(input: unknown): Partial<Record<(typeof SUMMARY_FIELDS)[number]
     if (descriptor && "value" in descriptor && typeof descriptor.value === "string") {
       fields[field] = summarizeField(descriptor.value, field);
     }
+  }
+  if (toolName === KNOWLEDGE_CAPTURE) {
+    const modeVal = ownString(input, "mode");
+    fields.mode = modeVal === "append" ? "append" : "note";
+    const titleVal = ownString(input, "title");
+    if (titleVal && titleVal.trim()) fields.title = summarizeField(titleVal.trim(), "title").slice(0, 80);
+    const contentVal = ownString(input, "content");
+    if (contentVal !== undefined) fields.contentLength = `${Buffer.byteLength(contentVal)} bytes`;
   }
   return fields;
 }
@@ -134,6 +145,20 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
   let mode: ApprovalMode = isMode(env.WANDA_PI_APPROVAL_MODE) ? env.WANDA_PI_APPROVAL_MODE : "default";
   const policy: PermissionPolicy = isPermissionPolicy(env.WANDA_PI_PERMISSION_POLICY) ? env.WANDA_PI_PERMISSION_POLICY : "relaxed";
   const isolated = env.WANDA_PI_ISOLATED === "1";
+  const config = brainConfig(env.WANDA_PI_BRAIN_MCP);
+  const brainReadTools = new Set<string>();
+  const brainWriteTools = new Set<string>();
+  if (config) {
+    brainReadTools.add(MEMORY_READ);
+    brainWriteTools.add(MEMORY_WRITE);
+    if (config.env?.HISTORY_ARCHIVE_ENABLED !== "false") brainReadTools.add(SESSION_SEARCH);
+    if (config.env?.KNOWLEDGE_ROOT) {
+      brainReadTools.add(KNOWLEDGE_SEARCH);
+      brainReadTools.add(KNOWLEDGE_OVERVIEW);
+      brainReadTools.add(KNOWLEDGE_LINKS);
+      brainWriteTools.add(KNOWLEDGE_CAPTURE);
+    }
+  }
   const sessionAllowed = new Set<string>();
   let consecutiveDenies = 0;
   let revision = 0;
@@ -169,9 +194,10 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
       return { block: true, reason: "Denied in unattended isolated task." };
     }
     if (mode === "auto") return;
-    const isExactBrainRead = READ_ONLY_TOOLS.has(event.toolName);
-    const isSpoofedBrainMcp = SPOOFED_BRAIN_MCP_PATTERN.test(event.toolName) && !isExactBrainRead && event.toolName !== MEMORY_WRITE;
-    let onceOnly = event.toolName === MEMORY_WRITE || event.toolName === "memory_write" || isSpoofedBrainMcp;
+    const isExactBrainRead = BASE_READ_ONLY_TOOLS.has(event.toolName) || brainReadTools.has(event.toolName);
+    const isBrainWrite = brainWriteTools.has(event.toolName);
+    const isSpoofedBrainMcp = SPOOFED_BRAIN_MCP_PATTERN.test(event.toolName) && !isExactBrainRead && !isBrainWrite;
+    let onceOnly = isBrainWrite || event.toolName === "memory_write" || event.toolName === "knowledge_capture" || isSpoofedBrainMcp;
     const relaxedActive = policy === "relaxed" && mode !== "plan";
     if (isExactBrainRead) {
       const target = ownString(event.input, "path") ?? ownString(event.input, "file_path");
@@ -189,7 +215,7 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
       const sensitive = isSensitiveCommand(command);
       if (sensitive) onceOnly = true;
       else if (relaxedActive) return;
-    } else if (event.toolName === MEMORY_WRITE) {
+    } else if (isBrainWrite) {
       if (relaxedActive) return;
     } else if (EXTERNAL_MCP_TOOL_PATTERN.test(event.toolName)) {
       if (relaxedActive) return;
@@ -199,7 +225,7 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
     const requestedRevision = revision;
     try {
       const choice = await ctx.ui.select(
-        APPROVAL_PREFIX + JSON.stringify({ toolName: event.toolName, summary: summary(event.input) }),
+        APPROVAL_PREFIX + JSON.stringify({ toolName: event.toolName, summary: summary(event.input, event.toolName) }),
         onceOnly ? ["allow_once", "deny"] : ["allow_once", "allow_session", "deny"],
       );
       // A response from an old mode/session must neither execute nor seed a grant.
@@ -218,7 +244,6 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
     } catch { return deny(false); }
   });
 
-  const config = brainConfig(env.WANDA_PI_BRAIN_MCP);
   if (config) pi.registerMcpServer("wanda-brain", {
     ...config,
     exposure: "direct",

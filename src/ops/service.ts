@@ -8,6 +8,7 @@ import { parseEnv } from "node:util";
 import { canonicalPath, loadBrainConfig, loadConfig, type Config } from "../config.js";
 import { LOG_EVENT_SET } from "../logger.js";
 import { checkBuiltinSkillManager, type BuiltinSkillManagerStatus } from "../bridge/skills.js";
+import { validateInboxPrefixChain } from "../bridge/knowledge-fs.js";
 import { checkAgyVersion } from "../index.js";
 import { checkPiVersion } from "../backend/pi-version.js";
 import { validateGeminiApiProfile } from "../acp/gemini-profile.js";
@@ -429,6 +430,19 @@ export async function runService(args: string[], deps = createDependencies()): P
         let valid = false;
         try { valid = !!c && deps.fs.statSync(c.knowledgeRoot ?? c.defaultCwd).isDirectory(); } catch { /* Missing is FAIL, never mkdir. */ }
         report(valid ? "OK" : "FAIL", "KNOWLEDGE_ROOT exists, is a directory and passes isolation checks");
+        if (parsed?.KNOWLEDGE_INBOX?.trim()) {
+          const inboxStatus = c?.knowledgeRoot && c.knowledgeInbox
+            ? validateInboxPrefixChain(c.knowledgeRoot, c.knowledgeInbox, c.stateFile, deps.fs)
+            : c && !c.knowledgeRoot ? "missing" : "invalid";
+          if (c && !c.knowledgeRoot) {
+            report("OK", "KNOWLEDGE_INBOX ignored in same-directory mode (KNOWLEDGE_ROOT equals DEFAULT_CWD)");
+          } else {
+            report(inboxStatus === "invalid" ? "FAIL" : "OK",
+              inboxStatus === "exists" ? "KNOWLEDGE_INBOX exists and is a safe directory"
+                : inboxStatus === "missing" ? "KNOWLEDGE_INBOX valid (will be created on first capture)"
+                  : "KNOWLEDGE_INBOX prefix chain is invalid or contains a symlink/non-directory");
+          }
+        }
       }
       if (c) {
         inspectGuard(c);

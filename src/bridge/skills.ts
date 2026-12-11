@@ -17,6 +17,7 @@ export const MAX_SKILL_FILE_BYTES = 128 * 1024;
 export const MAX_SKILLS_LIST = 50;
 export const MAX_SKILL_INDEX_SKILLS = 30;
 export const MAX_SKILL_INDEX_BYTES = 4 * 1024;
+export const MAX_KNOWLEDGE_SKILL_INDEX_BYTES = 12 * 1024;
 export type SkillOptions = MemoryOptions;
 export const LEGACY_BUILTIN_SKILL_MANAGER_HASHES = new Set([
   // SHA-256 of normalized v1 BUILTIN_SKILL_MANAGER_MD (before in-place correction & dedup rules).
@@ -349,13 +350,14 @@ export function buildCrossCwdSkillIndex(options: SkillOptions, sessionCwd?: stri
       cwd !== canonicalPath(skill.source === "knowledge" ? options.knowledgeRoot! : options.defaultCwd));
     const lines: string[] = [];
     const note = (count: number) => `[… ${count}${truncatedList ? "+" : ""} skills omitted]`;
+    const byteBudget = options.knowledgeRoot ? MAX_KNOWLEDGE_SKILL_INDEX_BYTES : MAX_SKILL_INDEX_BYTES;
     for (const skill of usable.slice(0, MAX_SKILL_INDEX_SKILLS)) {
       // Paths with embedded line/control characters cannot form a trustworthy single-line index.
       if (cleanMemoryText(skill.filePath).replace(/\s+/gu, " ") !== skill.filePath) break;
       const line = `- ${skill.name}${options.knowledgeRoot ? ` [${skill.source}]` : ""}: ${skillDescription(skill.description) || "No description"} (${skill.filePath})`;
       const remaining = usable.length - lines.length - 1;
       const candidate = [...lines, line, ...(remaining || truncatedList ? [note(remaining)] : [])].join("\n");
-      if (Buffer.byteLength(candidate) > MAX_SKILL_INDEX_BYTES) break;
+      if (Buffer.byteLength(candidate) > byteBudget) break;
       lines.push(line);
     }
     const omitted = usable.length - lines.length;

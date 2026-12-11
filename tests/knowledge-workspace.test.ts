@@ -7,7 +7,7 @@ import { loadBrainConfig, loadConfig } from "../src/config.js";
 import { UiError, UiErrorCode, t as text } from "../src/i18n.js";
 import { buildSessionInstructions } from "../src/bridge/instructions.js";
 import { buildCrossCwdSkillIndex, listBotSkills, readBotSkill, seedSkillManager,
-  MAX_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_SKILLS, MAX_SKILLS_LIST, type SkillOptions } from "../src/bridge/skills.js";
+  MAX_KNOWLEDGE_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_SKILLS, MAX_SKILLS_LIST, type SkillOptions } from "../src/bridge/skills.js";
 import { extractSkillNamesFromToolUpdate, readSkillUsage } from "../src/bridge/skill-usage.js";
 import { auditBotSkills } from "../src/bridge/skill-audit.js";
 import { SkillProposalService, skillProposalDigest } from "../src/bridge/skill-proposals.js";
@@ -229,7 +229,7 @@ test("cross-cwd indexes cover only non-native roots with shared count/byte budge
   assert.equal(buildCrossCwdSkillIndex({ ...h.options, knowledgeRoot: undefined }, h.defaultCwd), "");
   for (let i = 0; i < 35; i++) skill(i < 10 ? h.defaultCwd : h.knowledgeRoot, `skill-${i}`, undefined, "Short description");
   const index = buildCrossCwdSkillIndex(h.options, h.project);
-  assert.ok(Buffer.byteLength(index) <= MAX_SKILL_INDEX_BYTES);
+  assert.ok(Buffer.byteLength(index) <= MAX_KNOWLEDGE_SKILL_INDEX_BYTES);
   assert.ok(index.split("\n").filter(l => l.startsWith("- ")).length <= MAX_SKILL_INDEX_SKILLS);
   assert.match(index, /skills omitted/); assert.match(index, /\[bot\]/); assert.match(index, /\[knowledge\]/);
 });

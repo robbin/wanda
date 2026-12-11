@@ -24,7 +24,13 @@ const otherTools = ["unknown", "memory_read",
   "mcp__wanda-brain__memory_read", "Read", "read_file", "write_file", "mcp__wanda_brain__memory_write"];
 const allTools = [...readTools, ...writeTools, ...shellTools, ...otherTools];
 
+const DEFAULT_BRAIN_MCP = JSON.stringify({
+  command: "node",
+  args: ["brain.mjs"],
+  env: { HISTORY_ARCHIVE_ENABLED: "true", KNOWLEDGE_ROOT: "/vault" },
+});
 function harness(env: Record<string, string | undefined> = {}) {
+  const effectiveEnv = "WANDA_PI_BRAIN_MCP" in env ? env : { WANDA_PI_BRAIN_MCP: DEFAULT_BRAIN_MCP, ...env };
   const handlers = new Map<string, ToolHandler | Handler>();
   const commands = new Map<string, Parameters<API["registerCommand"]>[1]>();
   const servers: { name: string; config: Parameters<API["registerMcpServer"]>[1] }[] = [];
@@ -35,7 +41,7 @@ function harness(env: Record<string, string | undefined> = {}) {
     registerCommand(name, command) { commands.set(name, command); },
     registerMcpServer(name, config) { servers.push({ name, config }); },
   };
-  extension(api, env);
+  extension(api, effectiveEnv);
   return {
     prompts, servers, commands,
     choose(value: Choice) { choice = value; },
