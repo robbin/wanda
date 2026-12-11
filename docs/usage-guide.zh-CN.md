@@ -51,8 +51,8 @@
 ### 1. 用 `/review run` 提炼长期记忆
 
 - 阶段性或每几天运行一次 `/review run`（或在终端运行 `wanda review run`，也可按需开启 `REVIEW_AUTO_ENABLED=true` 定期只读扫描）。
-- Wanda 会拉起隔离的只读会话，仅审视新增交互历史，生成结构化的 `MEMORY.md` 变更提案——既提炼新产生的稳定事实、偏好与关键决策，也会主动识别已经过期或完结的阶段性条目并建议清理。
-- 你只需在 Telegram 卡片上审阅后一键批准或拒绝，既持续丰富记忆，又让 `MEMORY.md` 长期保持在 16 KiB 以内的高信噪比状态。
+- Wanda 会拉起隔离的只读会话，仅审视新增交互历史，同时面向 `MEMORY.md` 与符合条件的未锁定 `memory/<topic>.md` 主题笔记生成结构化提案——自动将项目／领域级事实分流到对应主题、对过期 `· until YYYY-MM-DD` 条目执行零模型清理扫描，并提出精准的 `patch`／`remove` 清理建议（日常对话中存在已登记未锁定主题时，产出关键项目决策或踩坑后 Bot 也会附一句克制轻提醒，经你确认后写入）。
+- 你只需在 Telegram 卡片上审阅后一键批准或拒绝，落盘前自动在 `state/memory-backups/` 留存纯文本改前快照，让 `MEMORY.md` 与各份主题笔记长期保持在各自 16 KiB 以内的高信噪比状态（详见 [记忆架构指南](./memory-architecture.zh-CN.md)）。
 
 ### 2. 用 `/skills draft` 与 `/skills audit` 打磨专属技能
 

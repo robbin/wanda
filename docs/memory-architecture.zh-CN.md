@@ -73,7 +73,7 @@ locked: false
 ## 四、主题记忆何时写入、更新、锁定与删除？
 
 - 创建与更新：
-  - 对话内协作写入与主动轻提醒：在聊天中直接告诉 Bot“把这条记进 `wanda` 项目记忆”，Bot 调用 `memory_read({ topic: "wanda" })` 与 `memory_write({ topic: "wanda", expectedVersion, ... })` 精确写入；当存在已登记主题且某回合产出关键项目决策或踩坑时，Bot 还会在回复末尾附一句克制的轻提醒询问是否记入对应 `memory/<topic>.md`（普通日常保持静默，绝不未经确认暗中写盘）。
+  - 对话内协作写入与主动轻提醒：在聊天中直接告诉 Bot“把这条记进 `wanda` 项目记忆”，Bot 调用 `memory_read({ topic: "wanda" })` 与 `memory_write({ topic: "wanda", expectedVersion, ... })` 精确写入；当存在已登记的未锁定主题且某回合产出关键项目决策或踩坑时，Bot 还会在回复末尾附一句克制的轻提醒询问是否记入对应 `memory/<topic>.md`（普通日常保持静默、跳过 `[locked]` 主题、绝不未经确认暗中写盘）。
   - `/review` 增量复盘与审批落盘：运行 `/review run`（或自动复盘）时，模型会看到现有未锁定主题笔记，自动把项目／领域相关的稳定事实、更新或清理分流为带 `topic` 标记的待审提案，同时对未锁定主题正文执行零模型 `· until YYYY-MM-DD` 过期扫描；提案经你在 Telegram 卡片或 CLI 批准后落盘并自动留存改前备份（锁定主题与未知 slug 一律拒绝）。
   - 命令行与手动编辑：支持 `wanda memory write '<JSON>' --topic <slug>` 或任意编辑器直接修改。
 - 过期停用：frontmatter 中的 `until: YYYY-MM-DD` 过期后自动停止 L2 预载并在 L1 标出 `expired`；正文中的阶段性行尾 `· until YYYY-MM-DD` 条目还会由 `/review` 零模型扫描产出删除提案供你审批，但绝不会静默删除整份主题文件。
