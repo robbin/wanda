@@ -91,15 +91,15 @@ export type KnowledgeHealthResult = { kind: "error"; error: string; message: str
 };
 
 export const KNOWLEDGE_HEALTH_LIMITS = {
-  files: 3000,
-  entries: 9000,
+  files: 10000,
+  entries: 20000,
   depth: 12,
   defaultMaxBytes: 512 * 1024,
   minMaxBytes: 65536,
   maxMaxBytes: 20 * 1024 * 1024,
   readBytes: 12 * 1024 * 1024,
   milliseconds: 6000,
-  rgBytes: 4 * 1024 * 1024,
+  rgBytes: 8 * 1024 * 1024,
   responseBytes: 10 * 1024,
   defaultStaleDays: 90,
   defaultLimitPerCheck: 15,

@@ -715,7 +715,7 @@ for (const rgMode of (HOST_HAS_RG ? ["rg", "node"] as const : ["node"] as const)
     writeNote(
       h.knowledgeRoot,
       "Area/Hub.md",
-      "---\ntitle: \"Hub: It's [WIP]\"\n标题: 中心页\ntags: [core, ]\ndescription: |\n  - dash in block scalar\n  key: colon in block scalar\n---\nLinks to [[Target]] and [Part 2](./Part%202.md).\n```\n[[not-a-broken-link]]\n```\n",
+      "---\ntitle: \"Hub: It's [WIP]\"\n标题: 中心页\ntags: [core, ]\ndescription: |\n  - dash in block scalar\n  key: colon in block scalar\n---\nLinks to [[Target]] and [Part 2](./Part%202.md).\n| Col |\n| --- |\n| [[Other/Target\\|Escaped Alias]] |\n```\n[[not-a-broken-link]]\n```\n",
     );
     writeNote(h.knowledgeRoot, "Area/Part 2.md", "---\ntitle: Part 2\ntags: []\n---\nNormal numbered note.\n\n---\nHorizontal rule prose\n---\n");
     writeNote(h.knowledgeRoot, "Other/Target.md", "# Target\nReferenced from Hub.\n");
@@ -904,6 +904,9 @@ test("knowledge_health marks orphans and broken_links incomplete on budget/skipp
     assert.equal(capped.truncated.orphans, true);
     assert.ok(Buffer.byteLength(JSON.stringify(capped)) <= 240);
   }
+
+  const parsedEscaped = extractMarkdownLinks("| [[CRM/Contacts/Alice\\|Alice]] | [[Sub/Note#H1\\|Label]] |");
+  assert.deepEqual(parsedEscaped.links.map(l => l.target), ["CRM/Contacts/Alice", "Sub/Note"]);
 
   // Input validation & unsafe scope rejection
   assert.equal(knowledgeHealth({ ...h.options, knowledgeRoot: undefined }, {}).kind, "error");

@@ -606,7 +606,7 @@ export function extractMarkdownLinks(raw: string, expired?: () => boolean): { li
       }
       if (foundClose) {
         const inner = raw.slice(innerStart, j);
-        const beforePipe = inner.split("|")[0]!.trim();
+        const beforePipe = inner.split(/\\?\|/)[0]!.trim();
         const target = beforePipe.split("#")[0]!.trim();
         if (target) {
           links.push({
