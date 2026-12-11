@@ -1,6 +1,6 @@
-import { randomBytes } from "node:crypto";
 import type { FrontendProvider } from "../bridge/state-store.js";
 import { redactSecrets } from "../logger.js";
+import { CardActionStore } from "./action-store.js";
 
 export type ProviderActionKind = "api" | "retry" | "sub" | "keep";
 export interface ProviderAction {
@@ -17,38 +17,29 @@ export const MAX_PROVIDER_ACTIONS = 64;
 
 /** Message-bound one-shot decisions. Consume all siblings before any asynchronous work. */
 export class ProviderActions {
-  private readonly actions = new Map<string, ProviderAction>();
-  constructor(private readonly now = Date.now) {}
+  private readonly store: CardActionStore<ProviderAction>;
+  constructor(now = Date.now) {
+    this.store = new CardActionStore<ProviderAction>(MAX_PROVIDER_ACTIONS, PROVIDER_ACTION_TTL, 8, now);
+  }
   add(action: Omit<ProviderAction, "expires">): string {
-    this.prune();
-    while (this.actions.size >= MAX_PROVIDER_ACTIONS) {
-      const first = this.actions.values().next().value!;
-      this.clear(first.chatKey, first.messageId);
-    }
-    let token: string;
-    do { token = randomBytes(8).toString("hex"); } while (this.actions.has(token));
-    this.actions.set(token, { ...action, expires: this.now() + PROVIDER_ACTION_TTL });
+    const token = this.store.add(action, { evictMessage: true });
     return `pv:${action.kind}:${token}`;
   }
   consume(data: string, chatKey: string, messageId: number | undefined): ProviderAction | undefined {
-    this.prune();
+    this.store.prune();
     const match = /^pv:(api|retry|sub|keep):([a-f0-9]{16})$/.exec(data);
-    const action = match ? this.actions.get(match[2]!) : undefined;
-    if (!action || action.kind !== match![1] || action.chatKey !== chatKey || action.messageId !== messageId) return;
-    this.clear(chatKey, messageId);
-    return action;
+    if (!match) return;
+    return this.store.consume(match[2]!, chatKey, messageId, {
+      consumeMessage: true,
+      match: action => action.kind === match[1],
+    });
   }
   clear(chatKey?: string, messageId?: number): ProviderAction[] {
-    const removed: ProviderAction[] = [];
-    for (const [token, action] of this.actions) {
-      if (chatKey !== undefined && action.chatKey !== chatKey || messageId !== undefined && action.messageId !== messageId) continue;
-      this.actions.delete(token); removed.push(action);
-    }
-    return removed;
+    return this.store.deleteMatching(action =>
+      (chatKey === undefined || action.chatKey === chatKey) &&
+      (messageId === undefined || action.messageId === messageId));
   }
-  prune(): void {
-    for (const [token, action] of this.actions) if (action.expires <= this.now()) this.actions.delete(token);
-  }
+  prune(): void { this.store.prune(); }
 }
 
 export function parseProviderArgument(value: string): FrontendProvider | undefined {

@@ -1,16 +1,16 @@
 import { InlineKeyboard, type Context } from "grammy";
 import { resolve } from "node:path";
-import { randomBytes } from "node:crypto";
 import { SkillProposalService, MAX_SKILL_PROPOSALS_PER_TURN, skillProposalHasUnsafeControl, type SkillProposal, type SkillProposalResult } from "../bridge/skills/proposals.js";
 import { formatSkillLedgerSummary, formatSkillLedgerDetails, formatSkillProposalDetails, formatSkillProposalSummary } from "../bridge/skills/proposal-format.js";
 import { auditBotSkills, formatSkillAuditReport } from "../bridge/skills/audit.js";
 import { readSkillUsage } from "../bridge/skills/usage.js";
 import { listBotSkills, readBotSkill, skillDescription } from "../bridge/skills/skills.js";
-import { isThreadNotFoundError, parseChatKey } from "./topics.js";
+import { parseChatKey } from "./topics.js";
 import type { BridgeEvent } from "../bridge/session/manager.js";
 import { log, redactSecrets } from "../logger.js";
 import { checkAbort, splitText, splitPlainText, renderTables } from "./formatter.js";
 import { t, resolveLocale, cleanSkillFocus, skillDraftPrompt, skillUsePrompt, type Locale, type MessageKey } from "../i18n.js";
+import { CardActionStore, clearCardButtons } from "./action-store.js";
 import { MEMORY_TTL, MENU_TTL, type SkillFlight, type TelegramUiHost } from "./ui-host.js";
 
 interface SkillAction { chatKey: string; messageId: number; proposalId: string; digest: string; expires: number }
@@ -35,11 +35,11 @@ export interface SkillsUiDependencies {
 
 export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies) {
   const { skillProposals } = deps;
-  const skillNudgeActions = new Map<string, SkillNudgeAction>();
-  const skillActions = new Map<string, SkillAction>();
-  const skillShowActions = new Map<string, SkillShowAction>();
-  const skillHistoryShowActions = new Map<string, { chatKey: string; messageId: number; entryId: string; expires: number }>();
-  const skillHistoryActions = new Map<string, { chatKey: string; messageId: number; entryId: string; digest: string; expires: number }>();
+  const skillNudgeActions = new CardActionStore<SkillNudgeAction>(64, MEMORY_TTL);
+  const skillActions = new CardActionStore<SkillAction>(MAX_SKILL_ACTIONS, MENU_TTL);
+  const skillShowActions = new CardActionStore<SkillShowAction>(MAX_SKILL_SHOW_ACTIONS, MENU_TTL);
+  const skillHistoryShowActions = new CardActionStore<{ chatKey: string; messageId: number; entryId: string; expires: number }>(MAX_SKILL_HISTORY_SHOW_ACTIONS, MENU_TTL);
+  const skillHistoryActions = new CardActionStore<{ chatKey: string; messageId: number; entryId: string; digest: string; expires: number }>(MAX_SKILL_HISTORY_ACTIONS, MENU_TTL);
   const skillMenus = new Map<string, SkillMenu>();
   const inFlightSkillSends = new Set<SkillFlight>();
 
@@ -54,20 +54,20 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
 
   const prune = () => {
     const now = Date.now();
-    for (const [token, action] of skillNudgeActions) if (action.expires <= now) skillNudgeActions.delete(token);
-    for (const [token, action] of skillActions) if (action.expires <= now) skillActions.delete(token);
-    for (const [token, action] of skillShowActions) if (action.expires <= now) skillShowActions.delete(token);
-    for (const [token, action] of skillHistoryShowActions) if (action.expires <= now) skillHistoryShowActions.delete(token);
-    for (const [token, action] of skillHistoryActions) if (action.expires <= now) skillHistoryActions.delete(token);
+    skillNudgeActions.prune();
+    skillActions.prune();
+    skillShowActions.prune();
+    skillHistoryShowActions.prune();
+    skillHistoryActions.prune();
     for (const [chatKey, menu] of skillMenus) if (menu.expires <= now) skillMenus.delete(chatKey);
   };
   const clearChat = (chatKey: string) => {
-    for (const [token, action] of skillNudgeActions) if (action.chatKey === chatKey) skillNudgeActions.delete(token);
+    skillNudgeActions.deleteChat(chatKey);
     for (const entry of inFlightSkillSends) if (entry.chatKey === chatKey) entry.invalidated = true;
-    for (const [token, action] of skillActions) if (action.chatKey === chatKey) skillActions.delete(token);
-    for (const [token, action] of skillShowActions) if (action.chatKey === chatKey) skillShowActions.delete(token);
-    for (const [token, action] of skillHistoryShowActions) if (action.chatKey === chatKey) skillHistoryShowActions.delete(token);
-    for (const [token, action] of skillHistoryActions) if (action.chatKey === chatKey) skillHistoryActions.delete(token);
+    skillActions.deleteChat(chatKey);
+    skillShowActions.deleteChat(chatKey);
+    skillHistoryShowActions.deleteChat(chatKey);
+    skillHistoryActions.deleteChat(chatKey);
     skillMenus.delete(chatKey);
   };
   const clearNudges = () => {
@@ -122,12 +122,11 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
       // across plain-text chunks without rewriting Markdown. The button binds only after all sends succeed.
       const details = formatSkillProposalDetails(p, locale, { commandPrefix: "/skills", telegramHint: true, actionable });
       prune();
-      let token: string; do { token = randomBytes(8).toString("hex"); } while (skillActions.has(token));
+      const token = skillActions.reserveToken();
       const keyboard = actionable ? new InlineKeyboard().text(t(locale, "skillProposalApproveButton"), "sp:a:" + token).text(t(locale, "reviewRejectButton"), "sp:r:" + token) : undefined;
       const messageId = await sendSkillChunks(flight, (readOnly ? t(locale, "skillProposalReadOnly") + "\n\n" : "") + details, keyboard);
       if (messageId !== undefined && actionable && isFlightLive(flight)) {
-        prune(); if (skillActions.size >= MAX_SKILL_ACTIONS) skillActions.delete(skillActions.keys().next().value!);
-        skillActions.set(token, { chatKey, messageId, proposalId: p.proposalId, digest: p.digest, expires: Date.now() + MENU_TTL });
+        skillActions.remember(token, { chatKey, messageId, proposalId: p.proposalId, digest: p.digest });
       }
     } finally { if (!parentFlight) inFlightSkillSends.delete(flight); }
   };
@@ -144,8 +143,10 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
       prune();
       const pendingTokens: Array<{ token: string; proposalId: string; digest: string }> = [];
       const keyboard = shown.length ? new InlineKeyboard() : undefined;
+      const reservedShow = new Set<string>();
       shown.forEach((p, index) => {
-        let token: string; do { token = randomBytes(8).toString("hex"); } while (skillShowActions.has(token) || pendingTokens.some(item => item.token === token));
+        const token = skillShowActions.reserveToken(reservedShow);
+        reservedShow.add(token);
         pendingTokens.push({ token, proposalId: p.proposalId, digest: p.digest });
         keyboard!.text(t(locale, "reviewShowButton", { number: index + 1 }), "sp:s:" + token);
         if (index % 2 === 1 && index < shown.length - 1) keyboard!.row();
@@ -163,8 +164,7 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
       if (!shown.length) { skillMenus.delete(chatKey); return; }
       const expires = Date.now() + MENU_TTL;
       for (const item of pendingTokens) {
-        if (skillShowActions.size >= MAX_SKILL_SHOW_ACTIONS) skillShowActions.delete(skillShowActions.keys().next().value!);
-        skillShowActions.set(item.token, { chatKey, messageId, proposalId: item.proposalId, digest: item.digest, expires });
+        skillShowActions.remember(item.token, { chatKey, messageId, proposalId: item.proposalId, digest: item.digest }, { expiresAt: expires });
       }
       skillMenus.delete(chatKey);
       while (skillMenus.size >= MAX_SKILL_MENUS) skillMenus.delete(skillMenus.keys().next().value!);
@@ -206,8 +206,7 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
         await host.ordered(e.chatKey, async () => {
           if (!live()) return;
           prune();
-          let token: string;
-          do { token = randomBytes(8).toString("hex"); } while (skillNudgeActions.has(token));
+          const token = skillNudgeActions.reserveToken();
           const text = host.tr(e.chatKey, e.reason === "skill_friction" ? "skillNudgeFriction" :
             e.reason === "complex_recovery" ? "skillNudgeRecovery" : "skillNudgeWorkflow",
             { name: e.skillName ?? "", completed: e.completedTools, failed: e.failedTools });
@@ -216,14 +215,10 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
           const message = await host.send(e.chatKey, text, keyboard);
           if (!live()) {
             // Even an invalidated in-flight card must not leave actionable buttons.
-            try { await host.bot.api.editMessageReplyMarkup(parseChatKey(e.chatKey).chatId, message.message_id, { reply_markup: { inline_keyboard: [] } }); }
-            catch (error) { host.deliveryError(error); }
+            await clearCardButtons(host, e.chatKey, message.message_id);
             return;
           }
-          prune();
-          if (skillNudgeActions.size >= 64) skillNudgeActions.delete(skillNudgeActions.keys().next().value!);
-          skillNudgeActions.set(token, { chatKey: e.chatKey, sessionId: e.sessionId, messageId: message.message_id,
-            skillName: e.skillName, expires: Date.now() + MEMORY_TTL });
+          skillNudgeActions.remember(token, { chatKey: e.chatKey, sessionId: e.sessionId, messageId: message.message_id, skillName: e.skillName });
         });
       } finally { inFlightSkillSends.delete(flight); }
     });
@@ -261,8 +256,10 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
           const entries = result.entries ?? [], shown = entries.slice(0, 10);
           const pending: Array<{ token: string; entryId: string }> = [];
           const keyboard = shown.length ? new InlineKeyboard() : undefined;
+          const reservedHist = new Set<string>();
           shown.forEach((entry, index) => {
-            let token: string; do { token = randomBytes(8).toString("hex"); } while (skillHistoryShowActions.has(token) || pending.some(item => item.token === token));
+            const token = skillHistoryShowActions.reserveToken(reservedHist);
+            reservedHist.add(token);
             pending.push({ token, entryId: entry.entryId });
             keyboard!.text(t(locale, "reviewShowButton", { number: index + 1 }), "sh:s:" + token);
             if (index % 2 === 1 && index < shown.length - 1) keyboard!.row();
@@ -275,8 +272,7 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
           if (messageId === undefined || !isFlightLive(flight)) return;
           prune();
           for (const item of pending) {
-            if (skillHistoryShowActions.size >= MAX_SKILL_HISTORY_SHOW_ACTIONS) skillHistoryShowActions.delete(skillHistoryShowActions.keys().next().value!);
-            skillHistoryShowActions.set(item.token, { chatKey, messageId, entryId: item.entryId, expires: Date.now() + MENU_TTL });
+            skillHistoryShowActions.remember(item.token, { chatKey, messageId, entryId: item.entryId });
           }
         } finally { inFlightSkillSends.delete(flight); }
         return;
@@ -366,14 +362,12 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
   const handleCallback = (ctx: Context, data: string, chatKey: string, ack: (text: string) => Promise<unknown>): Promise<void> | undefined => {
     const nudge = /^sn:([dx]):([a-f0-9]{16})$/.exec(data);
     if (nudge) return (async () => {
-      const token = nudge[2]!, action = skillNudgeActions.get(token);
+      // Look up & consume before pruning so an expired bound card still clears its buttons cleanly.
+      const action = skillNudgeActions.consume(nudge[2]!, chatKey, ctx.callbackQuery!.message?.message_id, { allowExpired: true });
       prune();
-      if (!action || action.chatKey !== chatKey || action.messageId !== ctx.callbackQuery!.message?.message_id) {
-        await ack(host.ct(ctx, "skillNudgeExpired")); return;
-      }
-      skillNudgeActions.delete(token); // Consume both choices synchronously before any await.
-      try { await host.bot.api.editMessageReplyMarkup(parseChatKey(chatKey).chatId, action.messageId, { reply_markup: { inline_keyboard: [] } }); }
-      catch (error) { host.deliveryError(error); if (isThreadNotFoundError(error)) return; }
+      if (!action) { await ack(host.ct(ctx, "skillNudgeExpired")); return; }
+      const { threadNotFound } = await clearCardButtons(host, chatKey, action.messageId);
+      if (threadNotFound) return;
       const live = () => {
         const { state } = host.manager.snapshot(chatKey);
         return !host.shutdownSignal.aborted && !host.isTopicDeleted(chatKey) && action.expires > Date.now() &&
@@ -398,9 +392,9 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
     if (data.startsWith("sn:")) return (async () => { await ack(host.ct(ctx, "skillNudgeExpired")); })();
     const historyShow = /^sh:s:([a-f0-9]{16})$/.exec(data);
     if (historyShow) return (async () => {
-      prune(); const token = historyShow[1]!, action = skillHistoryShowActions.get(token);
-      if (!action || action.chatKey !== chatKey || action.messageId !== ctx.callbackQuery!.message?.message_id) { await ack(host.ct(ctx, "skillLedgerExpired")); return; }
-      skillHistoryShowActions.delete(token);
+      prune();
+      const action = skillHistoryShowActions.consume(historyShow[1]!, chatKey, ctx.callbackQuery!.message?.message_id);
+      if (!action) { await ack(host.ct(ctx, "skillLedgerExpired")); return; }
       const result = skillProposals.showHistory?.(action.entryId);
       if (!result || result.kind === "error") { await ack(host.ct(ctx, result ? skillLedgerErrorKey(result) : "skillLedgerFailed")); return; }
       const entry = result.entry;
@@ -412,22 +406,20 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
         if (result.readOnly) log("skill_ledger_state_invalid");
         const actionable = !!entry.canRollback && !result.readOnly;
         const details = formatSkillLedgerDetails(entry, locale, { commandPrefix: "/skills", telegramHint: true, actionable });
-        let decisionToken: string; do { decisionToken = randomBytes(8).toString("hex"); } while (skillHistoryActions.has(decisionToken));
+        const decisionToken = skillHistoryActions.reserveToken();
         const keyboard = actionable ? new InlineKeyboard().text(t(locale, "skillRollbackButton"), "sh:r:" + decisionToken) : undefined;
         await ack(t(locale, "reviewOpened"));
         const messageId = await sendSkillChunks(flight, (result.readOnly ? t(locale, "skillLedgerReadOnly") + "\n\n" : "") + details, keyboard);
         if (messageId !== undefined && actionable && isFlightLive(flight)) {
-          prune();
-          if (skillHistoryActions.size >= MAX_SKILL_HISTORY_ACTIONS) skillHistoryActions.delete(skillHistoryActions.keys().next().value!);
-          skillHistoryActions.set(decisionToken, { chatKey, messageId, entryId: entry.entryId, digest: entry.digest, expires: Date.now() + MENU_TTL });
+          skillHistoryActions.remember(decisionToken, { chatKey, messageId, entryId: entry.entryId, digest: entry.digest });
         }
       } finally { inFlightSkillSends.delete(flight); }
     })();
     const historyRollback = /^sh:r:([a-f0-9]{16})$/.exec(data);
     if (historyRollback) return (async () => {
-      prune(); const token = historyRollback[1]!, action = skillHistoryActions.get(token);
-      if (!action || action.chatKey !== chatKey || action.messageId !== ctx.callbackQuery!.message?.message_id) { await ack(host.ct(ctx, "skillLedgerExpired")); return; }
-      skillHistoryActions.delete(token); // Atomic one-shot consumption before any await or disk mutation.
+      prune();
+      const action = skillHistoryActions.consume(historyRollback[1]!, chatKey, ctx.callbackQuery!.message?.message_id);
+      if (!action) { await ack(host.ct(ctx, "skillLedgerExpired")); return; }
       const result = skillProposals.rollback?.(action.entryId, action.digest);
       const receipt = host.ct(ctx, !result ? "skillLedgerFailed" : result.kind === "error" ? skillLedgerErrorKey(result) : "skillRollbackDone");
       try {
@@ -443,9 +435,9 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
     if (data.startsWith("sh:")) return (async () => { await ack(host.ct(ctx, "skillLedgerExpired")); })();
     const skillShow = /^sp:s:([a-f0-9]{16})$/.exec(data);
     if (skillShow) return (async () => {
-      prune(); const token = skillShow[1]!, action = skillShowActions.get(token);
-      if (!action || action.chatKey !== chatKey || action.messageId !== ctx.callbackQuery!.message?.message_id) { await ack(host.ct(ctx, "skillProposalExpired")); return; }
-      skillShowActions.delete(token); // Every sp action is one-shot, including opening a stored revision.
+      prune();
+      const action = skillShowActions.consume(skillShow[1]!, chatKey, ctx.callbackQuery!.message?.message_id);
+      if (!action) { await ack(host.ct(ctx, "skillProposalExpired")); return; }
       const flight = { chatKey, invalidated: false };
       inFlightSkillSends.add(flight);
       try {
@@ -481,12 +473,11 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
     })();
     const skillApproval = /^sp:([ar]):([a-f0-9]{16})$/.exec(data);
     if (skillApproval) return (async () => {
-      prune(); const token = skillApproval[2]!, action = skillActions.get(token);
-      if (!action || action.chatKey !== chatKey || action.messageId !== ctx.callbackQuery!.message?.message_id) { await ack(host.ct(ctx, "skillProposalExpired")); return; }
-      skillActions.delete(token); // Consume both choices before any await; full digest stays server-side.
+      prune();
+      const action = skillActions.consume(skillApproval[2]!, chatKey, ctx.callbackQuery!.message?.message_id);
+      if (!action) { await ack(host.ct(ctx, "skillProposalExpired")); return; }
       const result = skillApproval[1] === "a" ? skillProposals.approve(action.proposalId, action.digest) : skillProposals.reject(action.proposalId, action.digest);
-      try { await host.bot.api.editMessageReplyMarkup(parseChatKey(chatKey).chatId, action.messageId, { reply_markup: { inline_keyboard: [] } }); }
-      catch (error) { host.deliveryError(error); }
+      await clearCardButtons(host, chatKey, action.messageId);
       await ack(host.ct(ctx, result.kind === "ok" ? "approvalSubmitted" : "skillProposalExpired"));
       await host.reply(ctx, host.ct(ctx, result.kind === "error" ? skillProposalErrorKey(result) : skillApproval[1] === "a" ? "skillProposalApproved" : "skillProposalRejected"));
     })();

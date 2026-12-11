@@ -1,5 +1,4 @@
 import { InlineKeyboard, type Context } from "grammy";
-import { randomBytes } from "node:crypto";
 import { jobDigest, type CronScheduler, type CronJobView, type CronDelivery } from "../bridge/cron/scheduler.js";
 import { appendHistory, redactHistory } from "../bridge/memory/history.js";
 import { encodeChatKey, isThreadNotFoundError, parseChatKey } from "./topics.js";
@@ -7,6 +6,7 @@ import { log, redact, redactSecrets } from "../logger.js";
 import { extractOutboundFiles } from "../bridge/outbound-files.js";
 import { checkAbort, splitText, renderTables } from "./formatter.js";
 import type { MessageKey } from "../i18n.js";
+import { CardActionStore } from "./action-store.js";
 import { DeletedTopicError, MENU_TTL, type TelegramUiHost } from "./ui-host.js";
 
 export const MAX_CRON_REPLY_CONTEXT_BYTES = 8 * 1024;
@@ -37,9 +37,9 @@ interface CronApproveAction { chatKey: string; messageId: number; jobId: string;
 interface CronIncidentAction { chatKey: string; messageId: number; jobId: string; signature: string; expires: number }
 
 export function createCronUi(host: TelegramUiHost, getScheduler: () => CronScheduler | undefined) {
-  const cronApproveActions = new Map<string, CronApproveAction>();
-  const cronDeliveryActions = new Map<string, CronDeliveryAction>();
-  const cronIncidentActions = new Map<string, CronIncidentAction>();
+  const cronApproveActions = new CardActionStore<CronApproveAction>(128, MENU_TTL, 4);
+  const cronDeliveryActions = new CardActionStore<CronDeliveryAction>(128, MENU_TTL, 4);
+  const cronIncidentActions = new CardActionStore<CronIncidentAction>(128, MENU_TTL, 8);
   const cronShows = new Set<{ chatKey: string; invalidated: boolean; controller?: AbortController }>();
 
   const invalidateCronShows = (chatKey?: string) => {
@@ -53,26 +53,25 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
     result === "invalid" || result === "stopped" ? "cronDeliveryInvalid" : "cronDeliveryUnavailable", { id });
   const cronKeyboard = (ctx: Context, messageId: number) => {
     const keyboard = new InlineKeyboard();
-    for (const [token, action] of cronApproveActions)
+    for (const [token, action] of cronApproveActions.entries())
       if (action.chatKey === host.key(ctx) && action.messageId === messageId) keyboard.text(host.ct(ctx, "cronApproveButton"), "ca:" + token).row();
-    for (const [token, action] of cronDeliveryActions)
+    for (const [token, action] of cronDeliveryActions.entries())
       if (action.chatKey === host.key(ctx) && action.messageId === messageId)
         keyboard.text(host.ct(ctx, action.kind === "resend" ? "cronResendButton" : "cronDiscardButton"), "cr:" + (action.kind === "resend" ? "r:" : "d:") + token);
-    for (const [token, action] of cronIncidentActions)
+    for (const [token, action] of cronIncidentActions.entries())
       if (action.chatKey === host.key(ctx) && action.messageId === messageId)
         keyboard.row().text(host.ct(ctx, "cronIncidentMuteButton"), "ci:" + token);
     return keyboard;
   };
   const prune = () => {
-    const now = Date.now();
-    for (const [token, action] of cronApproveActions) if (action.expires <= now) cronApproveActions.delete(token);
-    for (const [token, action] of cronDeliveryActions) if (action.expires <= now) cronDeliveryActions.delete(token);
-    for (const [token, action] of cronIncidentActions) if (action.expires <= now) cronIncidentActions.delete(token);
+    cronApproveActions.prune();
+    cronDeliveryActions.prune();
+    cronIncidentActions.prune();
   };
   const clearChat = (chatKey: string) => {
-    for (const [token, action] of cronApproveActions) if (action.chatKey === chatKey) cronApproveActions.delete(token);
-    for (const [token, action] of cronDeliveryActions) if (action.chatKey === chatKey) cronDeliveryActions.delete(token);
-    for (const [token, action] of cronIncidentActions) if (action.chatKey === chatKey) cronIncidentActions.delete(token);
+    cronApproveActions.deleteChat(chatKey);
+    cronDeliveryActions.deleteChat(chatKey);
+    cronIncidentActions.deleteChat(chatKey);
     invalidateCronShows(chatKey);
   };
   const abortPending = () => {
@@ -91,15 +90,9 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
   const cronIncidentReplyKey = (result: string): MessageKey =>
     result === "ok" ? "cronIncidentAcked" : result === "no_incident" ? "cronIncidentNone" : result === "stale" ? "cronIncidentExpired" :
     result === "missing" ? "cronMissing" : result === "invalid" ? "cronInvalid" : "cronIncidentStateInvalid";
-  const newCronIncidentToken = () => {
-    let token: string;
-    do { token = randomBytes(8).toString("hex"); } while (cronIncidentActions.has(token));
-    return token;
-  };
+  const newCronIncidentToken = () => cronIncidentActions.reserveToken();
   const rememberCronIncident = (token: string, action: Omit<CronIncidentAction, "expires">) => {
-    prune();
-    if (cronIncidentActions.size >= 128) cronIncidentActions.delete(cronIncidentActions.keys().next().value!);
-    cronIncidentActions.set(token, { ...action, expires: Date.now() + MENU_TTL });
+    cronIncidentActions.remember(token, action);
   };
   const sendCronIncidentNotice = async (chatKey: string, jobId: string, baseText: string,
     incident: Parameters<CronDelivery>[2]["incident"], signal: AbortSignal) => {
@@ -279,14 +272,14 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
         }) + (pending.textTruncated ? "\n" + host.ct(ctx, "cronDeliveryTruncated") : "") : "") + "\n\n" + JSON.stringify(definition, null, 2) + "\n\nSHA-256: " + digest +
           "\n/cron approve " + job.id + " " + digest;
         prune();
-        let token: string;
-        do { token = randomBytes(4).toString("hex"); } while (cronApproveActions.has(token));
+        const token = cronApproveActions.reserveToken();
         const keyboard = new InlineKeyboard();
         if (!job.approved) keyboard.text(host.ct(ctx, "cronApproveButton"), "ca:" + token).row();
         const actions: Array<{ token: string; kind: "resend" | "discard" }> = [];
+        const reservedDelivery = new Set<string>();
         if (pending) for (const kind of ["resend", "discard"] as const) {
-          let actionToken: string;
-          do { actionToken = randomBytes(4).toString("hex"); } while (cronDeliveryActions.has(actionToken) || actions.some(a => a.token === actionToken));
+          const actionToken = cronDeliveryActions.reserveToken(reservedDelivery);
+          reservedDelivery.add(actionToken);
           actions.push({ token: actionToken, kind });
           keyboard.text(host.ct(ctx, kind === "resend" ? "cronResendButton" : "cronDiscardButton"), "cr:" + (kind === "resend" ? "r:" : "d:") + actionToken);
         }
@@ -300,16 +293,12 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
         if (incidentToken && job.incident && live)
           rememberCronIncident(incidentToken, { chatKey: host.key(ctx), messageId, jobId: job.id, signature: job.incident.signature });
         if (pending && live) {
-          prune();
           for (const action of actions) {
-            if (cronDeliveryActions.size >= 128) cronDeliveryActions.delete(cronDeliveryActions.keys().next().value!);
-            cronDeliveryActions.set(action.token, { chatKey: host.key(ctx), messageId, jobId: job.id, runId: pending.runId, kind: action.kind, expires: Date.now() + MENU_TTL });
+            cronDeliveryActions.remember(action.token, { chatKey: host.key(ctx), messageId, jobId: job.id, runId: pending.runId, kind: action.kind });
           }
         }
         if (!job.approved && live) {
-          prune();
-          if (cronApproveActions.size >= 128) cronApproveActions.delete(cronApproveActions.keys().next().value!);
-          cronApproveActions.set(token, { chatKey: host.key(ctx), messageId, jobId: job.id, digest, expires: Date.now() + MENU_TTL });
+          cronApproveActions.remember(token, { chatKey: host.key(ctx), messageId, jobId: job.id, digest });
         }
       } else if (command === "ack") {
         await host.reply(ctx, host.ct(ctx, cronIncidentReplyKey(scheduler.ackIncidentDetailed(id)), { id }));
@@ -350,14 +339,14 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
     const cronDeliveryAction = /^cr:([rd]):([a-f0-9]{8})$/.exec(data);
     if (cronDeliveryAction) return (async () => {
       prune();
-      const token = cronDeliveryAction[2]!, action = cronDeliveryActions.get(token);
-      if (!action || !scheduler || action.chatKey !== chatKey || action.messageId !== ctx.callbackQuery!.message?.message_id ||
-        action.kind !== (cronDeliveryAction[1] === "r" ? "resend" : "discard")) {
-        await ack(host.ct(ctx, "cronDeliveryUnavailable")); return;
-      }
-      // Consume both delivery choices synchronously, but retain any live approval button.
-      for (const [key, other] of cronDeliveryActions)
-        if (other.chatKey === chatKey && other.messageId === action.messageId) cronDeliveryActions.delete(key);
+      const expectedKind = cronDeliveryAction[1] === "r" ? "resend" : "discard";
+      const action = scheduler
+        ? cronDeliveryActions.consume(cronDeliveryAction[2]!, chatKey, ctx.callbackQuery!.message?.message_id, {
+          consumeMessage: true,
+          match: item => item.kind === expectedKind,
+        })
+        : undefined;
+      if (!action || !scheduler) { await ack(host.ct(ctx, "cronDeliveryUnavailable")); return; }
       const result = action.kind === "resend" ? scheduler.resendDelivery(action.jobId, action.runId) : scheduler.discardDelivery(action.jobId, action.runId);
       try { await host.bot.api.editMessageReplyMarkup(parseChatKey(chatKey).chatId, action.messageId, { reply_markup: cronKeyboard(ctx, action.messageId) }); }
       catch (error) { host.deliveryError(error); }
@@ -366,16 +355,17 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
     })();
     const cronIncident = /^ci:([a-f0-9]{16})$/.exec(data);
     if (cronIncident) return (async () => {
-      const token = cronIncident[1]!, action = cronIncidentActions.get(token);
+      // Look up & consume before pruning so an expired bound card still clears its buttons cleanly.
+      const action = cronIncidentActions.consume(cronIncident[1]!, chatKey, ctx.callbackQuery!.message?.message_id, {
+        allowExpired: true,
+        consumeMessage: true,
+      });
       prune();
-      if (!action || action.chatKey !== chatKey || action.messageId !== ctx.callbackQuery!.message?.message_id) {
-        await ack(host.ct(ctx, "cronIncidentExpired")); return;
-      }
+      if (!action) { await ack(host.ct(ctx, "cronIncidentExpired")); return; }
       // Retire the entire bound card before any await, including invisible sibling actions.
       // Forged cross-chat/message callbacks never consume or edit the authentic card.
-      for (const actions of [cronIncidentActions, cronApproveActions, cronDeliveryActions])
-        for (const [otherToken, other] of actions)
-          if (other.chatKey === chatKey && other.messageId === action.messageId) actions.delete(otherToken);
+      cronApproveActions.deleteMessage(chatKey, action.messageId);
+      cronDeliveryActions.deleteMessage(chatKey, action.messageId);
       const result = action.expires <= Date.now() || !scheduler ? "stale" : scheduler.ackIncidentDetailed(action.jobId, action.signature);
       const status = host.ct(ctx, cronIncidentReplyKey(result), { id: action.jobId });
       try { await host.editText(chatKey, action.messageId, status, { reply_markup: { inline_keyboard: [] } }); }
@@ -385,12 +375,10 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
     const cronApproval = /^ca:([a-f0-9]{8})$/.exec(data);
     if (cronApproval) return (async () => {
       prune();
-      const token = cronApproval[1]!, action = cronApproveActions.get(token);
-      if (!action || action.chatKey !== chatKey || action.messageId !== ctx.callbackQuery!.message?.message_id || !scheduler) {
-        await ack(host.ct(ctx, "cronApprovalExpired")); return;
-      }
-      // Consume synchronously; no await can race a second callback into approval.
-      cronApproveActions.delete(token);
+      const action = scheduler
+        ? cronApproveActions.consume(cronApproval[1]!, chatKey, ctx.callbackQuery!.message?.message_id)
+        : undefined;
+      if (!action || !scheduler) { await ack(host.ct(ctx, "cronApprovalExpired")); return; }
       const result = scheduler.approveJob(action.jobId, action.digest);
       const status = result.kind === "ok" ? host.ct(ctx, "cronApprovalSaved", { id: action.jobId }) +
         (result.job.mode === "full" ? "\n" + host.ct(ctx, "cronFullApproved") : "") +
