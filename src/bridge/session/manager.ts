@@ -934,15 +934,18 @@ export class SessionManager {
     const delta = !inject && currentSkills && previousSkills ? formatSkillDeltaNotice(previousSkills, currentSkills) : undefined;
     const nextSkills = inject || !previousSkills || delta ? currentSkills : undefined;
     if (inject) {
-      const { text, customSkipped, sharedUserSkipped, sharedUserTruncated, memorySkipped, memoryTruncated } = buildSessionInstructions({
+      const { text, customSkipped, sharedUserSkipped, sharedUserTruncated, memorySkipped, memoryTruncated, topicMemorySkipped } = buildSessionInstructions({
         ...this.memoryOptions(),
         sessionCwd: r.state.activeSessionCwd ?? r.state.defaultCwd,
+        threadId: parseChatKey(chatKey).threadId,
+        firstUserText: originalText,
       });
       if (customSkipped) log("bot_instructions_skipped");
       if (sharedUserSkipped) log("shared_user_skipped");
       if (sharedUserTruncated) log("shared_user_truncated");
       if (memorySkipped) log("memory_skipped");
       if (memoryTruncated) log("memory_truncated");
+      if (topicMemorySkipped) log("topic_memory_skipped");
       content = applySessionInstructions(content, text);
     } else if (delta) content = applySessionInstructions(content, delta);
     this.asyncOutput.flush(chatKey);

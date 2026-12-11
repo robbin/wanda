@@ -161,12 +161,13 @@ export class AcpProxy {
     const currentSkills = snapshotBotSkills(this.brain), previousSkills = session.skillSnapshot;
     let instructionText: string | undefined;
     if (session.instructionsPending) {
-      const instructions = buildSessionInstructions({ ...this.brain, sessionCwd: session.cwd, channel: "acp" });
+      const instructions = buildSessionInstructions({ ...this.brain, sessionCwd: session.cwd, firstUserText: text, channel: "acp" });
       if (instructions.customSkipped) log("bot_instructions_skipped");
       if (instructions.sharedUserSkipped) log("shared_user_skipped");
       if (instructions.sharedUserTruncated) log("shared_user_truncated");
       if (instructions.memorySkipped) log("memory_skipped");
       if (instructions.memoryTruncated) log("memory_truncated");
+      if (instructions.topicMemorySkipped) log("topic_memory_skipped");
       instructionText = instructions.text;
     } else if (previousSkills && currentSkills) instructionText = formatSkillDeltaNotice(previousSkills, currentSkills);
     if (instructionText) {

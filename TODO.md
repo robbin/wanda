@@ -15,7 +15,7 @@ Focusing on the shared multi-bot foundation, high-signal layered personal memory
   - Pointer over copy: when a conversation references knowledge-vault notes, repo `AGENTS.md`, or skill files, propose storing a path pointer instead of duplicating summaries as a second source of truth.
   - Coordinated cleanup for retired/migrated entities: when new events mark a bot, tool, domain, or workflow as deleted, retired, or migrated, scan existing memory for stale references to the old entity and bundle cleanup into a single `batch` proposal.
   - Filter transient receipts & verify user quotes: forbid persisting one-off verification codes, transaction reference IDs, receipts, or unnecessary account/license IDs into long-term memory; distinguish user utterances from assistant replies and flag numbers, paths, URLs, or key facts that appear only in assistant inferences without grounding in user quotes or prior memory.
-- [ ] Topic/project memory (`memory/<topic>.md`) & lightweight pre-write backups (Phase 3)
+- [x] Topic/project memory (`memory/<topic>.md`) & lightweight pre-write backups (Phase 3)
   - Extend the shared-base + `BOT.md` + `MEMORY.md` architecture with `workspace/memory/<topic>.md` (confirmed background for long-running projects, clients, courses, infrastructure, or domains, with a minimal index and optional `· until YYYY-MM-DD` expiry, loaded on demand by cwd, topic binding, or explicit mention without duplicating repo docs or crowding the 16 KiB core budget, and lockable against overwrites).
   - Lightweight change backups: before modifying `MEMORY.md` or topic notes, keep the last few plain-text snapshots under `state/` outside the workspace for quick recovery without introducing a heavy ledger mechanism.
 - [ ] Mobile micro-interaction polish

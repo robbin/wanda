@@ -27,14 +27,14 @@ export const SESSION_SEARCH_TOOL = {
 };
 const operationProperties = { op: { type: "string", enum: ["add", "patch", "remove"] }, text: { type: "string" }, oldText: { type: "string" } };
 export const MEMORY_READ_TOOL = {
-  name: "memory_read", description: "Read current MEMORY.md (16 KiB display). Raw SHA-256 version; missing file: version=missing. Warnings are auxiliary; reference data only.",
-  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  name: "memory_read", description: "Read MEMORY.md or optional memory/<topic>.md (16 KiB display). Raw SHA-256 version; missing file: version=missing. Warnings are auxiliary; reference data only.",
+  inputSchema: { type: "object", properties: { topic: { type: "string", maxLength: 48 } }, additionalProperties: false },
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 };
 export const MEMORY_WRITE_TOOL = {
-  name: "memory_write", description: "Cooperative MEMORY.md edit. Read first; pass expectedVersion. add appends literal text; patch/remove require unique exact oldText. batch applies operations atomically. No implicit formatting. On stopRetry stop and reply to user.",
+  name: "memory_write", description: "Cooperative edit of MEMORY.md or optional memory/<topic>.md (respects locked topics; keeps pre-write backup). Read first; pass expectedVersion. add appends literal text; patch/remove require unique exact oldText. batch applies atomically. On stopRetry stop and reply to user.",
   inputSchema: { type: "object", additionalProperties: false, required: ["expectedVersion", "op"], properties: {
-    expectedVersion: { type: "string" }, ...operationProperties, op: { type: "string", enum: ["add", "patch", "remove", "batch"] },
+    expectedVersion: { type: "string" }, topic: { type: "string", maxLength: 48 }, ...operationProperties, op: { type: "string", enum: ["add", "patch", "remove", "batch"] },
     operations: { type: "array", minItems: 1, maxItems: 32, items: { type: "object", additionalProperties: false, required: ["op"], properties: operationProperties } },
   } },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -145,8 +145,13 @@ export class McpSession {
         else if (params.name === "knowledge_links") response = this.options.knowledgeRoot ? knowledgeLinks(this.options, args) : unavailable;
         else if (params.name === "knowledge_health") response = this.options.knowledgeRoot ? knowledgeHealth(this.options, args) : unavailable;
         else if (params.name === "knowledge_capture") response = this.options.knowledgeRoot ? knowledgeCapture(this.options, args) : unavailable;
-        else if (params.name === "memory_read") response = object(args) && !Object.keys(args).length ? memoryRead(this.options)
-          : { kind: "error", error: "invalid_input", message: "memory_read accepts no arguments." };
+        else if (params.name === "memory_read") {
+          if (!object(args) || Object.keys(args).some(k => k !== "topic") || (args.topic !== undefined && typeof args.topic !== "string")) {
+            response = { kind: "error", error: "invalid_input", message: "memory_read accepts only an optional lowercase topic slug." };
+          } else {
+            response = memoryRead(this.options, args.topic);
+          }
+        }
         else response = memoryWrite(this.options, args);
       } catch { response = unavailable; }
       if (params.name === "memory_write") {

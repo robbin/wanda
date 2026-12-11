@@ -740,8 +740,20 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
     catch { ctx.stderr(MEMORY_USAGE); return 1; }
     try {
       const { options } = loadCliBrainConfig(ctx, parsed.envFile);
-      const { memoryRead, memoryWrite } = await import("./bridge/memory/store.js");
-      const result = parsed.action === "read" ? memoryRead(options) : memoryWrite(options, parsed.input);
+      const { memoryRead, memoryWrite, memoryRestore } = await import("./bridge/memory/store.js");
+      let result;
+      if (parsed.action === "read") result = memoryRead(options, parsed.topic);
+      else if (parsed.action === "write") result = memoryWrite(options, parsed.input);
+      else if (parsed.action === "topics") {
+        const { listTopicMemories } = await import("./bridge/memory/topics.js");
+        const listed = listTopicMemories(options);
+        result = { kind: "ok" as const, ...listed };
+      } else if (parsed.action === "backups") {
+        const { listMemoryBackups } = await import("./bridge/memory/backups.js");
+        result = listMemoryBackups(options, parsed.topic);
+      } else {
+        result = memoryRestore(options, parsed.backupId, parsed.yes);
+      }
       ctx.stdout(parsed.json ? JSON.stringify(result) : formatMemoryResult(result));
       return result.kind === "error" ? 1 : 0;
     } catch { ctx.stderr("Memory configuration/read/write failed (details omitted)."); return 1; }
