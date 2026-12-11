@@ -1,6 +1,6 @@
 # Wanda Usage Boundaries & Daily Workflow Guide
 
-English | [简体中文](./usage-guide.zh-CN.md) · [Back to README](../README.md) · [Philosophy](../PHILOSOPHY.md) · [Roadmap](../TODO.md)
+English | [简体中文](./usage-guide.zh-CN.md) · [Back to README](../README.md) · [Memory Architecture](./memory-architecture.md) · [Philosophy](../PHILOSOPHY.md) · [Roadmap](../TODO.md)
 
 ## Core Principle: Decide by Asset Compounding and Context Purity
 

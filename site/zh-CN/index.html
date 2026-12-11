@@ -106,12 +106,13 @@
             <div>
               <div class="panel-label"><span>你的本地大脑</span><span>~/.wanda/</span></div>
               <div class="file-tree">
+                <div><span class="dir">shared/</span>USER.md · <span class="dir">skills/</span> <span class="comment">· 跨 Bot 共享基座</span></div>
                 <div><span class="dir">workspace/</span></div>
-                <div>├── BOT.md <span class="comment">· 性格偏好与规则</span></div>
-                <div>├── MEMORY.md <span class="comment">· 16 KiB 长期记忆</span></div>
-                <div>├── schedules.json <span class="comment">· 定时任务与巡检</span></div>
-                <div>├── <span class="dir">history/</span>2026-12.jsonl <span class="comment">· 对话归档</span></div>
+                <div>├── BOT.md · MEMORY.md <span class="comment">· 人设与核心记忆</span></div>
+                <div>├── <span class="dir">memory/</span>&lt;topic&gt;.md <span class="comment">· 按需主题记忆</span></div>
+                <div>├── <span class="dir">history/</span> · schedules.json <span class="comment">· 归档与定时</span></div>
                 <div>└── <span class="dir">.agents/skills/</span> <span class="comment">· 自进化专属技能</span></div>
+                <div><span class="dir">bots/</span>&lt;name&gt;/ <span class="comment">· 独立进程命名分身</span></div>
               </div>
             </div>
             <div class="panel-note">100% 明文可读，随时可审计、可手改、可迁移。</div>
@@ -201,8 +202,8 @@
         <div class="grid-3">
           <div class="card">
             <div class="card-num">01</div>
-            <h3>透明可控的长期记忆</h3>
-            <p>首轮冻结 <span class="inline-code">BOT.md</span> 与 <span class="inline-code">MEMORY.md</span>，按月归档脱敏历史，配合一键审批的只读增量 <span class="inline-code">/review</span> 复盘。</p>
+            <h3>分层渐进的长期记忆</h3>
+            <p>跨 <span class="inline-code">shared/USER.md</span>、<span class="inline-code">MEMORY.md</span> 与按需加载的 <span class="inline-code">memory/&lt;topic&gt;.md</span> 三级展开，配合防熵增 <span class="inline-code">/review</span> 与改前轻备份。</p>
           </div>
           <div class="card">
             <div class="card-num">02</div>
@@ -222,7 +223,7 @@
           <div class="card">
             <div class="card-num">05</div>
             <h3>多角色独立分身</h3>
-            <p>一 profile 一独立进程，为写作、研究或日常主控分别指定独立凭据、后端（<span class="inline-code">agy</span> / <span class="inline-code">pi</span>）与知识库领域子集。</p>
+            <p>命名分身隔离运行在 <span class="inline-code">bots/&lt;name&gt;/</span>，各自独立凭据与后端（<span class="inline-code">agy</span> / <span class="inline-code">pi</span>），共享 <span class="inline-code">USER.md</span>、共享技能与动态花名册。</p>
           </div>
           <div class="card">
             <div class="card-num">06</div>
@@ -254,7 +255,7 @@
           <div class="card">
             <div class="card-num">铁律 03</div>
             <h3>进程隔离优先</h3>
-            <p>多 Bot 坚持一 profile 一独立 Node 进程，天然隔离运行状态、环境变量、凭据与故障半径。</p>
+            <p>多 Bot 坚持一分身一独立 Node 进程，天然隔离运行状态、环境变量、凭据与故障半径。</p>
           </div>
           <div class="card">
             <div class="card-num">铁律 04</div>
@@ -343,7 +344,7 @@
           </details>
           <details class="faq-item">
             <summary>五年后如果我不再用 Wanda 了，我的数据怎么办？<span class="faq-plus">+</span></summary>
-            <p>所有真正重要的资产——<span class="inline-code">BOT.md</span>、<span class="inline-code">MEMORY.md</span>、<span class="inline-code">.agents/skills/</span>、<span class="inline-code">schedules.json</span> 与 <span class="inline-code">history/</span>——全都是标准明文文件，打包拷贝走即可无缝迁移到任何未来工具。</p>
+            <p>所有真正重要的资产——<span class="inline-code">shared/USER.md</span>、<span class="inline-code">BOT.md</span>、<span class="inline-code">MEMORY.md</span>、<span class="inline-code">memory/</span>、<span class="inline-code">.agents/skills/</span>、<span class="inline-code">schedules.json</span> 与 <span class="inline-code">history/</span>——全都是标准明文文件，打包拷贝走即可无缝迁移到任何未来工具。</p>
           </details>
         </div>
       </div>
@@ -375,6 +376,7 @@
           <ul class="footer-links">
             <li><a href="https://github.com/robbin/wanda" target="_blank" rel="noopener">GitHub 仓库</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/PHILOSOPHY.zh-CN.md" target="_blank" rel="noopener">设计哲学</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/memory-architecture.zh-CN.md" target="_blank" rel="noopener">记忆架构指南</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/TODO.zh-CN.md" target="_blank" rel="noopener">演进路线</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/docs/reference.zh-CN.md" target="_blank" rel="noopener">参考手册</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/LICENSE" target="_blank" rel="noopener">MIT 开源协议</a></li>

@@ -106,12 +106,13 @@
             <div>
               <div class="panel-label"><span>Your Local Brain</span><span>~/.wanda/</span></div>
               <div class="file-tree">
+                <div><span class="dir">shared/</span>USER.md · <span class="dir">skills/</span> <span class="comment">· shared base</span></div>
                 <div><span class="dir">workspace/</span></div>
-                <div>├── BOT.md <span class="comment">· personality &amp; rules</span></div>
-                <div>├── MEMORY.md <span class="comment">· 16 KiB curated facts</span></div>
-                <div>├── schedules.json <span class="comment">· cron &amp; heartbeats</span></div>
-                <div>├── <span class="dir">history/</span>2026-12.jsonl <span class="comment">· archive</span></div>
+                <div>├── BOT.md · MEMORY.md <span class="comment">· persona &amp; facts</span></div>
+                <div>├── <span class="dir">memory/</span>&lt;topic&gt;.md <span class="comment">· project memory</span></div>
+                <div>├── <span class="dir">history/</span> · schedules.json <span class="comment">· archive &amp; cron</span></div>
                 <div>└── <span class="dir">.agents/skills/</span> <span class="comment">· evolving skills</span></div>
+                <div><span class="dir">bots/</span>&lt;name&gt;/ <span class="comment">· isolated specialist bots</span></div>
               </div>
             </div>
             <div class="panel-note">100% readable plain text. Zero vendor lock-in.</div>
@@ -124,7 +125,7 @@
             <div class="hub-badges">
               <span class="hub-badge">agy acp</span>
               <span class="hub-badge">pi rpc</span>
-              <span class="hub-badge">multi-profile</span>
+              <span class="hub-badge">multi-bot</span>
             </div>
           </div>
 
@@ -167,7 +168,7 @@
           <div class="card highlight">
             <span class="card-tag">Middle · Wanda Hub</span>
             <h3>Your Sovereign Brain</h3>
-            <p>Long-term memory, self-evolving skills, scheduled automation, multi-profile isolation, and human-in-the-loop approvals under <span class="inline-code">~/.wanda</span>.</p>
+            <p>Layered long-term memory, self-evolving skills, scheduled automation, multi-bot process isolation, and human-in-the-loop approvals under <span class="inline-code">~/.wanda</span>.</p>
           </div>
           <div class="card">
             <span class="card-tag">Top · Daily Interfaces</span>
@@ -201,8 +202,8 @@
         <div class="grid-3">
           <div class="card">
             <div class="card-num">01</div>
-            <h3>Curated Long-Term Memory</h3>
-            <p>Frozen session snapshots of <span class="inline-code">BOT.md</span> and <span class="inline-code">MEMORY.md</span>, monthly searchable history, and one-tap <span class="inline-code">/review</span> proposals keep facts sharp without drift.</p>
+            <h3>Layered Long-Term Memory</h3>
+            <p>Progressive disclosure across <span class="inline-code">shared/USER.md</span>, <span class="inline-code">MEMORY.md</span>, and on-demand <span class="inline-code">memory/&lt;topic&gt;.md</span>, paired with anti-entropy <span class="inline-code">/review</span> and pre-write backups.</p>
           </div>
           <div class="card">
             <div class="card-num">02</div>
@@ -221,8 +222,8 @@
           </div>
           <div class="card">
             <div class="card-num">05</div>
-            <h3>Multi-Profile Personas</h3>
-            <p>Run isolated specialist bots—each in its own process with separate credentials, backend (<span class="inline-code">agy</span> or <span class="inline-code">pi</span>), and mounted knowledge subset.</p>
+            <h3>Multi-Bot Personas</h3>
+            <p>Run isolated specialist bots under <span class="inline-code">bots/&lt;name&gt;/</span> with separate credentials and backends (<span class="inline-code">agy</span> / <span class="inline-code">pi</span>), unified by a shared <span class="inline-code">USER.md</span>, shared skills, and an active roster.</p>
           </div>
           <div class="card">
             <div class="card-num">06</div>
@@ -254,7 +255,7 @@
           <div class="card">
             <div class="card-num">Law 03</div>
             <h3>Process Isolation</h3>
-            <p>One profile, one independent Node process—isolating state, environment variables, credentials, and blast radius cleanly.</p>
+            <p>One bot, one independent Node process—isolating state, environment variables, credentials, and blast radius cleanly.</p>
           </div>
           <div class="card">
             <div class="card-num">Law 04</div>
@@ -343,7 +344,7 @@
           </details>
           <details class="faq-item">
             <summary>What happens if I stop using Wanda five years from now?<span class="faq-plus">+</span></summary>
-            <p>Everything that matters—<span class="inline-code">BOT.md</span>, <span class="inline-code">MEMORY.md</span>, <span class="inline-code">.agents/skills/</span>, <span class="inline-code">schedules.json</span>, and <span class="inline-code">history/</span>—is stored as clean, standard plain text on your disk. Copy the folder and take your entire AI brain with you.</p>
+            <p>Everything that matters—<span class="inline-code">shared/USER.md</span>, <span class="inline-code">BOT.md</span>, <span class="inline-code">MEMORY.md</span>, <span class="inline-code">memory/</span>, <span class="inline-code">.agents/skills/</span>, <span class="inline-code">schedules.json</span>, and <span class="inline-code">history/</span>—is stored as clean, standard plain text on your disk. Copy the folder and take your entire AI brain with you.</p>
           </details>
         </div>
       </div>
@@ -375,6 +376,7 @@
           <ul class="footer-links">
             <li><a href="https://github.com/robbin/wanda" target="_blank" rel="noopener">GitHub</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/PHILOSOPHY.md" target="_blank" rel="noopener">Design Philosophy</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/memory-architecture.md" target="_blank" rel="noopener">Memory Architecture</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/TODO.md" target="_blank" rel="noopener">Roadmap</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/docs/reference.md" target="_blank" rel="noopener">Reference</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></li>

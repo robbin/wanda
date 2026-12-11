@@ -1,6 +1,6 @@
 # Wanda
 
-[English](./README.md) | 简体中文 · [产品设计哲学](./PHILOSOPHY.zh-CN.md) · [演进路线](./TODO.zh-CN.md) · [详细参考手册](./docs/reference.zh-CN.md)
+[English](./README.md) | 简体中文 · [产品设计哲学](./PHILOSOPHY.zh-CN.md) · [记忆架构指南](./docs/memory-architecture.zh-CN.md) · [日常工作流指南](./docs/usage-guide.zh-CN.md) · [演进路线](./TODO.zh-CN.md) · [详细参考手册](./docs/reference.zh-CN.md)
 
 面向本机原生 Agent CLI 的轻量 Personal Bot 中枢，专注沉淀 AI 时代真正有复利的个人数据资产：性格与偏好、长期记忆、习惯打磨出的专属技能、脱敏、有界的可检索对话归档（不保存完整工具原始日志或附件全文）、独立凭据、常规定时任务与协作偏好。
 

@@ -1,6 +1,6 @@
 # Wanda 使用边界与日常工作流指南
 
-[English](./usage-guide.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [产品设计哲学](../PHILOSOPHY.zh-CN.md) · [演进路线](../TODO.zh-CN.md)
+[English](./usage-guide.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [记忆架构指南](./memory-architecture.zh-CN.md) · [产品设计哲学](../PHILOSOPHY.zh-CN.md) · [演进路线](../TODO.zh-CN.md)
 
 ## 核心原则：按“资产复利”和“上下文纯度”划分入口
 

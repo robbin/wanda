@@ -1,6 +1,6 @@
 # Wanda
 
-English | [简体中文](./README.zh-CN.md) · [Design Philosophy](./PHILOSOPHY.md) · [Roadmap](./TODO.md) · [Detailed Reference](./docs/reference.md)
+English | [简体中文](./README.zh-CN.md) · [Design Philosophy](./PHILOSOPHY.md) · [Memory Architecture](./docs/memory-architecture.md) · [Usage Guide](./docs/usage-guide.md) · [Roadmap](./TODO.md) · [Detailed Reference](./docs/reference.md)
 
 A lightweight, local Personal Bot hub built to capture and compound what matters most in the agent era: your personal data assets—preferences, long-term memory, self-evolving skills, redacted and bounded searchable conversation archives (not complete raw tool logs or full attachment contents), isolated credentials, recurring schedules, and collaboration habits.
 
