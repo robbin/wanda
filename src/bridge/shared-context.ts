@@ -6,7 +6,7 @@ import { canonicalPath, expandPath, within } from "../config.js";
 import { discoverProfiles, inferWandaHome, readProfileEnv, resolveSharedDir, type ProfileLayout } from "../profiles.js";
 import { isProtectedStatePath, protectedStatePaths } from "./file-safety.js";
 import { readSafeUtf8Snapshot, sameNode } from "./safe-io.js";
-import { cleanMemoryText, scanMemory, type MemoryOptions, type MemoryWarning } from "./memory/memory.js";
+import { cleanMemoryText, scanMemory, truncateUtf8Lines, type MemoryOptions, type MemoryWarning } from "./memory/memory.js";
 import { isSensitivePath } from "./outbound-files.js";
 
 export const SHARED_USER_FILENAME = "USER.md";
@@ -46,16 +46,6 @@ export function resolveBotWorkspace(profile: Pick<ProfileLayout, "profileDir" | 
     if (configured === "~" || configured.startsWith("~/") || isAbsolute(configured)) return expandPath(configured, home);
     return resolve(repoRoot ?? DEFAULT_APP_ROOT, configured);
   } catch { return profile.workspace; }
-}
-
-function truncateUtf8Lines(text: string, limit: number): string {
-  const data = Buffer.from(text);
-  if (data.length <= limit) return text;
-  let end = limit;
-  while (end > 0 && (data[end]! & 0xC0) === 0x80) end--;
-  const prefix = data.subarray(0, end).toString("utf8");
-  const newline = prefix.lastIndexOf("\n");
-  return newline > 0 ? prefix.slice(0, newline) : prefix;
 }
 
 function readSafeRegularFile(

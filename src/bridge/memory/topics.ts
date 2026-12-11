@@ -5,7 +5,7 @@ import { canonicalPath, expandPath, within } from "../../config.js";
 import { isProtectedStatePath, protectedStatePaths } from "../file-safety.js";
 import { isSensitivePath } from "../outbound-files.js";
 import {
-  cleanMemoryText, MAX_MEMORY_BYTES, optionalMemoryStat, readMemoryFile, sameMemoryFile, scanMemory,
+  cleanMemoryText, INLINE_UNTIL_RE, isValidCalendarDate, MAX_MEMORY_BYTES, optionalMemoryStat, readMemoryFile, sameMemoryFile, scanMemory, truncateUtf8Lines,
   type MemoryLocation, type MemoryOptions, type MemoryWarning, type RawMemory,
 } from "./memory.js";
 
@@ -19,7 +19,6 @@ export const MAX_AUTO_LOADED_TOPIC_BYTES = 8 * 1024;
 export const MAX_TOPIC_FRONTMATTER_LINES = 40;
 export const MAX_TOPIC_FRONTMATTER_BYTES = 4096;
 
-const INLINE_UNTIL_RE = /(?:·\s*until\s+(\d{4}-\d{2}-\d{2})|[(\uff08]\s*until\s+(\d{4}-\d{2}-\d{2})\s*[)\uff09])\s*[.。;；!?！？]?\s*$/i;
 const EXPLICIT_TOPIC_MENTION_RE = /(?:^|[\s`"'(（\[])memory\/([a-z0-9][a-z0-9_-]{0,47})\.md\b/gi;
 
 export interface TopicMetadata {
@@ -59,14 +58,6 @@ export function validTopicSlug(value: unknown): value is string {
   return typeof value === "string" && TOPIC_NAME_RE.test(value);
 }
 
-function isValidCalendarDate(ymd: string): boolean {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
-  if (!m) return false;
-  const year = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
-  const dt = new Date(Date.UTC(year, month - 1, day));
-  return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
-}
-
 function sanitizeSummary(raw: string): string {
   const cleaned = cleanMemoryText(raw).replace(/\s+/g, " ").trim();
   if (!cleaned) return "";
@@ -84,16 +75,6 @@ function stripQuotes(value: string): string {
 
 function stripInlineComment(value: string): string {
   return value.replace(/\s+#.*$/, "").trim();
-}
-
-function truncateUtf8(text: string, maxBytes: number): string {
-  const data = Buffer.from(text);
-  if (data.length <= maxBytes) return text;
-  let end = maxBytes;
-  while (end > 0 && (data[end]! & 0xC0) === 0x80) end--;
-  const prefix = data.subarray(0, end).toString("utf8");
-  const newline = prefix.lastIndexOf("\n");
-  return newline > 0 ? prefix.slice(0, newline) : prefix;
 }
 
 /** Parse optional lightweight `---` frontmatter (up to 40 lines / 4 KiB) and fallback heading/expiry.
@@ -457,7 +438,7 @@ export function buildTopicMemoryContext(options: TopicContextOptions): {
       const warnings = scanMemory(raw.text);
       loaded.push({
         topic: item.topic.topic,
-        text: truncated ? truncateUtf8(cleaned, MAX_AUTO_LOADED_TOPIC_BYTES) : cleaned,
+        text: truncated ? truncateUtf8Lines(cleaned, MAX_AUTO_LOADED_TOPIC_BYTES) : cleaned,
         bytes,
         limit: MAX_MEMORY_BYTES,
         truncated,

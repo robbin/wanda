@@ -29,14 +29,30 @@ export function cleanMemoryText(text: string): string {
   return text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n")
     .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\u00AD\u034F\u061C\u180E\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "").trim();
 }
-export function truncateMemory(text: string): string {
+// Match only explicit end-of-line expiry markers (`· until YYYY-MM-DD` or `(until YYYY-MM-DD)` / `（until YYYY-MM-DD）`),
+// never Markdown table pipes `|` or mid-sentence commas.
+export const INLINE_UNTIL_RE = /(?:·\s*until\s+(\d{4}-\d{2}-\d{2})|[(\uff08]\s*until\s+(\d{4}-\d{2}-\d{2})\s*[)\uff09])\s*[.。;；!?！？]?\s*$/i;
+
+export function isValidCalendarDate(ymd: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
+  if (!m) return false;
+  const year = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
+}
+
+export function truncateUtf8Lines(text: string, maxBytes: number): string {
   const data = Buffer.from(text);
-  if (data.length <= MAX_MEMORY_BYTES) return text;
-  let end = MAX_MEMORY_BYTES;
+  if (data.length <= maxBytes) return text;
+  let end = maxBytes;
   while (end > 0 && (data[end]! & 0xC0) === 0x80) end--;
   const prefix = data.subarray(0, end).toString("utf8");
   const newline = prefix.lastIndexOf("\n");
   return newline > 0 ? prefix.slice(0, newline) : prefix;
+}
+
+export function truncateMemory(text: string): string {
+  return truncateUtf8Lines(text, MAX_MEMORY_BYTES);
 }
 export const sameMemoryFile = sameNode;
 function unsafe(): never { throw new Error("memory_unavailable"); }
