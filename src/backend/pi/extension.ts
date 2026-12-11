@@ -47,6 +47,7 @@ const SESSION_SEARCH = "mcp__wanda_brain__session_search";
 const KNOWLEDGE_SEARCH = "mcp__wanda_brain__knowledge_search";
 const KNOWLEDGE_OVERVIEW = "mcp__wanda_brain__knowledge_overview";
 const KNOWLEDGE_LINKS = "mcp__wanda_brain__knowledge_links";
+const KNOWLEDGE_HEALTH = "mcp__wanda_brain__knowledge_health";
 const MEMORY_WRITE = "mcp__wanda_brain__memory_write";
 const KNOWLEDGE_CAPTURE = "mcp__wanda_brain__knowledge_capture";
 const SPOOFED_BRAIN_MCP_PATTERN = /^mcp__wanda[-_]brain__/i;
@@ -156,6 +157,7 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
       brainReadTools.add(KNOWLEDGE_SEARCH);
       brainReadTools.add(KNOWLEDGE_OVERVIEW);
       brainReadTools.add(KNOWLEDGE_LINKS);
+      brainReadTools.add(KNOWLEDGE_HEALTH);
       brainWriteTools.add(KNOWLEDGE_CAPTURE);
     }
   }

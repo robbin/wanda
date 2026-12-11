@@ -38,7 +38,7 @@ Wanda 用 `-e` 追加极薄零依赖扩展（`src/backend/pi-extension.ts` → `
 
 在默认的 `PERMISSION_POLICY=relaxed` 下（非 `plan` 模式），常规读写、普通命令（含全部 `git` 与日常开发命令及管道／通配符）、`wanda-brain` 读写与外部 MCP 工具均自动放行（`agy` 侧仅选唯一明确的 `allow_once`，绝不自动选 `allow_always`）；只有高危红线——破坏性删除（`rm -r/-f`、`rmdir`、`find -delete`、`dd if=` 等及删除类工具）、凭据读写（`.env*`、`.ssh/`、`.aws/`、`.gnupg/`、密钥文件、`auth.json`、钥匙串）、Bot 核心与状态文件直写（`BOT.md`、`MEMORY.md`、`state/`、`schedules.json`、`/etc/`、shell 启动脚本）、提权／关机与管道盲跑脚本（`| sh`/`| bash`）以及畸形／伪造 MCP——强制单次人工确认并隐藏 `allow_always`。`PERMISSION_POLICY=strict` 退回保守审批（保留 `wanda-brain` 三只读工具自动放行），非红线卡片提供「本会话放行同类」（`/new`、切 `/mode` 或重启即失效，且红线始终拦截）。同一会话连续 3 次人工拒绝触发熔断（Pi 在工具返回附硬停指令，`agy` 拒绝后中止本轮并推送提示，均不破坏 Prompt Cache）。`/status` 显示当前策略并明确说明其为减负护栏，不是 OS 沙箱。
 
-已识别免审只读/编排工具包括原生 `read/grep/find/ls`、`codemode`/`tool_search`（QuickJS 沙箱／工具发现，无直接 FS/OS/网络权限，所有嵌套 `tools.<name>()` 仍会重新进入 `tool_call` 逐项校验）及 Pi MCP 精确全名 `mcp__wanda_brain__memory_read`、`mcp__wanda_brain__session_search`、`mcp__wanda_brain__knowledge_search`（Pi 将 `wanda-brain` 的 `-` 归一为 `_`，不按后缀宽松匹配）。`mcp__wanda_brain__memory_write` 与未知工具不属只读。
+已识别免审只读/编排工具包括原生 `read/grep/find/ls`、`codemode`/`tool_search`（QuickJS 沙箱／工具发现，无直接 FS/OS/网络权限，所有嵌套 `tools.<name>()` 仍会重新进入 `tool_call` 逐项校验）及 Pi MCP 精确全名 `mcp__wanda_brain__memory_read`、`mcp__wanda_brain__session_search`、`mcp__wanda_brain__knowledge_search`、`mcp__wanda_brain__knowledge_overview`、`mcp__wanda_brain__knowledge_links`、`mcp__wanda_brain__knowledge_health`（Pi 将 `wanda-brain` 的 `-` 归一为 `_`，不按后缀宽松匹配；知识库工具受 `KNOWLEDGE_ROOT` 挂载门控）。`mcp__wanda_brain__memory_write`、`mcp__wanda_brain__knowledge_capture` 与未知工具不属只读（`knowledge_capture` 在 `plan` 下强制拒绝，在 `strict`／`default` 下单次确认且仅展示脱敏摘要，不暴露正文）。
 
 | 策略与模式 | 非凭据只读与 `codemode`/`tool_search` | `wanda-brain` `memory_write` | 普通 `write`/`edit` | 普通 `bash` | 外部 MCP | 高危红线（删除／凭据读写／核心与状态文件直写／提权与管道盲跑／伪造 MCP） | 未知非 MCP 工具 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -161,7 +161,7 @@ wanda review reject <proposalId>
 wanda mcp
 ```
 
-- 内置 MCP 工具（`session_search`、`memory_read`、`memory_write`）：三工具 schema 合计约 2.4 KiB，绑定启动配置的大脑目录。Wanda 显式 MCP env 配置只含 5 个大脑设置（配置时另有 `KNOWLEDGE_ROOT`），不含凭据；这不是 Pi 下实际进程环境的完整白名单，Pi 原生 MCP transport 仍按上文说明继承已清理的 Pi 环境。`session_search` 支持多词 AND 子串搜索（零命中时自动放宽为按命中词数排序的 OR 匹配并标明 `relaxed: true`，同步适用于 CLI 与 Telegram `/history`）、有界正则、消息时间窗（`after`/`before`）、分桶 `scheduled` 降权、v1/v2 稳定锚点滚动与近期会话浏览。`memory_read` / `memory_write` 使用协作锁（`dirname(STATE_FILE)/memory.lock`，不按 TTL 抢锁）、原始字节 SHA-256 `expectedVersion` 乐观校验、同目录临时文件 + `fsync` + 原子 `rename` 替换、凭据/注入辅助扫描以及单会话连续 3 次写入失败熔断。交互会话内用户显式指令允许通过 `memory_write` 协作直写，无需单独 `/review` 提案，以兼顾单人使用流畅度；离线／定时 `/review` 仍严格提案先审、绑定摘要确认。它不构成 OS 层原生编辑器锁，人工手改仍受支持并在下次写入时通过版本冲突检出。
+- 内置 MCP 工具（基础三件 `session_search`、`memory_read`、`memory_write` 合计约 2.4 KiB；配置 `KNOWLEDGE_ROOT` 后额外暴露 5 个零业务目录假设的知识库原语 `knowledge_search`、`knowledge_overview`、`knowledge_links`、`knowledge_health`、`knowledge_capture`，八工具 schema 总计控制在 6.5 KiB 以内）：绑定启动配置的大脑目录。Wanda 显式 MCP env 配置只含 5 个大脑设置（配置时另有 `KNOWLEDGE_ROOT`、`KNOWLEDGE_INBOX`），不含凭据；这不是 Pi 下实际进程环境的完整白名单，Pi 原生 MCP transport 仍按上文说明继承已清理的 Pi 环境。`session_search` 支持多词 AND 子串搜索（零命中时自动放宽为按命中词数排序的 OR 匹配并标明 `relaxed: true`，同步适用于 CLI 与 Telegram `/history`）、有界正则、消息时间窗（`after`/`before`）、分桶 `scheduled` 降权、v1/v2 稳定锚点滚动与近期会话浏览。`memory_read` / `memory_write` 使用协作锁（`dirname(STATE_FILE)/memory.lock`，不按 TTL 抢锁）、原始字节 SHA-256 `expectedVersion` 乐观校验、同目录临时文件 + `fsync` + 原子 `rename` 替换、凭据/注入辅助扫描以及单会话连续 3 次写入失败熔断。交互会话内用户显式指令允许通过 `memory_write` 协作直写，无需单独 `/review` 提案，以兼顾单人使用流畅度；离线／定时 `/review` 仍严格提案先审、绑定摘要确认。它不构成 OS 层原生编辑器锁，人工手改仍受支持并在下次写入时通过版本冲突检出。知识库五件套中前四项只读（全文检索、目录树与近期动态、双向链接与改名影响面、断链/孤立页/YAML frontmatter/同步冲突空大文件/沉睡页单趟体检），`knowledge_capture` 仅允许写入受控收件箱（`note` 独占新建与 `append` 当日聚合追加，多 profile 共享锁、高危凭据拒写与独立 3 次失败熔断）；Telegram 同时提供零 Token 本地 `/note [-a|--append] [标题 | ] <内容>` 直达收件箱（优先捕获选中引用 `quote.text`）。可选 L2 Starter 技能模板位于 `templates/skills/`（`knowledge-tasks`、`knowledge-contacts`、`knowledge-inbox-triage`、`relax`），默认绝不自动注入，由用户按需选用且声明优先遵循知识库自有 `AGENTS.md` 与专属技能。
 - 增量复盘与可选自动推送（`wanda review` 与 Telegram `/review`）：使用所选后端。agy 独立拉起 `agy acp --process-per-session --sandbox` 的一次性 `plan` 会话，不挂载 MCP 且拒绝全部权限请求；Pi 使用[上文](#pi-复盘用量与前台控制)的严格无工具 runner。两者均属纵深防护，不是 OS 强写隔离沙箱。仅消费新增交互 `message`（跳过 `scheduled`、`partial`、`memory_consolidation`、`review`），附带最近 2 条只读前置背景；复盘同时支持识别已过期或已完结阶段性条目并生成精确的 `patch`／`remove` 清理提案。复盘绝不直接修改 `MEMORY.md`（连 `add` 也只生成待审提案），状态与提案隔离保存在 `dirname(STATE_FILE)/review-state.json` 与 `review-proposals.json`。可选通过 `REVIEW_AUTO_ENABLED=true`（默认 `false`）开启定期只读复盘调度（`REVIEW_AUTO_INTERVAL_MINUTES` 默认 360、`REVIEW_AUTO_MAX_RUNS_PER_DAY` 默认 4），仅在存在新增交互历史时运行，无提案静默不打扰、与人工 `/review run` 互斥，产出提案后向默认白名单私聊推送同样的审批卡片。在 Telegram 中，`/review run` 结果、自动复盘推送与 `/review list` 最多展示 20 条提案：仅一条可操作待审提案时直接展示完整详情卡片，包含全部拟修改内容与核验预警，再提供「批准／拒绝」；多条时列表仅提供逐条查看按钮及按需「全部拒绝」，不提供「全部批准」，批准按钮只出现在完整详情卡片上。复盘审批仅支持单条完整详情确认，通过 Telegram 详情卡或 `wanda review approve <id> <digest>` 批准单条提案。批量操作仅提供全部拒绝（`Reject all`／`rejectBatch`）：按顺序校验完整摘要绑定与待审状态，通过后仅一次保存全部拒绝状态，不碰记忆；校验失败时全部状态不变，并按需定位失败提案。若记忆已写入但状态保存失败，会明确报告审批结果不确定，须本机核查，不可盲目重试。审批按钮绑定聊天、消息和摘要，10 分钟有效且一次性消费。`/review show <序号或ID>` 保留完整拟写入内容、理由、来源锚点、ID 与 SHA-256 审计信息；Telegram 将超过 3 条的批次输入锚点折叠为条数，CLI 仍完整展示。手动批准仍须完整 64 位摘要，校验 `baseMemoryHash` 且不自动 rebase。
 
 新复盘提案附带非阻断的本地核验预警：对输入事件、前置背景与原有记忆中未找到的 URL、路径、有意义数字／版本／日期，去重后最多列出 6 项；原记忆至少 200 字节且该提案净删减超过 20% 时，提示大致删减比例。它们是审阅辅助，不代表事实真伪结论，摘要与完整详情均有中英双语提示；旧提案及摘要保持有效。
@@ -187,7 +187,7 @@ Bot 专属技能固定放在 `<DEFAULT_CWD>/.agents/skills/<name>/SKILL.md`，�
 - `/skills` 按名称排序列出最多 50 个技能，展示简介、字节大小、资源子目录（`scripts`、`references`、`examples`、`resources`）及格式异常／跳过标记。`/skills <name>` 查看最新正文，超过 32 KiB 时按安全 UTF-8 字符／换行边界截断，不改原文件。超过 128 KiB、二进制／非常规文件、符号链接或不安全路径会跳过；通过有界 fd 读取与 inode/dev 校验防护替换及增长竞态。两个命令保持完全本地只读：不启动 ACP、不花 token、不写 `state.json`、不提交待发输入、不失效 guarded recovery，任务运行中也可随时查看。`/status` 不变。
 - `/skills draft [聚焦说明]` 在当前空闲的活跃会话内触发（保留当前后端真实的工具执行与排错上下文），让 Agent 通过 `wanda skills propose` 提交新建或原位修订 Bot 技能的方案，仅保存待审提案并等待主人确认，本次严禁直接修改技能或配套文件；内置模板不写入历史归档（归档 `origin` 标为 `memory_consolidation`），无会话或忙碌时本地拒绝且不写 `state.json`。
 - `/skills use <name> [任务说明]` 先经 `readBotSkill` 完整校验，再引导当前会话按需读取对应 `SKILL.md` 并执行任务（不注入 32 KiB 技能正文，也不把内部引导语写入历史归档）。
-- 在配置默认目录由 `agy acp` 原生发现；非 ephemeral Pi 会话另按上文规则加载已校验的默认大脑技能路径；切到不同 canonical cwd 后，首轮冻结快照仅追加技能参考索引（名称、最多 160 字符的单行简介、文件路径），严格控制在 30 条／4 KiB 内（含省略提示）。长会话（Telegram 与 `acp-proxy` 双通道）中一旦检测到技能新增、修改或删除，会在下一条普通消息前注入一次不超过 8 项／1 KiB 的无正文增量提示，引导 Agent 按需重读变更的 `SKILL.md`（无变更零注入；需要刷新原生发现时仍可用 `/new`）。索引与增量提示均不能覆盖系统边界或 `BOT.md`。
+- 在配置默认目录由 `agy acp` 原生发现；非 ephemeral Pi 会话另按上文规则加载已校验的默认大脑技能路径；切到不同 canonical cwd 后，首轮冻结快照仅追加技能参考索引（名称、单行简介、文件路径），未绑定 `KNOWLEDGE_ROOT` 时维持 30 条／4 KiB 预算，绑定 `KNOWLEDGE_ROOT` 时自动扩展至 12 KiB 以避免截断靠后的知识库维护技能。长会话（Telegram 与 `acp-proxy` 双通道）中一旦检测到技能新增、修改或删除，会在下一条普通消息前注入一次不超过 8 项／1 KiB 的无正文增量提示，引导 Agent 按需重读变更的 `SKILL.md`（无变更零注入；需要刷新原生发现时仍可用 `/new`）。索引与增量提示均不能覆盖系统边界或 `BOT.md`。
 
 ### 使用观测、巡检与轻提醒
 
@@ -261,6 +261,19 @@ wanda skills rollback <entryId> <digest>
       "prompt": "Check project health; notify only when something needs attention."
     }
   ]
+}
+```
+
+每周静默知识库结构体检（知识库园丁）示例：配合 `KNOWLEDGE_ROOT`、`knowledge_health` 与 `heartbeat: true`，无结构异常时静默不打扰，有异常才推送简报（添加后仍须通过 `/cron show` + 审批生效）：
+
+```json
+{
+  "id": "weekly-knowledge-gardener",
+  "name": "Weekly Knowledge Health Check",
+  "cron": "0 9 * * 0",
+  "timezone": "Asia/Shanghai",
+  "heartbeat": true,
+  "prompt": "Call knowledge_health with checks [\"broken_links\", \"frontmatter\", \"conflicts\"] (read-only; do not modify files). If broken_links, frontmatter, and conflicts counts are all 0, scanned.budgetReached is false, and incomplete is absent/empty, reply with exactly [[NO_NOTIFY]]. Otherwise summarize the findings concisely by category with file paths and line numbers."
 }
 ```
 
@@ -354,7 +367,7 @@ ACP_PROXY_SOURCE=paseo
 | `MESSAGE_BATCH_MS` | `1200` | 普通消息去抖毫秒数，整数 0–10000；`0` 关闭短消息合批，但相册仍合批 |
 | `ALBUM_DEBOUNCE_MS` | `800` | 相册去抖毫秒数，整数 100–5000；相册实际使用它与 `MESSAGE_BATCH_MS` 中的较大值 |
 | `HISTORY_ARCHIVE_ENABLED` | `true` | 开启脱敏月度归档（`true` / `false`）；关闭后停止新增归档并禁用 CLI/MCP 历史检索，Telegram 本地 `/history` 与 `memory_*` 工具仍可用 |
-| `WANDA_MCP_ENABLED` | `true` | 向 agy/Pi 会话挂载 `wanda-brain`（`session_search`、`memory_read`、`memory_write`，配置时另有 `knowledge_search`）；不挂载到复盘 runner |
+| `WANDA_MCP_ENABLED` | `true` | 向 agy/Pi 会话挂载 `wanda-brain`（`session_search`、`memory_read`、`memory_write`，配置 `KNOWLEDGE_ROOT` 时另含 `knowledge_search`、`knowledge_overview`、`knowledge_links`、`knowledge_health`、`knowledge_capture`）；不挂载到复盘 runner |
 | `CRON_ENABLED` | `true` | 自动调度开关（`true` / `false`），关闭后手动管理仍可用 |
 | `CRON_MAX_CONCURRENCY` | `1` | 隔离任务并发上限，整数 1–3；超出 FIFO 排队 |
 | `AUTO_SEED_SKILL_MANAGER` | `true` | 启动时仅在缺失时种下 Bot 元技能，只允许 `true` / `false`，绝不覆盖 |
@@ -362,6 +375,7 @@ ACP_PROXY_SOURCE=paseo
 | `CONTEXT_WARN_PERCENT` | `75` | 上下文提醒阈值：整数 50–95，或 `0` 关闭 |
 | `DEFAULT_CWD` | `~/.wanda/workspace` | Bot 私有大脑与默认工作目录（启动时以 `0700` 自动创建） |
 | `KNOWLEDGE_ROOT` | 空 | 可选个人知识库目录（在 Bot 层外挂，不改变 `DEFAULT_CWD` 默认工作目录）。须已存在、位于 `ALLOWED_CWD_ROOTS` 内，不包含 `STATE_FILE`，不命中敏感或受保护状态路径。绝不自动创建；doctor 对缺失或无效目录报 FAIL。规范化后等同 `DEFAULT_CWD` 时取消独立绑定。 |
+| `KNOWLEDGE_INBOX` | 空 | 可选收件箱相对路径（相对于 `KNOWLEDGE_ROOT`，如 `Notes/Inbox`），供 `knowledge_capture` 与 Telegram `/note` 使用。非空时必须配置 `KNOWLEDGE_ROOT`，禁止绝对路径、`..`、排除目录（含 `Archive`）与符号链接父链；留空时按顺序探测 `Notes/Inbox` → `Inbox`，均不存在则在首次捕获时自动创建 `Inbox/`。 |
 | `KNOWLEDGE_SKILLS` | 空 | 仅过滤知识库技能：留空保持原行为与首轮提示词字节；单独 `NONE` 隐藏全部知识库技能，或最多 50 项逗号分隔的 `SKILL_NAME_PATTERN` 名称（去重保序）。非空时必须配置 `KNOWLEDGE_ROOT`；空项、非法名称、混写 `NONE` 均拒绝。缺失技能仅由 doctor 告警，不阻断启动。Bot 私有技能始终保留。 |
 | `ALLOWED_CWD_ROOTS` | 空 | 允许切换的工作目录根路径（逗号分隔）；留空默认限制在当前用户家目录内 |
 | `STATE_FILE` | `~/.wanda/state/state.json` | 桥接状态文件（会话 ID、偏好配置、语言记忆），与工作目录强制隔离 |

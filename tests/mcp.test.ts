@@ -90,7 +90,7 @@ for (const configured of [false, true]) test(`mounted entry cleans env, no PATH 
   const output = execFileSync(server.command, server.args, { env, cwd: h.root, input: frames.map(wire).join(""), encoding: "utf8", timeout: 10_000 });
   const replies = output.trim().split("\n").map(s => JSON.parse(s)); assert.equal(replies.length, 4);
   const tools = replies[2]!.result.tools;
-  assert.equal(tools.length, configured ? 7 : 3); assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < (configured ? 5500 : 3500));
+  assert.equal(tools.length, configured ? 8 : 3); assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < (configured ? 6500 : 3500));
   const knowledge = JSON.parse(replies[3]!.result.content[0].text);
   if (configured) {
     assert.equal(knowledge.kind, "ok"); assert.equal(knowledge.results[0].path, "needle.md");

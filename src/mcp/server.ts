@@ -6,6 +6,7 @@ import type { HistoryOptions } from "../bridge/memory/history.js";
 import { knowledgeSearch, type KnowledgeSearchOptions } from "../bridge/knowledge/search.js";
 import { knowledgeOverview } from "../bridge/knowledge/overview.js";
 import { knowledgeLinks } from "../bridge/knowledge/links.js";
+import { knowledgeHealth } from "../bridge/knowledge/health.js";
 import { knowledgeCapture } from "../bridge/knowledge/capture.js";
 
 export const MAX_MCP_FRAME_BYTES = 1024 * 1024;
@@ -64,6 +65,18 @@ export const KNOWLEDGE_LINKS_TOOL = {
   } },
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 };
+export const KNOWLEDGE_HEALTH_TOOL = {
+  name: "knowledge_health", description: "Read-only structural audit of KNOWLEDGE_ROOT: broken links, orphans, frontmatter, sync conflicts/empty/oversized, stale notes.",
+  inputSchema: { type: "object", additionalProperties: false, properties: {
+    scope: { type: "string", maxLength: 256 },
+    checks: { type: "array", minItems: 1, maxItems: 5, items: { type: "string", enum: ["broken_links", "orphans", "frontmatter", "conflicts", "stale"] } },
+    staleDays: { type: "integer", minimum: 1, maximum: 3650, default: 90 },
+    maxBytes: { type: "integer", minimum: 65536, maximum: 20971520, default: 524288 },
+    includeArchive: { type: "boolean", default: false },
+    limitPerCheck: { type: "integer", minimum: 1, maximum: 30, default: 15 },
+  } },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+};
 export const KNOWLEDGE_CAPTURE_TOOL = {
   name: "knowledge_capture", description: "Save a quick note or daily append into the KNOWLEDGE_ROOT inbox only. Rejects secrets; never overwrites existing notes.",
   inputSchema: { type: "object", additionalProperties: false, required: ["content"], properties: {
@@ -112,11 +125,11 @@ export class McpSession {
       if (params.cursor !== undefined) return error(id as string | number, -32602, "Invalid cursor");
       return result({ tools: this.options?.mcpEnabled === false ? [] : [
         ...(this.options?.historyArchiveEnabled === false ? [] : [SESSION_SEARCH_TOOL]), MEMORY_READ_TOOL, MEMORY_WRITE_TOOL,
-        ...(this.options?.knowledgeRoot ? [KNOWLEDGE_SEARCH_TOOL, KNOWLEDGE_OVERVIEW_TOOL, KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_CAPTURE_TOOL] : []),
+        ...(this.options?.knowledgeRoot ? [KNOWLEDGE_SEARCH_TOOL, KNOWLEDGE_OVERVIEW_TOOL, KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, KNOWLEDGE_CAPTURE_TOOL] : []),
       ] });
     }
     if (method === "tools/call") {
-      if (!["session_search", "memory_read", "memory_write", "knowledge_search", "knowledge_overview", "knowledge_links", "knowledge_capture"].includes(params.name as string)) return error(id as string | number, -32602, "Unknown tool");
+      if (!["session_search", "memory_read", "memory_write", "knowledge_search", "knowledge_overview", "knowledge_links", "knowledge_health", "knowledge_capture"].includes(params.name as string)) return error(id as string | number, -32602, "Unknown tool");
       const args = params.arguments === undefined ? {} : params.arguments;
       const unavailable: MemoryFailure = { kind: "error", error: "unavailable", message: "Tool unavailable or disabled." };
       const stopped: MemoryFailure = { kind: "error", error: "circuit_open", stopRetry: true, message: "Three consecutive memory_write failures. Stop retrying, do not bypass via other editors, and reply directly to the user." };
@@ -130,6 +143,7 @@ export class McpSession {
         else if (params.name === "knowledge_search") response = this.options.knowledgeRoot ? knowledgeSearch(this.options, args) : unavailable;
         else if (params.name === "knowledge_overview") response = this.options.knowledgeRoot ? knowledgeOverview(this.options, args) : unavailable;
         else if (params.name === "knowledge_links") response = this.options.knowledgeRoot ? knowledgeLinks(this.options, args) : unavailable;
+        else if (params.name === "knowledge_health") response = this.options.knowledgeRoot ? knowledgeHealth(this.options, args) : unavailable;
         else if (params.name === "knowledge_capture") response = this.options.knowledgeRoot ? knowledgeCapture(this.options, args) : unavailable;
         else if (params.name === "memory_read") response = object(args) && !Object.keys(args).length ? memoryRead(this.options)
           : { kind: "error", error: "invalid_input", message: "memory_read accepts no arguments." };

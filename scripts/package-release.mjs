@@ -107,6 +107,10 @@ function stageRuntime(stageDir) {
     const src = join(repoRoot, file);
     if (existsSync(src)) cpSync(src, join(stageDir, file));
   }
+  const templatesSkillsDir = join(repoRoot, "templates", "skills");
+  if (existsSync(templatesSkillsDir)) {
+    cpSync(templatesSkillsDir, join(stageDir, "templates", "skills"), { recursive: true });
+  }
   if (existsSync(join(stageDir, "install.sh"))) chmodSync(join(stageDir, "install.sh"), 0o755);
 
   copyProdDependencies(repoRoot, stageDir);

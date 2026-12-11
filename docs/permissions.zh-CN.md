@@ -82,7 +82,7 @@ Wanda 把权限分成两个职责清晰的控制面，同时覆盖 `agy` 和 `pi
 
 - 全部 `git` 命令（含 `git push`、`git rebase`、`git reset`、`git clean`、`git branch -D` 等）
 - 常规开发、网络与远端运维命令（`npm`/`pnpm`/`uv`、`curl`/`wget`、`gh`、`ssh`/`scp`/`rsync`、`rg`/`grep`、普通管道与通配符）
-- `wanda-brain` 全部工具（`memory_read`、`session_search`、`knowledge_search`、`memory_write`）以及已挂载的外部 MCP 工具（如 `chrome-devtools`、`paseo`）
+- `wanda-brain` 全部工具（只读 `memory_read`、`session_search`、`knowledge_search`、`knowledge_overview`、`knowledge_links`、`knowledge_health`，以及非 `plan` 模式下的受控写入 `memory_write`、`knowledge_capture`）以及已挂载的外部 MCP 工具（如 `chrome-devtools`、`paseo`）
 
 ## 会话级临时放行与连续拒绝熔断
 

@@ -14,13 +14,13 @@ import type { ChatState } from "../state-store.js";
 import type { IsolatedRun } from "./isolated-runner.js";
 
 const BRAIN_MCP_SERVER_NAME = "wanda-brain";
-const BRAIN_READ_ONLY_TOOLS = new Set(["memory_read", "session_search", "knowledge_search", "knowledge_overview", "knowledge_links"]);
+const BRAIN_READ_ONLY_TOOLS = new Set(["memory_read", "session_search", "knowledge_search", "knowledge_overview", "knowledge_links", "knowledge_health"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-function matchReadOnlyBrainTool(toolCall: PermissionRequest["toolCall"]): "memory_read" | "session_search" | "knowledge_search" | "knowledge_overview" | "knowledge_links" | undefined {
+function matchReadOnlyBrainTool(toolCall: PermissionRequest["toolCall"]): "memory_read" | "session_search" | "knowledge_search" | "knowledge_overview" | "knowledge_links" | "knowledge_health" | undefined {
   const { name, kind, title, rawInput, args } = toolCall as Record<string, unknown>;
   if (name !== "call_mcp_tool" || kind !== "execute" || !isRecord(rawInput)) return undefined;
   const { ServerName, ToolName, Arguments } = rawInput;
@@ -32,7 +32,7 @@ function matchReadOnlyBrainTool(toolCall: PermissionRequest["toolCall"]): "memor
     if (args.Arguments !== undefined && !isRecord(args.Arguments)) return undefined;
     if (!isDeepStrictEqual(args.Arguments, Arguments)) return undefined;
   }
-  return ToolName as "memory_read" | "session_search" | "knowledge_search" | "knowledge_overview" | "knowledge_links";
+  return ToolName as "memory_read" | "session_search" | "knowledge_search" | "knowledge_overview" | "knowledge_links" | "knowledge_health";
 }
 
 export interface PendingApproval {
@@ -195,7 +195,7 @@ export class InteractionCoordinator {
     const toolName = matchReadOnlyBrainTool(req.toolCall);
     if (!toolName) return undefined;
     if (toolName === "session_search" && cfg.historyArchiveEnabled === false) return undefined;
-    if ((toolName === "knowledge_search" || toolName === "knowledge_overview" || toolName === "knowledge_links") && !cfg.knowledgeRoot) return undefined;
+    if ((toolName === "knowledge_search" || toolName === "knowledge_overview" || toolName === "knowledge_links" || toolName === "knowledge_health") && !cfg.knowledgeRoot) return undefined;
     return this.singleAllowOnceOption(req);
   }
 

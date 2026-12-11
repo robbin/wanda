@@ -40,7 +40,7 @@
 
 很多人担心“默认走 Wanda 会因为携带长期记忆和技能而白白烧掉大量 Token”。按 Wanda 的实际预算与缓存机制算下来，这部分固定开销其实非常克制：
 
-- 硬预算封顶：`acp-proxy` 通道内置指令上限 4.5 KiB（Telegram 通道 7 KiB），`wanda-brain` MCP 基础三个工具定义约 2.4 KiB（配置 `KNOWLEDGE_ROOT` 启用 `knowledge_search` 后四工具总计控制在 3.5 KiB 以内），跨目录技能仅注入极简目录索引（上限 4 KiB，绝不注入技能正文），`MEMORY.md` 硬顶 16 KiB（日常精简维护通常在 2–6 KiB）。
+- 硬预算封顶：`acp-proxy` 通道内置指令上限 4.5 KiB（Telegram 通道 7 KiB），`wanda-brain` MCP 基础三个工具定义约 2.4 KiB（配置 `KNOWLEDGE_ROOT` 启用完整五件知识库原语后，八个工具定义总计控制在 6.5 KiB 以内），跨目录技能仅注入极简目录索引（未绑定知识库时上限 4 KiB，绑定 `KNOWLEDGE_ROOT` 后条件扩展至 12 KiB，绝不注入技能正文），`MEMORY.md` 硬顶 16 KiB（日常精简维护通常在 2–6 KiB）。
 - 首轮冻结与 Prompt Cache：每次新会话首轮合计仅增加约 3,000–8,000 tokens，不到现代长上下文窗口的 1%。由于 Wanda 严格坚持首轮冻结快照、绝不在中途改写系统前缀，整个会话后续十几轮几乎全部命中 Prompt Cache，边际成本极低。
 - 净收益通常为正：真正消耗 Token 的是大文件读取、长工具日志和反复返工。只要 Wanda 凭着长期记忆和既有技能帮你少走一两轮弯路，省下的 Token 就远超首轮注入的成本。
 
@@ -59,6 +59,12 @@
 - 当你在一次真实任务中跑通了可复用的多步工作流、踩出了新坑，或纠正了某个重复任务的做法时，趁着当前会话里还保留着完整执行上下文，直接发送 `/skills draft`（或点击回合后的轻提醒按钮）。
 - Agent 会优先原位修订本次用过的既有技能或同类技能（而非堆叠补丁，更不把流程规则重复塞进 `MEMORY.md`），提交结构化提案后由你在 Telegram 一键审批落盘，并自动写入快照回滚账本。
 - 隔一段时间执行一次本地只读的 `/skills audit`（或 `wanda skills audit`），及时发现长期闲置、重叠或高摩擦的技能，保持技能库精干锋利。
+
+### 3. 挂载知识库后的日常速记与结构体检
+
+- 配置 `KNOWLEDGE_ROOT` 后，无需切 `cwd` 即可在任意会话用 `knowledge_overview`、`knowledge_search`、`knowledge_links` 查阅目录与双向链接；手机端随手灵感可直接发 `/note`（零 Token 本地直写收件箱）或让 Agent 调用 `knowledge_capture`。
+- 可在 `schedules.json` 配一条每周只读巡检任务调用 `knowledge_health` 并开启 `heartbeat: true`（详见 [完整参考手册](./reference.zh-CN.md#定时任务与主动触达)），无断链、损坏 frontmatter 或同步冲突时返回 `[[NO_NOTIFY]]` 保持静默，有异常才推送摘要。
+- 若尚未建立自己的待办规划、联系人管理、收件箱整理与对话存档，或日常倾听减压工作流，可按需从仓库 `templates/skills/` 选用 `knowledge-tasks`、`knowledge-contacts`、`knowledge-inbox-triage`、`relax` 四份模板（默认不自动注入，避免与已有知识库技能冲突）。
 
 ## 推荐的日常闭环节奏
 

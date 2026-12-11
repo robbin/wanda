@@ -480,16 +480,15 @@ Knowledge: <KNOWLEDGE_ROOT> (domain notes/projects; read its AGENTS.md when work
 - 跨目录技能索引与 Telegram `/note`：`src/bridge/skills.ts` 保持未绑定 `KNOWLEDGE_ROOT` 为 4 KiB 零变化，仅在绑定时扩至 `MAX_KNOWLEDGE_SKILL_INDEX_BYTES = 12 KiB`；`src/telegram/bot.ts` 新增零 Token `/note`，优先捕获 `message.quote.text` 再回退 `reply_to_message`。
 - 验收状态：全仓 3165/3165 测试全绿，经 Paseo 独立三轮 code review 批准合入，已通过 `wanda update --local` 部署到本机 4 个运行中 profile。
 
-### 续做 Phase 3 & Phase 4 的关键约束（避免重踩坑）
+### 已交付（Phase 3 + Phase 4，目录重构后路径）
 
-1. Phase 3（`knowledge_health`）实现要点：
-   - 直接复用 `src/bridge/knowledge-fs.ts` 的 `openKnowledgeContext`、`enumerateKnowledgeFiles`、`readSafeUtf8File`、`extractMarkdownLinks`（必须传入 `expired` 回调）、`buildLinkIndex` 与 `resolveLinkTarget`，单趟扫描完成五项纯结构体检（`broken_links`、`orphans`、`frontmatter`、`conflicts`、`stale`），绝不触碰业务目录语义、绝不修改任何文件。
-   - 同步把 `knowledge_health` 加入 4 处只读白名单：`src/mcp/server.ts`、`src/backend/permission-policy.ts`、`src/bridge/session-manager.ts`（`BRAIN_READ_ONLY_TOOLS` + `knowledgeRoot` 门控）、`src/backend/pi-extension.ts`（受 `config.env?.KNOWLEDGE_ROOT` 门控）。
-   - `tests/mcp.test.ts` 的 `tools.length`（从 7 -> 8）与工具 Schema 字节预算需同步更新；补充每周 Cron + `[[NO_NOTIFY]]` 静默巡检范例文档。
-2. Phase 4（L2 可选 Starter 技能模板）实现要点：
-   - 保持零侵入原则：`templates/skills/` 下的 `knowledge-tasks`、`knowledge-contacts`、`knowledge-inbox-triage` 默认绝不自动注入或安装，只在用户显式选择时安装，且首段声明“若 `<KNOWLEDGE_ROOT>/AGENTS.md` 或知识库已有专属技能（如 `crm`、四件套），以知识库为准”。
-   - 若届时 `~/.wanda/shared/skills/` 已落地，可顺手支持一键安装到公共技能层。
-3. 已确认的工程边界（不反复扩大范围）：
-   - 文件路径安全继续坚持“协作式护栏 + 写前/写后双重校验”，不追求 Node.js 原生不支持的 `openat`/`renameat` 内核沙箱；
-   - 链接解析维持常用 Markdown/Obsidian 语法子集，不引入完整 CommonMark 反斜杠转义状态机；
-   - 凭据拒写定位为高危凭据尽力防护，不构造重型通用 secret scanner。
+- 纯结构健康检查（`src/bridge/knowledge/health.ts`）：复用 `src/bridge/knowledge/fs.ts` 单趟只读扫描任意 Markdown / Obsidian 知识库，完成 5 项确定性体检（`broken_links` 全库建表防跨目录误报，文件清单命中枚举上限时标 `incomplete.broken_links` 并置空防误报；`orphans` 豁免根 `README.md`/`AGENTS.md` 及收件箱，并在命中预算或跳过超大/不可读 `.md` 文件时标 `incomplete.orphans` 并置空防假孤立；纯 TS `inspectFrontmatter` 通过三态扫描与括号栈检查未闭合/YAML 语法与缩进错误/括号错配/尾随垃圾/非映射根/重复 frontmatter/空 `tags` 项；`conflicts` 识别 `.sync-conflict-`/conflicted copy/0 字节空 `.md`/超 `maxBytes` 大文件；`stale` 按最早修改时间列出沉睡笔记），硬预算 6000ms / 3000 文件 / 12 MiB 总读取 / 10 KiB 响应体。完整性判定以 `incomplete` 与 `scanned.budgetReached` 为准。
+- MCP、权限与首轮提示同步：`src/mcp/server.ts` 在绑定 `KNOWLEDGE_ROOT` 时暴露全部 5 个 `knowledge_*` 工具（共 8 工具，schema 总计 < 6.5 KiB）；同步接入 `src/backend/permission-policy.ts`、`src/bridge/session/interactions.ts`（`BRAIN_READ_ONLY_TOOLS` + `knowledgeRoot` 门控）、`src/backend/pi/extension.ts`（受 `config.env?.KNOWLEDGE_ROOT` 门控）与 `src/bridge/session/instructions.ts`。
+- L2 可选 Starter 技能模板与发行打包：新增 4 份可选模板 `templates/skills/knowledge-tasks/SKILL.md`（轻量行动规划与单文件待办）、`templates/skills/knowledge-contacts/SKILL.md`（个人 Markdown 联系人与四类信息分层）、`templates/skills/knowledge-inbox-triage/SKILL.md`（收件箱先提案后入库 + 对话结构化总结归档）、`templates/skills/relax/SKILL.md`（冷静倾听与澄清现实的个人陪伴）（默认绝不自动注入，首段声明优先遵循 `<KNOWLEDGE_ROOT>/AGENTS.md` 与知识库自有技能）；`scripts/package-release.mjs` 打包发行归档时一并带入 `templates/skills/`。
+- 文档与运维范例：在 `docs/reference.zh-CN.md` / `docs/reference.md` 补充每周 `knowledge_health` + `[[NO_NOTIFY]]` 静默知识库园丁 Cron 范例与 `KNOWLEDGE_INBOX` 配置表，并同步更新 `docs/usage-guide.*`、`docs/permissions.*`、`docs/DONE.*` 与 `TODO.*`。
+
+### 已确认的工程边界（持续遵守）
+
+- 文件路径安全继续坚持“协作式护栏 + 写前/写后双重校验”，不追求 Node.js 原生不支持的 `openat`/`renameat` 内核沙箱；
+- 链接解析维持常用 Markdown/Obsidian 语法子集，不引入完整 CommonMark 反斜杠转义状态机；
+- 凭据拒写定位为高危凭据尽力防护，不构造重型通用 secret scanner。

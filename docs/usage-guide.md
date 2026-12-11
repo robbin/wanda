@@ -38,7 +38,7 @@ Outside those three cases, default to Wanda (Telegram on mobile, or Paseo via `w
 
 A common hesitation is that loading long-term memory and skills on every Wanda session might burn too many tokens. Under Wanda's strict budgets and caching design, the fixed overhead is small:
 
-- Hard ceilings: built-in `acp-proxy` instructions are capped at 4.5 KiB (7 KiB for Telegram), `wanda-brain` MCP tool schemas total ~2.4 KiB for the three base tools (capped at ≤ 3.5 KiB when `knowledge_search` is enabled via `KNOWLEDGE_ROOT`), cross-cwd skills inject only a compact index (≤ 4 KiB, never full skill bodies), and `MEMORY.md` is capped at 16 KiB (typically 2–6 KiB in active use).
+- Hard ceilings: built-in `acp-proxy` instructions are capped at 4.5 KiB (7 KiB for Telegram), `wanda-brain` MCP tool schemas total ~2.4 KiB for the three base tools (capped under 6.5 KiB for all 8 tools when the 5 knowledge primitives are enabled via `KNOWLEDGE_ROOT`), cross-cwd skills inject only a compact index (≤ 4 KiB unbound, conditionally expanded to 12 KiB when `KNOWLEDGE_ROOT` is bound, never full skill bodies), and `MEMORY.md` is capped at 16 KiB (typically 2–6 KiB in active use).
 - Frozen first-turn snapshot for prompt caching: total overhead per new session is roughly 3,000–8,000 tokens—under 1% of modern long context windows. Because Wanda freezes the first-turn snapshot and never mutates it mid-session, subsequent turns hit prompt cache at a fraction of base cost.
 - Net token savings: real token burn comes from reading huge files, noisy tool logs, and multi-turn retries. Avoiding even one or two rounds of re-explaining your setup or repeating a known pitfall saves far more than the initial snapshot costs.
 
@@ -57,6 +57,12 @@ While chats are archived automatically into `history/YYYY-MM.jsonl`, turning raw
 - Whenever a live task uncovers a reusable multi-step workflow, hits a new pitfall, or corrects how a recurring task should be done, run `/skills draft` (or tap the post-turn suggestion button) while real execution context is still live in the session.
 - The agent prioritizes patching the skill just used or a related existing skill in place—never stacking redundant patches or duplicating procedures in `MEMORY.md`—and submits a proposal for one-tap approval with automatic rollback ledger snapshots.
 - Periodically run local, read-only `/skills audit` (or `wanda skills audit`) to spot stale, unused, overlapping, or high-friction skills and keep your skill library lean.
+
+### 3. Quick Capture & Structural Gardening for Mounted Knowledge Vaults
+
+- With `KNOWLEDGE_ROOT` configured, any session can inspect vault layout, search notes, and check backlinks across working directories via `knowledge_overview`, `knowledge_search`, and `knowledge_links`; on mobile, `/note` saves quick captures directly to the inbox at zero token cost (alongside `knowledge_capture`).
+- Add an optional weekly `heartbeat: true` Cron job calling `knowledge_health` (see the [full reference](./reference.md#scheduled-tasks-and-proactive-outreach)) to stay silent with `[[NO_NOTIFY]]` when clean and notify only when broken links, malformed frontmatter, or sync conflicts appear.
+- If you have not built your own task planning, contact management, inbox-triage / conversation-save, or calm decompression workflows yet, opt-in starter skill templates are provided under `templates/skills/` (`knowledge-tasks`, `knowledge-contacts`, `knowledge-inbox-triage`, `relax`); they are never auto-injected and defer to your vault's `AGENTS.md` and existing skills.
 
 ## Recommended Daily Loop
 

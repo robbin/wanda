@@ -42,10 +42,6 @@ Evolving from passive chat bridge to zero-friction everyday reminders, minimal q
 - [ ] Unified "Needs Attention" inbox (`/inbox`)
   - Aggregate cross-topic, cross-profile items awaiting user action via Telegram `/inbox` and `wanda inbox`: unanswered questions, pending approvals (memory/skill/Cron/permissions), blocked sessions needing re-login or intervention, failed tasks awaiting decisions, and unread async deliverables.
   - Each item links back to its original topic/context and supports marking handled, snoozing, or jumping back—without building a custom UI or pretending expired permission prompts remain valid after restarts.
-- [ ] Knowledge Toolkit Phase 3 & 4: `knowledge_health` & Optional Starter Skill Templates ([design & Phase 1–2 handoff notes](./docs/knowledge-toolkit-design.md))
-  - Background & shipped foundation (Phase 1 + 2, commit `535ba71`): keeping user-specific vault maintenance skills untouched while building a directory-agnostic toolkit in Wanda, Phase 1–2 shipped the shared safety/linear-parser layer (`knowledge-fs.ts`), three `wanda-brain` MCP tools (`knowledge_overview`, `knowledge_links`, `knowledge_capture`), `KNOWLEDGE_INBOX` config & `doctor` checks, zero-token Telegram `/note` capture, aligned AGY/Pi permissions, and conditional 12 KiB cross-cwd skill indexing.
-  - Phase 3 (`knowledge_health` pure structural audit): reuse `knowledge-fs.ts` for single-pass read-only checks across any Markdown/Obsidian vault (broken links, orphan notes, malformed YAML frontmatter, sync conflict/empty/oversized files, stale-mtime inventory), wire into AGY/Pi read-only allowlists, and document a weekly Cron + `[[NO_NOTIFY]]` quiet gardener setup.
-  - Phase 4 (L2 optional starter skill templates): add opt-in templates under `templates/skills/` (`knowledge-tasks`, `knowledge-contacts`, `knowledge-inbox-triage`) that are never auto-injected and never shadow existing vault skills (such as `crm` or custom maintenance workflows); proceed after real-world trial of Phase 1–2.
 
 ## P2: Cross-Bot Collaboration & Long-Term Ops Baseline
 

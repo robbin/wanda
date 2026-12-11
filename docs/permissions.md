@@ -82,7 +82,7 @@ Outside `auto` mode, matching any redline below always requires explicit once-on
 
 - All `git` commands (`git push`, `git rebase`, `git reset`, `git clean`, `git branch -D`, etc.)
 - Regular build, test, network, and remote ops tools (`npm`/`pnpm`/`uv`, `curl`/`wget`, `gh`, `ssh`/`scp`/`rsync`, `rg`/`grep`, ordinary pipes and globs)
-- All `wanda-brain` tools (`memory_read`, `session_search`, `knowledge_search`, `memory_write`) and mounted external MCP tools (such as `chrome-devtools`, `paseo`)
+- All `wanda-brain` tools (read-only `memory_read`, `session_search`, `knowledge_search`, `knowledge_overview`, `knowledge_links`, `knowledge_health`, plus controlled writes `memory_write` and `knowledge_capture` outside `plan` mode) and mounted external MCP tools (such as `chrome-devtools`, `paseo`)
 
 ## Session Temporary Grants & Consecutive-Denial Circuit Breaker
 

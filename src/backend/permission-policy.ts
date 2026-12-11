@@ -266,7 +266,7 @@ export function classifyAcpPermissionToolCall(toolCall: Record<string, unknown>)
     }
     if (ServerName === "wanda-brain") {
       if (ToolName === "memory_read" || ToolName === "session_search" || ToolName === "knowledge_search"
-        || ToolName === "knowledge_overview" || ToolName === "knowledge_links") {
+        || ToolName === "knowledge_overview" || ToolName === "knowledge_links" || ToolName === "knowledge_health") {
         return { sensitive: false, relaxedAutoApprove: false, readOnlySafe: false, reason: "brain_read_gated" };
       }
       if (ToolName === "memory_write") {

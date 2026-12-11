@@ -10,8 +10,9 @@ import { McpSession, MCP_VERSIONS } from "../src/mcp/server.js";
 import { extractMarkdownLinks, KNOWLEDGE_RG_PATHS } from "../src/bridge/knowledge/fs.js";
 import { knowledgeOverview } from "../src/bridge/knowledge/overview.js";
 import { knowledgeLinks } from "../src/bridge/knowledge/links.js";
+import { inspectFrontmatter, knowledgeHealth } from "../src/bridge/knowledge/health.js";
 import { knowledgeCapture, containsHighRiskSecret, resolveCaptureLockDir } from "../src/bridge/knowledge/capture.js";
-import { buildCrossCwdSkillIndex, MAX_KNOWLEDGE_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_BYTES } from "../src/bridge/skills/skills.js";
+import { buildCrossCwdSkillIndex, MAX_KNOWLEDGE_SKILL_INDEX_BYTES, MAX_SKILL_BYTES, MAX_SKILL_INDEX_BYTES, SKILL_NAME_PATTERN } from "../src/bridge/skills/skills.js";
 import { classifyAcpPermissionToolCall } from "../src/backend/permission-policy.js";
 import wandaPiExtension, { APPROVAL_PREFIX } from "../src/backend/pi/extension.js";
 import { decodePiDialog } from "../src/backend/pi/ui.js";
@@ -321,7 +322,7 @@ test("knowledge_capture creates inbox by default, serializes YAML tags safely, b
   assert.equal(knowledgeCapture(h.options, { content: "   " }).kind, "error");
 });
 
-test("MCP session exposes all 4 knowledge tools when bound and isolates capture circuit breaker from memory_write", t => {
+test("MCP session exposes all 5 knowledge tools when bound and isolates capture circuit breaker from memory_write", t => {
   const h = fixture(t);
   const session = new McpSession(h.options);
   const call = (frame: object) => session.handle(JSON.stringify({ jsonrpc: "2.0", ...frame })) as Record<string, any>;
@@ -330,8 +331,11 @@ test("MCP session exposes all 4 knowledge tools when bound and isolates capture 
   const tools = call({ id: 2, method: "tools/list" }).result.tools as Array<{ name: string }>;
   assert.deepEqual(tools.map(t => t.name), [
     "session_search", "memory_read", "memory_write",
-    "knowledge_search", "knowledge_overview", "knowledge_links", "knowledge_capture",
+    "knowledge_search", "knowledge_overview", "knowledge_links", "knowledge_health", "knowledge_capture",
   ]);
+  const healthCall = call({ id: 3, method: "tools/call", params: { name: "knowledge_health", arguments: {} } });
+  assert.equal(healthCall.result.isError, undefined);
+  assert.equal(JSON.parse(healthCall.result.content[0].text).kind, "ok");
 
   // Trigger 3 consecutive knowledge_capture failures -> circuit_open with stopRetry
   for (let i = 1; i <= 3; i++) {
@@ -409,7 +413,7 @@ test("KNOWLEDGE_INBOX validates full prefix chain, handles same-directory degene
 
 test("ACP & Pi permissions align on plan-mode deny, mount-gated trust, spoof blocking, and safe capture summaries", async t => {
   // ACP classification
-  for (const toolName of ["knowledge_overview", "knowledge_links"]) {
+  for (const toolName of ["knowledge_overview", "knowledge_links", "knowledge_health"]) {
     const c = classifyAcpPermissionToolCall({
       name: "call_mcp_tool",
       kind: "execute",
@@ -459,6 +463,10 @@ test("ACP & Pi permissions align on plan-mode deny, mount-gated trust, spoof blo
   await sendPerm("p-ln", "knowledge_links");
   await until(() => h.sent.find(f => f.id === "p-ln"));
   assert.deepEqual(h.sent.find(f => f.id === "p-ln")!.result, { outcome: { outcome: "selected", optionId: "allow" } });
+
+  await sendPerm("p-hl", "knowledge_health");
+  await until(() => h.sent.find(f => f.id === "p-hl"));
+  assert.deepEqual(h.sent.find(f => f.id === "p-hl")!.result, { outcome: { outcome: "selected", optionId: "allow" } });
 
   // Strict capture -> onceOnly approval card with safe summary (mode/title/length, never body, redacts token in title)
   await sendPerm("p-cap", "knowledge_capture", { mode: "append", title: "My Idea", content: "PRIVATE_CAPTURE_BODY" });
@@ -535,6 +543,7 @@ test("ACP & Pi permissions align on plan-mode deny, mount-gated trust, spoof blo
   // Mounted with KNOWLEDGE_ROOT
   assert.equal((await runPiCheck({ WANDA_PI_APPROVAL_MODE: "plan", WANDA_PI_PERMISSION_POLICY: "strict", WANDA_PI_BRAIN_MCP: mountedWithKnowledge }, "mcp__wanda_brain__knowledge_overview")).prompted, false);
   assert.equal((await runPiCheck({ WANDA_PI_APPROVAL_MODE: "plan", WANDA_PI_PERMISSION_POLICY: "strict", WANDA_PI_BRAIN_MCP: mountedWithKnowledge }, "mcp__wanda_brain__knowledge_links")).prompted, false);
+  assert.equal((await runPiCheck({ WANDA_PI_APPROVAL_MODE: "plan", WANDA_PI_PERMISSION_POLICY: "strict", WANDA_PI_BRAIN_MCP: mountedWithKnowledge }, "mcp__wanda_brain__knowledge_health")).prompted, false);
   assert.equal((await runPiCheck({ WANDA_PI_APPROVAL_MODE: "plan", WANDA_PI_PERMISSION_POLICY: "relaxed", WANDA_PI_BRAIN_MCP: mountedWithKnowledge }, "mcp__wanda_brain__knowledge_capture")).res?.block, true);
   assert.equal((await runPiCheck({ WANDA_PI_APPROVAL_MODE: "default", WANDA_PI_PERMISSION_POLICY: "relaxed", WANDA_PI_BRAIN_MCP: mountedWithKnowledge }, "mcp__wanda_brain__knowledge_capture")).prompted, false);
 
@@ -576,6 +585,7 @@ test("ACP & Pi permissions align on plan-mode deny, mount-gated trust, spoof blo
       "mcp__wanda_brain__knowledge_search",
       "mcp__wanda_brain__knowledge_overview",
       "mcp__wanda_brain__knowledge_links",
+      "mcp__wanda_brain__knowledge_health",
       "mcp__wanda_brain__knowledge_capture",
       "mcp__wanda-brain__knowledge_capture",
       "mcp__wanda_brain__knowledge_capture_extra",
@@ -688,4 +698,240 @@ test("Telegram /note saves directly to inbox, prefers selected quote.text over f
   await bound.message("/note OPENAI_API_KEY=sk-secret1234567890abcdef");
   assert.equal(lastMsg(), text("zh", "noteSensitive"));
   assert.equal(bound.launches(), 0);
+});
+
+for (const rgMode of (HOST_HAS_RG ? ["rg", "node"] as const : ["node"] as const)) {
+  test(`knowledge_health detects all 5 structural issue classes with zero false positives and no mutations (${rgMode})`, t => {
+    const h = fixture(t);
+    const oldDate = new Date(Date.now() - 120 * 86_400_000).toISOString();
+    const olderDate = new Date(Date.now() - 240 * 86_400_000).toISOString();
+
+    // Exempt root guides and inbox note (unlinked, must NOT be flagged as orphans)
+    writeNote(h.knowledgeRoot, "README.md", "# Vault Root\n");
+    writeNote(h.knowledgeRoot, "AGENTS.md", "# Vault Instructions\n");
+    writeNote(h.knowledgeRoot, "Notes/Inbox/quick-idea.md", "---\ntitle: Quick\ntags: [draft]\n---\nTemporary thought.\n");
+
+    // Healthy cross-linked notes with rich valid frontmatter (zero false positives)
+    writeNote(
+      h.knowledgeRoot,
+      "Area/Hub.md",
+      "---\ntitle: \"Hub: It's [WIP]\"\n标题: 中心页\ntags: [core, ]\ndescription: |\n  - dash in block scalar\n  key: colon in block scalar\n---\nLinks to [[Target]] and [Part 2](./Part%202.md).\n```\n[[not-a-broken-link]]\n```\n",
+    );
+    writeNote(h.knowledgeRoot, "Area/Part 2.md", "---\ntitle: Part 2\ntags: []\n---\nNormal numbered note.\n\n---\nHorizontal rule prose\n---\n");
+    writeNote(h.knowledgeRoot, "Other/Target.md", "# Target\nReferenced from Hub.\n");
+
+    // True broken links + orphan + stale notes
+    writeNote(h.knowledgeRoot, "Area/Broken.md", "See [[MissingNote]] and [gone](../nope.md) and [[Other/Target]].\n");
+    writeNote(h.knowledgeRoot, "Area/Orphan.md", "# Lonely\nNo links in or out.\n", oldDate);
+    writeNote(h.knowledgeRoot, "Area/Ancient.md", "Links to [[Other/Target]].\n", olderDate);
+
+    // Frontmatter defects (all 5 reasons)
+    writeNote(h.knowledgeRoot, "Fm/unclosed.md", "---\ntitle: Forgot close\nBody [[Other/Target]]\n");
+    writeNote(h.knowledgeRoot, "Fm/bad-yaml.md", "---\ntags: -\n---\nSee [[Other/Target]].\n");
+    writeNote(h.knowledgeRoot, "Fm/bad-indent.md", "---\nmeta:\n  a: 1\n b: 2\n---\nSee [[Other/Target]].\n");
+    writeNote(h.knowledgeRoot, "Fm/non-map.md", "---\n- root-list\n---\nSee [[Other/Target]].\n");
+    writeNote(h.knowledgeRoot, "Fm/dup.md", "---\ntitle: First\n---\n\n---\ntitle: Second\ntags: [dup]\n---\nSee [[Other/Target]].\n");
+    writeNote(h.knowledgeRoot, "Fm/empty-tag.md", "---\ntags:\n  - valid\n  - \"\"\n---\nSee [[Other/Target]].\n");
+
+    // Conflicts: Syncthing, Dropbox conflicted copy, empty .md, oversized .md (when maxBytes=65536)
+    writeNote(h.knowledgeRoot, "Sync/doc.sync-conflict-20261210-120000-ABC123.md", "Conflict [[Other/Target]].\n");
+    writeNote(h.knowledgeRoot, "Sync/notes (Robbin's conflicted copy 2026-12-10).txt", "conflict copy");
+    writeNote(h.knowledgeRoot, "Sync/empty.md", "");
+    writeNote(h.knowledgeRoot, "Sync/huge.md", "# Huge\n[[Other/Target]]\n" + "x".repeat(70_000));
+
+    // Excluded archive & symlink outside vault
+    writeNote(h.knowledgeRoot, "Archive/old.md", "[[BrokenArchiveLink]]\n", olderDate);
+    writeNote(h.outside, "secret.md", "[[OutsideBroken]]\n");
+    symlinkSync(resolve(h.outside, "secret.md"), resolve(h.knowledgeRoot, "Area/sym.md"));
+
+    // With default maxBytes (512 KiB), Sync/huge.md is readable so full orphan graph is complete
+    const res = knowledgeHealth(
+      { ...h.options, rgBinary: rgMode === "node" ? null : undefined },
+      { staleDays: 90 },
+    );
+    assert.equal(res.kind, "ok");
+    if (res.kind !== "ok") return;
+    assert.equal(res.engine, rgMode);
+    assert.equal(res.scanned.budgetReached, false);
+    assert.equal(res.incomplete, undefined);
+
+    // Broken links: only the 2 real broken links in Area/Broken.md
+    assert.equal(res.summary.broken_links, 2);
+    assert.deepEqual(res.issues.broken_links, [
+      { path: "Area/Broken.md", line: 1, raw: "[[MissingNote]]" },
+      { path: "Area/Broken.md", line: 1, raw: "[gone](../nope.md)" },
+    ]);
+
+    // Orphans: Area/Orphan.md and Sync/empty.md; README.md, AGENTS.md, Notes/Inbox/quick-idea.md, Sync/huge.md, Hub/Target/Part 2 are NOT flagged
+    assert.deepEqual(res.issues.orphans, ["Area/Orphan.md", "Sync/empty.md"]);
+
+    // Frontmatter: all 6 defective files caught, zero false positives on Hub/Part 2/quick-idea
+    assert.deepEqual(res.issues.frontmatter, [
+      { path: "Fm/bad-indent.md", reason: "invalid_yaml" },
+      { path: "Fm/bad-yaml.md", reason: "invalid_yaml" },
+      { path: "Fm/dup.md", reason: "duplicate_frontmatter" },
+      { path: "Fm/empty-tag.md", reason: "empty_tag" },
+      { path: "Fm/non-map.md", reason: "non_mapping_root" },
+      { path: "Fm/unclosed.md", reason: "unclosed_frontmatter" },
+    ]);
+
+    // Conflicts with default maxBytes: sync conflict files + empty.md; Part 2.md NOT flagged
+    assert.deepEqual(res.issues.conflicts, [
+      { path: "Sync/doc.sync-conflict-20261210-120000-ABC123.md", reason: "sync_conflict" },
+      { path: "Sync/empty.md", reason: "empty_file" },
+      { path: "Sync/notes (Robbin's conflicted copy 2026-12-10).txt", reason: "sync_conflict" },
+    ]);
+
+    // Lowering maxBytes to 65536 flags Sync/huge.md as oversized_file AND marks orphans incomplete
+    const smallCap = knowledgeHealth(
+      { ...h.options, rgBinary: rgMode === "node" ? null : undefined },
+      { checks: ["conflicts", "orphans"], maxBytes: 65536 },
+    );
+    assert.equal(smallCap.kind, "ok");
+    if (smallCap.kind === "ok") {
+      assert.deepEqual(smallCap.issues.conflicts, [
+        { path: "Sync/doc.sync-conflict-20261210-120000-ABC123.md", reason: "sync_conflict" },
+        { path: "Sync/empty.md", reason: "empty_file" },
+        { path: "Sync/huge.md", reason: "oversized_file", bytes: 70_024 },
+        { path: "Sync/notes (Robbin's conflicted copy 2026-12-10).txt", reason: "sync_conflict" },
+      ]);
+      assert.equal(smallCap.incomplete?.orphans?.incomplete, true);
+      assert.deepEqual(smallCap.issues.orphans, []);
+    }
+
+    // Stale: oldest first (Ancient.md before Orphan.md)
+    assert.equal(res.summary.stale, 2);
+    assert.deepEqual(res.issues.stale?.map(s => s.path), ["Area/Ancient.md", "Area/Orphan.md"]);
+
+    // Scoped check: cross-dir link from Area/Hub.md -> Other/Target.md is still valid,
+    // and Other/Target.md is NOT falsely flagged as orphan when scoped to Other/ because Area/Hub.md links to it.
+    const scopedArea = knowledgeHealth(
+      { ...h.options, rgBinary: rgMode === "node" ? null : undefined },
+      { scope: "Area", checks: ["broken_links", "orphans"] },
+    );
+    assert.equal(scopedArea.kind, "ok");
+    if (scopedArea.kind === "ok") {
+      assert.equal(scopedArea.scope, "Area");
+      assert.equal(scopedArea.summary.broken_links, 2);
+      assert.deepEqual(scopedArea.issues.orphans, ["Area/Orphan.md"]);
+      assert.equal(scopedArea.issues.frontmatter, undefined);
+    }
+
+    const scopedOther = knowledgeHealth(
+      { ...h.options, rgBinary: rgMode === "node" ? null : undefined },
+      { scope: "Other", checks: ["orphans"] },
+    );
+    assert.equal(scopedOther.kind, "ok");
+    if (scopedOther.kind === "ok") {
+      assert.deepEqual(scopedOther.issues.orphans, []);
+    }
+
+    // Archive is included only when explicitly requested
+    const withArchive = knowledgeHealth(
+      { ...h.options, rgBinary: rgMode === "node" ? null : undefined },
+      { checks: ["broken_links"], includeArchive: true },
+    );
+    assert.equal(withArchive.kind, "ok");
+    if (withArchive.kind === "ok") {
+      assert.ok(withArchive.issues.broken_links?.some(b => b.path === "Archive/old.md"));
+    }
+  });
+}
+
+test("knowledge_health marks orphans and broken_links incomplete on budget/skipped files and catches malformed YAML edge cases", t => {
+  const h = fixture(t);
+  writeNote(h.knowledgeRoot, "a.md", "Links to [[c]].\n");
+  writeNote(h.knowledgeRoot, "b.md", "Body of b.\n");
+  writeNote(h.knowledgeRoot, "c.md", "Body of c.\n");
+
+  const limited = knowledgeHealth(
+    { ...h.options, rgBinary: null, limits: { files: 2 } },
+    { checks: ["orphans", "broken_links"] },
+  );
+  assert.equal(limited.kind, "ok");
+  if (limited.kind === "ok") {
+    assert.equal(limited.scanned.budgetReached, true);
+    assert.equal(limited.incomplete?.orphans?.incomplete, true);
+    assert.equal(limited.incomplete?.broken_links?.incomplete, true);
+    assert.deepEqual(limited.issues.orphans, []);
+    assert.deepEqual(limited.issues.broken_links, []);
+  }
+
+  // Oversized out-of-scope file referencing Area/Target.md must suppress false orphan reporting
+  const hSkip = fixture(t);
+  writeNote(hSkip.knowledgeRoot, "Area/Target.md", "# Target\nNo outlinks.\n");
+  writeNote(hSkip.knowledgeRoot, "Large.md", "See [[Area/Target]].\n" + "x".repeat(70_000));
+  for (const input of [
+    { scope: "Area", checks: ["orphans"] as const, maxBytes: 65536 },
+    { checks: ["orphans"] as const, maxBytes: 65536 },
+  ]) {
+    const r = knowledgeHealth({ ...hSkip.options, rgBinary: null }, input);
+    assert.equal(r.kind, "ok");
+    if (r.kind === "ok") {
+      assert.equal(r.incomplete?.orphans?.incomplete, true);
+      assert.deepEqual(r.issues.orphans, []);
+    }
+  }
+
+  // Frontmatter helper edge cases (valid & malformed flow/quote syntax)
+  assert.equal(inspectFrontmatter("# No frontmatter\n"), undefined);
+  assert.equal(inspectFrontmatter("---\n---\nBody\n"), undefined);
+  assert.equal(inspectFrontmatter("---\ntags:\ncreated: 2026-12-11\n---\n"), undefined);
+  assert.equal(inspectFrontmatter("---\nlinks:\n  - title: A\n    url: https://a.example\n  - title: B\n    url: https://b.example\n---\n"), undefined);
+  assert.equal(inspectFrontmatter("---\ntags: [\n  a, # first\n  b\n]\n---\n"), undefined);
+  assert.equal(inspectFrontmatter("---\ntitle: \"multi\n  line\" # ok comment\n---\n"), undefined);
+  assert.equal(inspectFrontmatter("---\ntags: [a, , b]\n---\n"), "empty_tag");
+  assert.equal(inspectFrontmatter("---\ntags: [a, null]\n---\n"), "empty_tag");
+  assert.equal(inspectFrontmatter("---\ntitle: \"unclosed\n---\n"), "invalid_yaml");
+  assert.equal(inspectFrontmatter("---\ntitle: [draft}\n---\n"), "invalid_yaml");
+  assert.equal(inspectFrontmatter("---\ntitle: \"valid\" garbage\n---\n"), "invalid_yaml");
+  assert.equal(inspectFrontmatter("---\ntags: [a] garbage\n---\n"), "invalid_yaml");
+  assert.equal(inspectFrontmatter("---\ntitle: \"multi\n  line\" garbage\n---\n"), "invalid_yaml");
+  assert.equal(inspectFrontmatter("---\ntags: [\n  a\n}\n---\n"), "invalid_yaml");
+  assert.equal(inspectFrontmatter("---\n\ttitle: tab-indent\n---\n"), "invalid_yaml");
+  assert.equal(inspectFrontmatter("---\njust plain text\n---\n"), "non_mapping_root");
+
+  // Response byte cap & limitPerCheck truncation
+  const hCap = fixture(t);
+  for (let i = 0; i < 6; i++) writeNote(hCap.knowledgeRoot, `orphan-${i}.md`, `# Orphan ${i}\n`);
+  const capped = knowledgeHealth(
+    { ...hCap.options, rgBinary: null, limits: { responseBytes: 240 } },
+    { checks: ["orphans"], limitPerCheck: 5 },
+  );
+  assert.equal(capped.kind, "ok");
+  if (capped.kind === "ok") {
+    assert.equal(capped.summary.orphans, 6);
+    assert.equal(capped.truncated.orphans, true);
+    assert.ok(Buffer.byteLength(JSON.stringify(capped)) <= 240);
+  }
+
+  // Input validation & unsafe scope rejection
+  assert.equal(knowledgeHealth({ ...h.options, knowledgeRoot: undefined }, {}).kind, "error");
+  assert.equal(knowledgeHealth(h.options, { scope: "../outside" }).kind, "error");
+  assert.equal(knowledgeHealth(h.options, { checks: [] }).kind, "error");
+  assert.equal(knowledgeHealth(h.options, { checks: ["unknown"] }).kind, "error");
+  assert.equal(knowledgeHealth(h.options, { staleDays: 0 }).kind, "error");
+  assert.equal(knowledgeHealth(h.options, { maxBytes: 100 }).kind, "error");
+  assert.equal(knowledgeHealth(h.options, { limitPerCheck: 50 }).kind, "error");
+
+  symlinkSync(h.outside, resolve(h.knowledgeRoot, "SymDir"));
+  assert.equal(knowledgeHealth(h.options, { scope: "SymDir" }).kind, "error");
+});
+
+test("L2 starter skill templates are valid, self-deferring to vault conventions, and included in release staging", () => {
+  const names = ["knowledge-tasks", "knowledge-contacts", "knowledge-inbox-triage", "relax"] as const;
+  for (const name of names) {
+    assert.match(name, SKILL_NAME_PATTERN);
+    const file = resolve("templates/skills", name, "SKILL.md");
+    assert.equal(existsSync(file), true, `missing template ${file}`);
+    const raw = readFileSync(file, "utf8");
+    assert.ok(Buffer.byteLength(raw, "utf8") <= MAX_SKILL_BYTES);
+    assert.equal(inspectFrontmatter(raw), undefined, `invalid frontmatter in ${name}`);
+    assert.match(raw, new RegExp(`^---\\r?\\nname: ${name}\\r?\\ndescription: .+\\r?\\n---`), `frontmatter header in ${name}`);
+    assert.match(raw, /AGENTS\.md/, `${name} must state AGENTS.md precedence`);
+    assert.match(raw, /MEMORY\.md/, `${name} must state MEMORY.md boundary`);
+    assert.doesNotMatch(raw, /LifeOS|Wealth\/|pipeline\.md|个人哲学|商业战略/, `${name} must not leak private vault paths`);
+  }
+  const releaseScript = readFileSync(resolve("scripts/package-release.mjs"), "utf8");
+  assert.match(releaseScript, /templates",\s*"skills"/);
 });
