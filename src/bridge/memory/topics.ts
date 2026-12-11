@@ -182,7 +182,7 @@ export function parseTopicFrontmatter(text: string): TopicMetadata {
     .split("\n")
     .map(l => l.trim())
     .find(l => l && !l.startsWith("<!--"));
-  if (!until && firstContentLine) {
+  if (!until && firstContentLine && /^#+\s/.test(firstContentLine)) {
     const m = INLINE_UNTIL_RE.exec(firstContentLine);
     const candidate = m?.[1] ?? m?.[2];
     if (candidate && isValidCalendarDate(candidate)) until = candidate;

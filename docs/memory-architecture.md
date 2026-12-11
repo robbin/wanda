@@ -73,21 +73,19 @@ Fields:
 ## 4. Topic Memory Lifecycle: Create, Update, Lock, Delete
 
 - Create & update:
-  - Interactive chat: ask the bot to record a note into topic `wanda`; it calls `memory_read({ topic: "wanda" })` to fetch `version` (`"missing"` for a new file) and writes exact edits via `memory_write({ topic: "wanda", expectedVersion, op, ... })`.
-  - CLI: `wanda memory write '<JSON>' --topic <slug>` shares the exact same cooperative lock, optimistic SHA-256 version check, and safety scan.
-  - Manual editing: edit `~/.wanda/workspace/memory/<slug>.md` (or `~/.wanda/bots/<name>/workspace/memory/<slug>.md`) in any editor; takes effect on the next new session.
-- Expiry: once `until` is strictly before today, L2 auto-loading stops automatically while L1 flags `expired`; Wanda never silently deletes topic files.
-- Locking: add `locked: true` or `chmod 400` to protect hand-curated project notes from overwrites.
-- Deletion: Wanda never deletes topic files behind your back. When a project finishes, delete or archive the Markdown file manually, or trim entries with `memory_write` (`remove` / `patch`).
-
-Current scope note: incremental `/review` proposals and zero-model expiry cleanup currently target core `MEMORY.md`, while `memory/<topic>.md` is maintained via `memory_read`/`memory_write`, CLI, and manual edits. Automatic `/review` routing into specific topic files is an optional future enhancement.
+  - Interactive chat & proactive nudge: ask the bot to record a note into topic `wanda` via `memory_read({ topic })` + `memory_write({ topic, expectedVersion, ... })`; when listed topics exist and a turn yields a durable project decision or pitfall, the bot also adds one brief closing line offering to update that `memory/<topic>.md` (staying silent on routine turns and never writing without confirmation).
+  - `/review` incremental routing & approval: `/review run` (and auto-review) inspects unlocked existing topic files alongside `MEMORY.md`, routes project/domain facts, updates, or cleanups into digest-bound `topic` proposals, and runs zero-model expiry scans on unlocked topic body lines; approving a proposal writes safely with an automatic pre-write backup (locked topics and unknown slugs are always rejected).
+  - CLI & manual editing: use `wanda memory write '<JSON>' --topic <slug>` or edit files directly in any editor.
+- Expiry: frontmatter `until: YYYY-MM-DD` stops L2 auto-loading once expired while staying visible as `expired` in L1; body lines with end-of-line `· until YYYY-MM-DD` are also picked up by `/review`'s zero-model expiry scan for approval-gated removal, while whole topic files are never silently deleted.
+- Locking: add `locked: true` or `chmod 400` to block all cooperative writes, `/review` approvals, and restores.
+- Deletion: Wanda never silently deletes whole topic files. Archive or delete finished files manually, or trim entries via `memory_write` or `/review` proposals.
 
 ## 5. Anti-Entropy Hygiene & Lightweight Pre-Write Backups
 
-### `/review` Anti-Entropy (`MEMORY.md`)
+### `/review` Anti-Entropy (`MEMORY.md` & Unlocked `memory/<topic>.md`)
 
 - Time semantics: mutable snapshots carry `(as of YYYY-MM-DD)`; time-bounded items carry an end-of-line `· until YYYY-MM-DD` suffix.
-- Zero-model deterministic expiry cleanup: `/review run` scans end-of-line `· until YYYY-MM-DD` entries strictly before today and generates digest-bound pending `remove` proposals without invoking a model (preserving daily auto-review model quota; explicit rejections suppress that entry permanently by stable content identity).
+- Zero-model deterministic expiry cleanup: `/review run` scans end-of-line `· until YYYY-MM-DD` body entries strictly before today across `MEMORY.md` and eligible unlocked `memory/<topic>.md` notes (preserving topic frontmatter and any opening-line file-level `· until`, skipping locked/malformed/>16 KiB/safety-flagged topics, up to 256 discovered topics and 8 proposals per run) and generates digest-bound pending `remove` proposals without invoking a model (preserving daily auto-review model quota; explicit rejections suppress that entry permanently by stable content identity).
 - Pointer over copy, coordinated `batch` cleanup for retired/migrated entities, blocking transient OTPs/receipt IDs, and non-blocking `assistantOnlyTokens` warnings for references appearing only in assistant replies.
 
 ### Atomic Pre-Write Plain-Text Backups & Safe Restore

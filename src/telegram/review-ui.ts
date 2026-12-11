@@ -46,7 +46,7 @@ export function createReviewUi(host: TelegramUiHost, review: ReviewService) {
   const reviewErrorKey = (result: Extract<ReviewResult, { kind: "error" }>): MessageKey => {
     const keys: Record<string, MessageKey> = {
       busy: "reviewBusy", state_invalid: "reviewReadOnly", state_budget: "reviewReadOnly",
-      digest_mismatch: "reviewFingerprint", conflict: "reviewConflict", expired: "reviewExpired", not_pending: "reviewExpired",
+      digest_mismatch: "reviewFingerprint", conflict: "reviewConflict", locked: "reviewLocked", expired: "reviewExpired", not_pending: "reviewExpired",
       missing: "reviewMissing", approval_uncertain: "reviewUncertain", batch_limit: "reviewBatchLimit",
       no_match: "reviewBatchContentConflict", multiple_matches: "reviewBatchContentConflict", budget: "reviewBatchBudget",
       unsafe_content: "reviewBatchUnsafe", unsafe_proposal: "reviewBatchUnsafe", invalid_text: "reviewBatchUnsafe",

@@ -73,21 +73,19 @@ locked: false
 ## 四、主题记忆何时写入、更新、锁定与删除？
 
 - 创建与更新：
-  - 对话内协作写入：在聊天中直接告诉 Bot“把这条记进 `wanda` 项目记忆”，Bot 调用 MCP 工具 `memory_read({ topic: "wanda" })` 取得 `version`（首次创建为 `"missing"`）后，调用 `memory_write({ topic: "wanda", expectedVersion, op, ... })` 精确写入。
-  - 命令行写入：`wanda memory write '<JSON>' --topic <slug>`，与 MCP 共用同一套并发锁、乐观版本校验与安全扫描。
-  - 手动编辑：直接用任意编辑器编辑 `~/.wanda/workspace/memory/<slug>.md` 或 `~/.wanda/bots/<name>/workspace/memory/<slug>.md`，下次新会话生效。
-- 过期停用：填了 `until: YYYY-MM-DD` 且日期早于当天时，自动停止 L2 预载，但在 L1 索引保留 `expired` 提示，文件本身绝不会被静默删除。
-- 锁定保护：写入 `locked: true` 或 `chmod 400` 即可防止任何协作写入或恢复覆盖。
-- 删除清理：Wanda 绝不会在后台静默删除你的主题文件。项目结束后可由你手动 `rm` 删除、归档移走，或通过 `memory_write` 的 `remove`/`patch` 精简正文内容。
-
-当前实现边界说明：`/review` 的自动增量复盘与零模型过期清理目前面向核心 `MEMORY.md`；`memory/<topic>.md` 通过对话内 `memory_read`/`memory_write`、CLI 与手动编辑维护。将 `/review` 提案按主题自动分流到 `memory/<topic>.md` 属于后续可选演进方向。
+  - 对话内协作写入与主动轻提醒：在聊天中直接告诉 Bot“把这条记进 `wanda` 项目记忆”，Bot 调用 `memory_read({ topic: "wanda" })` 与 `memory_write({ topic: "wanda", expectedVersion, ... })` 精确写入；当存在已登记主题且某回合产出关键项目决策或踩坑时，Bot 还会在回复末尾附一句克制的轻提醒询问是否记入对应 `memory/<topic>.md`（普通日常保持静默，绝不未经确认暗中写盘）。
+  - `/review` 增量复盘与审批落盘：运行 `/review run`（或自动复盘）时，模型会看到现有未锁定主题笔记，自动把项目／领域相关的稳定事实、更新或清理分流为带 `topic` 标记的待审提案，同时对未锁定主题正文执行零模型 `· until YYYY-MM-DD` 过期扫描；提案经你在 Telegram 卡片或 CLI 批准后落盘并自动留存改前备份（锁定主题与未知 slug 一律拒绝）。
+  - 命令行与手动编辑：支持 `wanda memory write '<JSON>' --topic <slug>` 或任意编辑器直接修改。
+- 过期停用：frontmatter 中的 `until: YYYY-MM-DD` 过期后自动停止 L2 预载并在 L1 标出 `expired`；正文中的阶段性行尾 `· until YYYY-MM-DD` 条目还会由 `/review` 零模型扫描产出删除提案供你审批，但绝不会静默删除整份主题文件。
+- 锁定保护：写入 `locked: true` 或 `chmod 400` 即可防止任何协作写入、`/review` 审批与恢复覆盖。
+- 删除清理：Wanda 绝不会在后台静默删除整份主题文件。项目结束后可由你手动删除或归档，或通过 `memory_write`／`/review` 的 `remove`/`patch` 精简条目。
 
 ## 五、防熵增纪律与改前轻备份
 
-### `/review` 防熵增（核心 `MEMORY.md`）
+### `/review` 防熵增（核心 `MEMORY.md` 与未锁定 `memory/<topic>.md`）
 
 - 时间锚点：带变化属性的事实快照标 `(as of YYYY-MM-DD)`；有时效的阶段性条目在行尾加 `· until YYYY-MM-DD`。
-- 零模型确定性过期扫描：运行 `/review run`（或自动复盘）时，严格早于当日的行尾 `· until YYYY-MM-DD` 条目无需调用大模型即自动生成待审 `remove` 提案（不消耗单日模型配额）；拒绝后按稳定内容身份永久抑制，不再重复打扰。
+- 零模型确定性过期扫描：运行 `/review run`（或自动复盘）时，对 `MEMORY.md` 与符合条件的未锁定 `memory/<topic>.md` 正文（完整保留主题 frontmatter 及首行文件级 `· until`，自动跳过锁定／畸形／超 16 KiB／安全扫描命中的主题，遵循 256 份发现上限与单轮 8 条提案上限）中严格早于当日的行尾 `· until YYYY-MM-DD` 条目，无需调用大模型即自动生成待审 `remove` 提案（不消耗单日模型配额）；拒绝后按稳定内容身份永久抑制，不再重复打扰。
 - 指针优于抄录、退役实体联动 `batch` 清扫、拦截一次性验证码／回执流水，以及对仅出自助手回复的数字／路径／URL 标注 `assistantOnlyTokens` 核验预警。
 
 ### 改前纯文本轻备份与一键预览恢复

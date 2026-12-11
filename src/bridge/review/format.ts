@@ -32,7 +32,12 @@ export function formatProposalOpBadge(operation: ProposalOperation, locale: Loca
   return opNames[locale][operation.op];
 }
 
+function proposalTargetLabel(proposal: Pick<ReviewProposal, "topic">): string {
+  return proposal.topic ? `memory/${proposal.topic}.md` : "MEMORY.md";
+}
+
 function warningText(proposal: ReviewProposal, locale: Locale): string {
+  const targetLabel = proposalTargetLabel(proposal);
   const lines: string[] = [];
   if (proposal.ungroundedTokens?.length) lines.push((locale === "zh"
     ? "事实引用待核验（输入与原记忆中未找到）：" : "References need verification (not found in input or existing memory): ") +
@@ -44,13 +49,14 @@ function warningText(proposal: ReviewProposal, locale: Locale): string {
     ? "疑似包含一次性验证码、交易参考号或低价值流水编号，建议留在原始记录中而非写入长期记忆。"
     : "May contain one-off verification codes, transaction references, or transient receipt IDs; keep those in original records instead of long-term memory.");
   if (proposal.largeDeletion !== undefined) lines.push(locale === "zh"
-    ? `MEMORY.md 净删减约 ${proposal.largeDeletion}%，请核对是否丢失重要信息。`
-    : `MEMORY.md net deletion is about ${proposal.largeDeletion}%; check for lost information.`);
+    ? `${targetLabel} 净删减约 ${proposal.largeDeletion}%，请核对是否丢失重要信息。`
+    : `${targetLabel} net deletion is about ${proposal.largeDeletion}%; check for lost information.`);
   return lines.length ? (locale === "zh" ? "核验预警（非阻断，请重点审阅）：\n" : "Verification warnings (non-blocking; review carefully):\n") + lines.join("\n") : "";
 }
 
 export function formatProposalSummary(proposal: ReviewProposal, index: number, locale: Locale): string {
   const badge = formatProposalOpBadge(proposal.operation, locale);
+  const targetLabel = proposalTargetLabel(proposal);
   const shortId = proposal.proposalId.slice(0, 8);
   const compact = (text: string, limit: number) => {
     const chars = Array.from(escapeUnsafeDisplayText(text).replace(/\s+/gu, " ").trim());
@@ -60,14 +66,14 @@ export function formatProposalSummary(proposal: ReviewProposal, index: number, l
   const heading = operations.flatMap(op => op.op === "patch" ? [op.text, op.oldText] : [op.op === "remove" ? op.oldText : op.text])
     .map(text => /^ {0,3}#{1,3}[\t ]+([^\n]+)$/m.exec(text)?.[1]).find(Boolean);
   const section = heading ? compact(heading.replace(/[\t ]+#+[\t ]*$/, ""), 24) : "";
-  return `${index + 1}. [${badge}] MEMORY.md${section ? ` · ${section}` : ""} · #${shortId}\n${compact(proposal.rationale, 140)}${warningText(proposal, locale) ? "\n" + warningText(proposal, locale) : ""}`;
+  return `${index + 1}. [${badge}] ${targetLabel}${section ? ` · ${section}` : ""} · #${shortId}\n${compact(proposal.rationale, 140)}${warningText(proposal, locale) ? "\n" + warningText(proposal, locale) : ""}`;
 }
 
-function formatSingleOperation(op: MemoryOperation, locale: Locale): string {
+function formatSingleOperation(op: MemoryOperation, locale: Locale, targetLabel: string): string {
   if (op.op === "add") {
     return locale === "zh"
-      ? `【追加到 MEMORY.md 末尾】\n${escapeUnsafeDisplayText(op.text)}`
-      : `[Append to MEMORY.md]\n${escapeUnsafeDisplayText(op.text)}`;
+      ? `【追加到 ${targetLabel} 末尾】\n${escapeUnsafeDisplayText(op.text)}`
+      : `[Append to ${targetLabel}]\n${escapeUnsafeDisplayText(op.text)}`;
   }
   if (op.op === "patch") {
     return locale === "zh"
@@ -79,13 +85,13 @@ function formatSingleOperation(op: MemoryOperation, locale: Locale): string {
     : `[Text to remove]\n${escapeUnsafeDisplayText(op.oldText)}`;
 }
 
-function formatOperationBlock(operation: ProposalOperation, locale: Locale): string {
-  if (operation.op !== "batch") return formatSingleOperation(operation, locale);
+function formatOperationBlock(operation: ProposalOperation, locale: Locale, targetLabel: string): string {
+  if (operation.op !== "batch") return formatSingleOperation(operation, locale, targetLabel);
   return operation.operations.map((item, index) => {
     const title = locale === "zh"
       ? `第 ${index + 1} 步 · ${opNames.zh[item.op]}（${item.op}）`
       : `Step ${index + 1} · ${opNames.en[item.op]} (${item.op})`;
-    return `${title}\n${formatSingleOperation(item, locale)}`;
+    return `${title}\n${formatSingleOperation(item, locale, targetLabel)}`;
   }).join("\n\n");
 }
 
@@ -114,10 +120,11 @@ export function formatProposalDetails(
       ? "安全提示：该提案包含不允许的控制字符，已转义显示并禁用审批，请在本机核查。"
       : "Security notice: this proposal contains disallowed control characters. Escaped for display; approval is disabled. Inspect locally.");
   }
+  const targetLabel = proposalTargetLabel(proposal);
   if (locale === "zh") {
-    sections.push(`记忆修改提案 · ${status}\n类型：${opLabel}`);
+    sections.push(`记忆修改提案 · ${status}\n类型：${opLabel}${proposal.topic ? `\n目标文件：${targetLabel}` : ""}`);
     sections.push(`理由：\n${escapeUnsafeDisplayText(proposal.rationale)}`);
-    sections.push(`拟修改内容：\n${formatOperationBlock(proposal.operation, locale)}`);
+    sections.push(`拟修改内容：\n${formatOperationBlock(proposal.operation, locale, targetLabel)}`);
     if (proposal.uncertainty.trim()) sections.push(`不确定性：\n${escapeUnsafeDisplayText(proposal.uncertainty)}`);
     const sourceLines = proposal.sourceAnchors.map(a => `- ${escapeUnsafeDisplayText(a)}`).join("\n");
     sections.push(`依据（${proposal.sourceAnchors.length} 条对话 · sourceAnchors）：\n${sourceLines}`);
@@ -139,9 +146,9 @@ export function formatProposalDetails(
     if (actionable) auditLines.push(`手动批准：${commandPrefix} approve ${proposal.proposalId} ${proposal.digest}`);
     sections.push(auditLines.join("\n"));
   } else {
-    sections.push(`Memory proposal · ${status}\nType: ${opLabel}`);
+    sections.push(`Memory proposal · ${status}\nType: ${opLabel}${proposal.topic ? `\nTarget: ${targetLabel}` : ""}`);
     sections.push(`Rationale:\n${escapeUnsafeDisplayText(proposal.rationale)}`);
-    sections.push(`Proposed change:\n${formatOperationBlock(proposal.operation, locale)}`);
+    sections.push(`Proposed change:\n${formatOperationBlock(proposal.operation, locale, targetLabel)}`);
     if (proposal.uncertainty.trim()) sections.push(`Uncertainty:\n${escapeUnsafeDisplayText(proposal.uncertainty)}`);
     const sourceLines = proposal.sourceAnchors.map(a => `- ${escapeUnsafeDisplayText(a)}`).join("\n");
     sections.push(`Sources (${proposal.sourceAnchors.length} events · sourceAnchors):\n${sourceLines}`);
