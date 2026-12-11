@@ -18,13 +18,14 @@ function fixture(t: TestContext, platform = "linux") {
   fs.writeFileSync(resolve(app, "dist/index.js"), "//fixture");
   fs.writeFileSync(resolve(app, "package.json"), '{"version":"0.5.0"}');
   fs.writeFileSync(resolve(app, "install.sh"), "# never executed by these tests");
-  const node = resolve(home, "persistent/node"); fs.mkdirSync(dirname(node)); fs.writeFileSync(node, "fixture");
+  const node = resolve(home, "persistent/node"), rg = resolve(home, "persistent/rg");
+  fs.mkdirSync(dirname(node)); fs.writeFileSync(node, "fixture"); fs.writeFileSync(rg, "fixture rg", { mode: 0o755 });
   const output: string[] = [], calls: string[][] = [], timeline: string[] = [];
   const running = new Set<string>(), failRestart = new Set<string>();
   const ctx: CliContext = {
     appRoot: app, home, cwd: root, env: {}, isTTY: false,
     stdout: text => output.push(text), stderr: text => output.push(text),
-    serviceDependencies: { platform, execPath: node, uid: 501, run: (binary, args, env) => {
+    serviceDependencies: { platform, execPath: node, uid: 501, commandPaths: [dirname(node)], rgStandardPaths: [rg], run: (binary, args, env) => {
       calls.push([binary, ...args]);
       for (const key of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_IDS", "OTHER_API_KEY"]) assert.equal(env[key], undefined);
       if (binary === node) return { code: 0, stdout: "v24.18.0" };

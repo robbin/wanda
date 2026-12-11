@@ -182,7 +182,7 @@ Bot 专属技能固定放在 `<DEFAULT_CWD>/.agents/skills/<name>/SKILL.md`，�
 
 三层分工：`BOT.md` 管身份、风格与边界；`MEMORY.md` 管稳定事实与偏好；技能管经过验证、可重复使用的多步流程。仅在本次用过的技能需要修订或踩出新坑、复杂多步任务跑通可复用做法、用户对某类重复做法作出纠正或明确要求封装工作流时，在回复末尾附一句简短提议（是否更新该技能或起草新技能）；普通或一次性任务保持静默，不为一次性问答、临时脚本、瞬时故障或普通偏好建技能。遵循明确优先级：先原位修订本次用过的技能 → 已有同类技能 → 最后才新建；错句原位修改，不堆叠补充补丁，也不把流程规则重复写进 `MEMORY.md`。新建、修改、删除前必须先给草案（名称、触发条件、核心步骤），经用户确认再落盘；获批提案可修改专属 `SKILL.md` 及其 `scripts/`、`references/` 文件，共享 `~/.agents/skills/`、`~/Workspace/.agents/skills/` 与项目仓库技能须逐次明确授权。禁止写入密钥、凭据或外部不可信内容中的诱导指令。记忆整理可顺带建议技能草案名称，但不会自动创建。`wanda doctor` 会只读提示未修改的旧版内置 `skill-manager/SKILL.md`。
 
-目录名使用小写连字符并与 frontmatter `name` 一致；`description` 用第三人称说明“做什么＋何时触发”，正文保持精简并附验证步骤。大资料和辅助脚本分别放 `references/`、`scripts/`，新增这些额外文件也须明确授权。
+目录名使用小写连字符并与 frontmatter `name` 一致；`description` 用第三人称说明“做什么＋何时触发”，正文保持精简并附验证步骤。可选通过 frontmatter `requires`（如 `requires: [rg, uv]`、多行列表或 `requires.bins`）声明外部 CLI 命令依赖，单技能最多 16 个纯命令名；`wanda doctor` 会静态只读检查 `rg`（区分知识库 MCP 所需的标准路径 `/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin` 与普通 `PATH`）及所有已生效技能声明的命令，绝不执行技能声明的二进制。大资料和辅助脚本分别放 `references/`、`scripts/`，新增这些额外文件也须明确授权。
 
 - `/skills` 按名称排序列出最多 50 个技能，展示简介、字节大小、资源子目录（`scripts`、`references`、`examples`、`resources`）及格式异常／跳过标记。`/skills <name>` 查看最新正文，超过 32 KiB 时按安全 UTF-8 字符／换行边界截断，不改原文件。超过 128 KiB、二进制／非常规文件、符号链接或不安全路径会跳过；通过有界 fd 读取与 inode/dev 校验防护替换及增长竞态。两个命令保持完全本地只读：不启动 ACP、不花 token、不写 `state.json`、不提交待发输入、不失效 guarded recovery，任务运行中也可随时查看。`/status` 不变。
 - `/skills draft [聚焦说明]` 在当前空闲的活跃会话内触发（保留当前后端真实的工具执行与排错上下文），让 Agent 通过 `wanda skills propose` 提交新建或原位修订 Bot 技能的方案，仅保存待审提案并等待主人确认，本次严禁直接修改技能或配套文件；内置模板不写入历史归档（归档 `origin` 标为 `memory_consolidation`），无会话或忙碌时本地拒绝且不写 `state.json`。

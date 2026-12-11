@@ -12,9 +12,11 @@ import { enumerateSkillSupportingFiles } from "./supporting-files.js";
 export const SKILL_FILENAME = "SKILL.md";
 export const SKILL_MANAGER_NAME = "skill-manager";
 export const SKILL_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+export const SKILL_DEP_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
 export const MAX_SKILL_BYTES = 32 * 1024;
 export const MAX_SKILL_FILE_BYTES = 128 * 1024;
 export const MAX_SKILLS_LIST = 50;
+export const MAX_SKILL_DEPS = 16;
 export const MAX_SKILL_INDEX_SKILLS = 30;
 export const MAX_SKILL_INDEX_BYTES = 4 * 1024;
 export const MAX_KNOWLEDGE_SKILL_INDEX_BYTES = 12 * 1024;
@@ -165,11 +167,182 @@ export function parseSkillFrontmatter(text: string): { name: string; description
   return { name, description, valid: !malformed && SKILL_NAME_PATTERN.test(name) && !!description };
 }
 
+function stripYamlComment(raw: string): string {
+  let quote: '"' | "'" | undefined;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (quote === '"') {
+      if (ch === "\\" && i + 1 < raw.length) { i++; continue; }
+      if (ch === '"') quote = undefined;
+    } else if (quote === "'") {
+      if (ch === "'" && raw[i + 1] === "'") { i++; continue; }
+      if (ch === "'") quote = undefined;
+    } else {
+      if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === "#" && (i === 0 || /[ \t]/.test(raw[i - 1]!))) return raw.slice(0, i);
+    }
+  }
+  return raw;
+}
+function splitCommaItems(raw: string): string[] {
+  const items: string[] = [];
+  let quote: '"' | "'" | undefined, start = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (quote === '"') {
+      if (ch === "\\" && i + 1 < raw.length) { i++; continue; }
+      if (ch === '"') quote = undefined;
+    } else if (quote === "'") {
+      if (ch === "'" && raw[i + 1] === "'") { i++; continue; }
+      if (ch === "'") quote = undefined;
+    } else {
+      if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === ",") { items.push(raw.slice(start, i)); start = i + 1; }
+    }
+  }
+  items.push(raw.slice(start));
+  return items;
+}
+function decodeDepToken(raw: string): { value: string; valid: boolean } {
+  const trimmed = stripYamlComment(raw).trim();
+  if (!trimmed) return { value: "", valid: false };
+  let decoded = trimmed;
+  if (trimmed.startsWith('"')) {
+    try { const parsed: unknown = JSON.parse(trimmed); if (typeof parsed !== "string") return { value: trimmed, valid: false }; decoded = parsed; }
+    catch { return { value: trimmed, valid: false }; }
+  } else if (trimmed.startsWith("'")) {
+    if (!/^'(?:[^']|'')*'$/.test(trimmed)) return { value: trimmed, valid: false };
+    decoded = trimmed.slice(1, -1).replace(/''/g, "'");
+  }
+  const cleaned = cleanMemoryText(decoded).trim();
+  return { value: cleaned, valid: SKILL_DEP_NAME_PATTERN.test(cleaned) };
+}
+function extractInlineMappingValue(inner: string, targetKey: string): string | undefined {
+  const pairs: string[] = [];
+  let quote: '"' | "'" | undefined, depth = 0, start = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]!;
+    if (quote === '"') {
+      if (ch === "\\" && i + 1 < inner.length) { i++; continue; }
+      if (ch === '"') quote = undefined;
+    } else if (quote === "'") {
+      if (ch === "'" && inner[i + 1] === "'") { i++; continue; }
+      if (ch === "'") quote = undefined;
+    } else {
+      if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === "[" || ch === "{") depth++;
+      else if (ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
+      else if (ch === "," && depth === 0) { pairs.push(inner.slice(start, i)); start = i + 1; }
+    }
+  }
+  pairs.push(inner.slice(start));
+  for (const pair of pairs) {
+    let q: '"' | "'" | undefined, d = 0, colon = -1;
+    for (let i = 0; i < pair.length; i++) {
+      const ch = pair[i]!;
+      if (q === '"') {
+        if (ch === "\\" && i + 1 < pair.length) { i++; continue; }
+        if (ch === '"') q = undefined;
+      } else if (q === "'") {
+        if (ch === "'" && pair[i + 1] === "'") { i++; continue; }
+        if (ch === "'") q = undefined;
+      } else {
+        if (ch === '"' || ch === "'") q = ch;
+        else if (ch === "[" || ch === "{") d++;
+        else if (ch === "]" || ch === "}") d = Math.max(0, d - 1);
+        else if (ch === ":" && d === 0) { colon = i; break; }
+      }
+    }
+    if (colon < 0) continue;
+    const rawKey = pair.slice(0, colon).trim();
+    const key = rawKey.startsWith('"') && rawKey.endsWith('"') ? rawKey.slice(1, -1)
+      : rawKey.startsWith("'") && rawKey.endsWith("'") ? rawKey.slice(1, -1) : rawKey;
+    if (key === targetKey) return pair.slice(colon + 1).trim();
+  }
+  return undefined;
+}
+function parseInlineDepList(raw: string): string[] {
+  const trimmed = stripYamlComment(raw).trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith("[")) {
+    if (!trimmed.endsWith("]")) return [trimmed];
+    const inner = trimmed.slice(1, -1).trim();
+    if (!inner) return [];
+    const items = splitCommaItems(inner);
+    if (items.length > 1 && items.at(-1)!.trim() === "") items.pop();
+    return items;
+  }
+  if (trimmed.startsWith("{")) {
+    if (!trimmed.endsWith("}")) return [trimmed];
+    const binsValue = extractInlineMappingValue(trimmed.slice(1, -1), "bins");
+    return binsValue ? parseInlineDepList(binsValue) : [];
+  }
+  return splitCommaItems(trimmed);
+}
+export interface ParsedSkillDependencies { bins: string[]; invalidBins: string[]; truncated: boolean }
+/** Parses optional external CLI command dependencies from SKILL.md frontmatter (`requires` or `requires.bins`). */
+export function parseSkillDependencies(text: string): ParsedSkillDependencies {
+  const clean = cleanMemoryText(text), match = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(clean);
+  if (!match) return { bins: [], invalidBins: [], truncated: false };
+  const bins: string[] = [], invalidBins: string[] = [];
+  const seen = new Set<string>(), seenInvalid = new Set<string>();
+  let truncated = false;
+  const record = (rawToken: string) => {
+    const { value, valid } = decodeDepToken(rawToken);
+    if (valid) {
+      if (seen.has(value)) return;
+      if (bins.length < MAX_SKILL_DEPS) { seen.add(value); bins.push(value); }
+      else truncated = true;
+    } else {
+      const safe = cleanMemoryText(value || rawToken).replace(/\s+/gu, " ").trim().slice(0, 64) || "(empty)";
+      if (!seenInvalid.has(safe) && invalidBins.length < 8) { seenInvalid.add(safe); invalidBins.push(safe); }
+    }
+  };
+  const lines = match[1]!.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const field = /^requires:(?:[ \t]+(.*))?$/.exec(lines[i]!);
+    if (!field) continue;
+    const inline = stripYamlComment(field[1] ?? "").trim();
+    if (inline) {
+      for (const token of parseInlineDepList(inline)) record(token);
+      continue;
+    }
+    let activeSubkey: string | undefined;
+    let subkeyIndent = -1;
+    while (i + 1 < lines.length) {
+      const next = lines[i + 1]!;
+      if (!next.trim() || /^[ \t]*#/.test(next)) { i++; continue; }
+      const indent = /^[ \t]*/.exec(next)![0].length;
+      const listMatch = /^[ \t]*-[ \t]+(.*)$/.exec(next);
+      if (indent === 0) {
+        if (activeSubkey === undefined && listMatch) { i++; record(listMatch[1]!); continue; }
+        break;
+      }
+      i++;
+      if (listMatch) {
+        if (activeSubkey === undefined || activeSubkey === "bins") record(listMatch[1]!);
+        continue;
+      }
+      const subMatch = /^([ \t]+)([A-Za-z0-9_-]+):(?:[ \t]+(.*))?$/.exec(next);
+      if (subMatch && (subkeyIndent < 0 || subMatch[1]!.length <= subkeyIndent)) {
+        activeSubkey = subMatch[2]!;
+        subkeyIndent = subMatch[1]!.length;
+        const subInline = stripYamlComment(subMatch[3] ?? "").trim();
+        if (activeSubkey === "bins" && subInline) {
+          for (const token of parseInlineDepList(subInline)) record(token);
+        }
+      }
+    }
+  }
+  return { bins, invalidBins, truncated };
+}
+
 export type SkillSource = "bot" | "knowledge";
 export interface BotSkill {
   source: SkillSource;
   name: string; filePath: string; description: string; bytes: number; subdirs: string[];
   invalidFrontmatter: boolean; nameMismatch: boolean; skipped: boolean;
+  requires?: string[]; invalidRequires?: string[]; requiresTruncated?: boolean;
 }
 type SkillRead = { kind: "missing" | "skipped" } | { kind: "ok"; text: string; bytes: number; subdirs: string[]; digest: string };
 function loadSkill(options: SkillOptions, name: string): SkillRead {
@@ -219,10 +392,14 @@ function listSkillRoot(options: SkillOptions, source: SkillSource): { skills: Bo
       .map(entry => entry.name).filter(name => source !== "knowledge" || knowledgeSkillVisible(options, name)).sort();
     verifyDirectories(options, dirs);
     const skills = names.slice(0, MAX_SKILLS_LIST).map(name => {
-      const result = loadSkill(options, name), fm = parseSkillFrontmatter(result.kind === "ok" ? result.text : "");
+      const result = loadSkill(options, name), text = result.kind === "ok" ? result.text : "";
+      const fm = parseSkillFrontmatter(text), deps = result.kind === "ok" ? parseSkillDependencies(text) : { bins: [], invalidBins: [], truncated: false };
       return { source, name, filePath: resolve(rootPath(options), name, SKILL_FILENAME), description: fm.description,
         bytes: result.kind === "ok" ? result.bytes : 0, subdirs: result.kind === "ok" ? result.subdirs : [],
-        invalidFrontmatter: result.kind === "ok" && !fm.valid, nameMismatch: !!fm.name && fm.name !== name, skipped: result.kind !== "ok" };
+        invalidFrontmatter: result.kind === "ok" && !fm.valid, nameMismatch: !!fm.name && fm.name !== name, skipped: result.kind !== "ok",
+        ...(deps.bins.length ? { requires: deps.bins } : {}),
+        ...(deps.invalidBins.length ? { invalidRequires: deps.invalidBins } : {}),
+        ...(deps.truncated ? { requiresTruncated: true } : {}) };
     });
     return { skills, truncatedList: names.length > MAX_SKILLS_LIST };
   } catch { return { skills: [], truncatedList: false }; }
@@ -243,6 +420,38 @@ export function listBotSkills(options: SkillOptions): { skills: BotSkill[]; trun
   const result = discoverSkills(options);
   return { skills: result.skills.slice(0, MAX_SKILLS_LIST),
     truncatedList: result.truncatedList || result.skills.length > MAX_SKILLS_LIST };
+}
+export interface SkillDependencyEntry { bin: string; skills: string[] }
+export interface SkillDependencyInventory {
+  bins: SkillDependencyEntry[];
+  invalidSkills: string[];
+  truncatedDepsSkills: string[];
+  skillCount: number;
+  truncatedList: boolean;
+}
+/** Read-only inventory of declared external CLI command dependencies across active Bot and knowledge skills. */
+export function collectSkillDependencies(options: SkillOptions): SkillDependencyInventory {
+  const { skills, truncatedList } = discoverSkills(options);
+  const byBin = new Map<string, Set<string>>();
+  const invalidSkills: string[] = [];
+  const truncatedDepsSkills: string[] = [];
+  let skillCount = 0;
+  for (const skill of skills) {
+    if (skill.skipped) continue;
+    if (skill.invalidRequires?.length) invalidSkills.push(skill.name);
+    if (skill.requiresTruncated) truncatedDepsSkills.push(skill.name);
+    if (!skill.requires?.length) continue;
+    skillCount++;
+    for (const bin of skill.requires) {
+      let set = byBin.get(bin);
+      if (!set) { set = new Set(); byBin.set(bin, set); }
+      set.add(skill.name);
+    }
+  }
+  const bins = [...byBin.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([bin, names]) => ({ bin, skills: [...names].sort() }));
+  return { bins, invalidSkills: invalidSkills.sort(), truncatedDepsSkills: truncatedDepsSkills.sort(), skillCount, truncatedList };
 }
 export interface SkillSnapshotEntry { name: string; filePath: string; digest: string }
 export type SkillSnapshot = ReadonlyMap<string, SkillSnapshotEntry>;

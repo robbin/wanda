@@ -7,8 +7,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
 import { canonicalPath, loadBrainConfig, loadConfig, type Config } from "../config.js";
 import { LOG_EVENT_SET } from "../logger.js";
-import { checkBuiltinSkillManager, type BuiltinSkillManagerStatus } from "../bridge/skills/skills.js";
-import { validateInboxPrefixChain } from "../bridge/knowledge/fs.js";
+import {
+  checkBuiltinSkillManager, collectSkillDependencies, MAX_SKILL_DEPS, SKILL_DEP_NAME_PATTERN,
+  type BuiltinSkillManagerStatus, type SkillDependencyInventory, type SkillOptions,
+} from "../bridge/skills/skills.js";
+import { KNOWLEDGE_RG_PATHS, validateInboxPrefixChain } from "../bridge/knowledge/fs.js";
 import { checkAgyVersion } from "../index.js";
 import { checkPiVersion } from "../backend/pi/version.js";
 import { validateGeminiApiProfile } from "../backend/agy/gemini-profile.js";
@@ -75,10 +78,68 @@ export interface Dependencies {
   platform: string; home: string; repoRoot: string; cwd: string; execPath: string; uid: number;
   env: NodeJS.ProcessEnv;
   profile?: ProfileLayout;
-  fs: Pick<typeof fs, "readSync" | "readdirSync" | "existsSync" | "readFileSync" | "statSync" | "realpathSync" | "mkdirSync" | "writeFileSync" | "chmodSync" | "rmSync" | "lstatSync" | "openSync" | "closeSync" | "fstatSync" | "fsyncSync" | "fchmodSync" | "renameSync" | "unlinkSync">;
+  fs: Pick<typeof fs, "accessSync" | "readSync" | "readdirSync" | "existsSync" | "readFileSync" | "statSync" | "realpathSync" | "mkdirSync" | "writeFileSync" | "chmodSync" | "rmSync" | "lstatSync" | "openSync" | "closeSync" | "fstatSync" | "fsyncSync" | "fchmodSync" | "renameSync" | "unlinkSync">;
   run: Runner;
   sleep?: (ms: number) => Promise<void>;
   checkSkillManager?: (options: { defaultCwd: string; allowedRoots: string[]; stateFile: string }) => BuiltinSkillManagerStatus;
+  collectSkillDependencies?: (options: SkillOptions) => SkillDependencyInventory;
+  commandPaths?: readonly string[];
+  rgStandardPaths?: readonly string[];
+}
+function isExecutableFile(path: string, io: Pick<typeof fs, "statSync"> & Partial<Pick<typeof fs, "accessSync">>): boolean {
+  if (!isAbsolute(path)) return false;
+  try {
+    const stat = io.statSync(path);
+    if (!stat.isFile()) return false;
+    if (io.accessSync) { io.accessSync(path, fs.constants.X_OK); return true; }
+    return (stat.mode & 0o111) !== 0;
+  } catch { return false; }
+}
+/** Static, zero-execution lookup of a validated CLI command name across absolute search directories. */
+export function findExecutableCommand(
+  name: string,
+  searchDirs: readonly string[],
+  io: Pick<typeof fs, "statSync"> & Partial<Pick<typeof fs, "accessSync">> = fs,
+): string | undefined {
+  if (!SKILL_DEP_NAME_PATTERN.test(name)) return undefined;
+  const seen = new Set<string>();
+  for (const dir of searchDirs) {
+    const trimmed = dir.trim();
+    if (!trimmed || !isAbsolute(trimmed) || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    const candidate = resolve(trimmed, name);
+    if (isExecutableFile(candidate, io)) return candidate;
+  }
+  return undefined;
+}
+function servicePathDirectories(deps: Dependencies, persistentNodePath?: string): string[] {
+  return [
+    ...(persistentNodePath ? [dirname(persistentNodePath)] : []),
+    resolve(deps.home, ".local/bin"),
+    ...KNOWLEDGE_RG_PATHS.map(p => dirname(p)),
+    "/bin",
+    ...(deps.env.PATH ?? "").split(":"),
+  ].filter(p => isAbsolute(p) && !isTransient(p)).map(p => {
+    try { return String(deps.fs.realpathSync(p)); } catch { return p; }
+  });
+}
+function commandSearchDirs(deps: Dependencies, persistentNodePath?: string): string[] {
+  if (deps.commandPaths) return [...deps.commandPaths];
+  return servicePathDirectories(deps, persistentNodePath);
+}
+function transientCallerDirs(deps: Dependencies): string[] {
+  if (deps.commandPaths) return [];
+  return (deps.env.PATH ?? "").split(":").filter(p => isAbsolute(p) && isTransient(p));
+}
+function cliInstallHint(bin: string, mac: boolean): string {
+  switch (bin) {
+    case "rg": return mac ? " (install: brew install ripgrep)" : " (install: apt install ripgrep)";
+    case "uv": return mac ? " (install: brew install uv)" : " (install: https://docs.astral.sh/uv/)";
+    case "ffmpeg": return mac ? " (install: brew install ffmpeg)" : " (install: apt install ffmpeg)";
+    case "gh": return mac ? " (install: brew install gh)" : " (install: apt install gh)";
+    case "jq": return mac ? " (install: brew install jq)" : " (install: apt install jq)";
+    default: return "";
+  }
 }
 // Create/check one component at a time; never traverse a symlink parent, even during mkdir.
 function serviceDirectories(io: Dependencies["fs"], directory: string) {
@@ -402,10 +463,11 @@ export async function runService(args: string[], deps = createDependencies()): P
       if (c) resetGuard(c);
     };
     if (o.command === "doctor") {
+      let resolvedNode: NodeResolution | undefined;
       try {
-        const node = resolvePersistentNode(o.node, deps);
-        report(node.supported ? "OK" : "FAIL", "Node.js >= 24 executable/version check");
-        report(node.persistent ? "OK" : "WARN", "Node path persistence" + (node.persistent ? "" : "; use --node /path/to/persistent/node before install"));
+        resolvedNode = resolvePersistentNode(o.node, deps);
+        report(resolvedNode.supported ? "OK" : "FAIL", "Node.js >= 24 executable/version check");
+        report(resolvedNode.persistent ? "OK" : "WARN", "Node path persistence" + (resolvedNode.persistent ? "" : "; use --node /path/to/persistent/node before install"));
       } catch { report("FAIL", "Node executable check failed"); }
       report(isFile(distEntry) ? "OK" : "FAIL", "Build artifact dist/index.js (run pnpm build or wanda update if missing)");
       report(parsed ? "OK" : "FAIL", ".env readable");
@@ -458,12 +520,72 @@ export async function runService(args: string[], deps = createDependencies()): P
         if (deps.fs.existsSync(ledgerFile)) report((deps.fs.statSync(ledgerFile).mode & 0o077) ? "WARN" : "OK", "skill-ledger.json permissions; recommended chmod 600");
         const usingNativeFs = deps.fs.existsSync === fs.existsSync && deps.fs.lstatSync === fs.lstatSync &&
           deps.fs.openSync === fs.openSync && deps.fs.realpathSync === fs.realpathSync &&
-          deps.fs.fstatSync === fs.fstatSync && deps.fs.readFileSync === fs.readFileSync;
+          deps.fs.fstatSync === fs.fstatSync && deps.fs.readFileSync === fs.readFileSync &&
+          deps.fs.readdirSync === fs.readdirSync && deps.fs.readSync === fs.readSync &&
+          deps.fs.closeSync === fs.closeSync && deps.fs.statSync === fs.statSync &&
+          deps.fs.accessSync === fs.accessSync;
         const inspectSkillManager = deps.checkSkillManager ?? (usingNativeFs ? checkBuiltinSkillManager : undefined);
         if (inspectSkillManager && c.autoSeedSkillManager !== false && deps.fs.existsSync(c.defaultCwd)) {
           const skillStatus = inspectSkillManager({ defaultCwd: c.defaultCwd, allowedRoots: c.allowedCwdRoots, stateFile: c.stateFile });
           if (skillStatus.kind === "outdated") report("WARN", "skill-manager/SKILL.md matches an older built-in template; review or remove it to re-seed updated rules on restart");
           else if (skillStatus.kind === "unsafe") report("WARN", "skill-manager/SKILL.md could not be safely inspected");
+        }
+      }
+      const persistentNodePath = resolvedNode?.persistent ? resolvedNode.path : undefined;
+      const searchDirs = commandSearchDirs(deps, persistentNodePath);
+      const transientDirs = transientCallerDirs(deps);
+      const rgStdPaths = deps.rgStandardPaths ?? KNOWLEDGE_RG_PATHS;
+      const rgStandard = rgStdPaths.find(p => isExecutableFile(p, deps.fs));
+      const rgAny = rgStandard ?? findExecutableCommand("rg", searchDirs, deps.fs);
+      const rgTransientOnly = !rgAny && Boolean(findExecutableCommand("rg", transientDirs, deps.fs));
+      const knowledgeBound = Boolean(c?.knowledgeRoot || parsed?.KNOWLEDGE_ROOT?.trim());
+      if (rgStandard) {
+        report("OK", "ripgrep (rg) executable available (fast knowledge search & skills)");
+      } else if (rgAny) {
+        report(knowledgeBound ? "WARN" : "OK", knowledgeBound
+          ? "ripgrep (rg) available in service PATH, but not in /opt/homebrew/bin, /usr/local/bin or /usr/bin; knowledge MCP tools will fall back to Node scanner"
+          : "ripgrep (rg) executable available in service PATH");
+      } else if (rgTransientOnly) {
+        report("WARN", `ripgrep (rg) found only in transient PATH; background service will not see it${cliInstallHint("rg", mac)}`);
+      } else {
+        report("WARN", `ripgrep (rg) not found; knowledge search falls back to slower Node scanner and rg-based skills may fail${cliInstallHint("rg", mac)}`);
+      }
+      if (c) {
+        const usingNativeFs = deps.fs.existsSync === fs.existsSync && deps.fs.lstatSync === fs.lstatSync &&
+          deps.fs.openSync === fs.openSync && deps.fs.realpathSync === fs.realpathSync &&
+          deps.fs.fstatSync === fs.fstatSync && deps.fs.readFileSync === fs.readFileSync &&
+          deps.fs.readdirSync === fs.readdirSync && deps.fs.readSync === fs.readSync &&
+          deps.fs.closeSync === fs.closeSync && deps.fs.statSync === fs.statSync &&
+          deps.fs.accessSync === fs.accessSync;
+        const inspectSkillDeps = deps.collectSkillDependencies ?? (usingNativeFs ? collectSkillDependencies : undefined);
+        if (inspectSkillDeps && (deps.fs.existsSync(c.defaultCwd) || (c.knowledgeRoot && deps.fs.existsSync(c.knowledgeRoot)))) {
+          const inv = inspectSkillDeps({
+            defaultCwd: c.defaultCwd, allowedRoots: c.allowedCwdRoots, stateFile: c.stateFile,
+            knowledgeRoot: c.knowledgeRoot, knowledgeSkills: c.knowledgeSkills,
+          });
+          if (inv.invalidSkills.length > 0) {
+            report("WARN", `Skill frontmatter has invalid CLI dependency name(s) in: ${inv.invalidSkills.join(", ")} (ignored)`);
+          }
+          if (inv.truncatedDepsSkills.length > 0) {
+            report("WARN", `Skill CLI dependency list exceeded cap (${MAX_SKILL_DEPS}) in: ${inv.truncatedDepsSkills.join(", ")}; remaining dependencies were not checked`);
+          }
+          if (inv.bins.length > 0) {
+            const hasBin = (bin: string) => bin === "rg" ? Boolean(rgAny) : Boolean(findExecutableCommand(bin, searchDirs, deps.fs));
+            const missingBins = inv.bins.filter(entry => !hasBin(entry.bin));
+            if (missingBins.length === 0) {
+              report("OK", `Skill CLI dependencies (${inv.bins.length} checked across ${inv.skillCount} skill${inv.skillCount === 1 ? "" : "s"})`);
+            } else {
+              for (const entry of missingBins) {
+                const transientOnly = Boolean(findExecutableCommand(entry.bin, transientDirs, deps.fs));
+                report("WARN", transientOnly
+                  ? `Skill CLI dependency available only in transient PATH (background service will not see it): ${entry.bin} (required by: ${entry.skills.join(", ")})${cliInstallHint(entry.bin, mac)}`
+                  : `Missing skill CLI dependency: ${entry.bin} (required by: ${entry.skills.join(", ")})${cliInstallHint(entry.bin, mac)}`);
+              }
+            }
+          }
+          if (inv.truncatedList) {
+            report("WARN", "Skill list truncated at discovery cap; some skill CLI dependencies may not have been checked");
+          }
         }
       }
       const engine = pi ? "pi" : "agy", minimum = pi ? "1.8.0" : "1.5.15";
@@ -493,10 +615,7 @@ export async function runService(args: string[], deps = createDependencies()): P
       if (!node.persistent) fail("Node path is transient; use --node /path/to/persistent/node.");
       if (!isFile(distEntry)) fail("Missing dist/index.js; run pnpm build first.");
       const installConfig = config();
-      const paths = [dirname(node.path), resolve(deps.home, ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
-        ...(deps.env.PATH ?? "").split(":")].filter(p => isAbsolute(p) && !isTransient(p)).map(p => {
-          try { return String(deps.fs.realpathSync(p)); } catch { return p; }
-        });
+      const paths = servicePathDirectories(deps, node.path);
       const render = { label, nodePath: node.path, envFile, distEntry, repoRoot: deps.repoRoot, logFile, path: paths, description: deps.profile?.description };
       noSecrets([node.path, distEntry, ...paths]);
       const content = mac ? renderLaunchdPlist(render) : renderSystemdUnit(render);

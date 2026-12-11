@@ -16,8 +16,9 @@ const ids = "876543219,765432198";
 const otherSecret = "TEST_ONLY_OTHER_API_SECRET";
 function fixture(t: TestContext, platform = "darwin") {
   const root = temp(t), home = resolve(root, "home"), repo = resolve(root, "repo");
-  const node = resolve(home, "persistent/bin/node"), envFile = resolve(repo, ".env");
+  const node = resolve(home, "persistent/bin/node"), rg = resolve(home, "persistent/bin/rg"), envFile = resolve(repo, ".env");
   fs.mkdirSync(dirname(node), { recursive: true }); fs.writeFileSync(node, "fake executable", { mode: 0o755 });
+  fs.writeFileSync(rg, "fake rg", { mode: 0o755 });
   fs.mkdirSync(resolve(repo, "dist"), { recursive: true }); fs.writeFileSync(resolve(repo, "dist/index.js"), "// fixture");
   const envText = `# Offline fixture\nTELEGRAM_BOT_TOKEN='${token}'\nTELEGRAM_ALLOWED_USER_IDS="${ids}"\nEXTRA_API_KEY=${otherSecret}\n`;
   fs.writeFileSync(envFile, envText, { mode: 0o600 });
@@ -28,6 +29,8 @@ function fixture(t: TestContext, platform = "darwin") {
     env: { HOME: home, PATH: "/usr/bin:/bin:/tmp/transient:/session/fnm_multishells/one/bin", TELEGRAM_BOT_TOKEN: token,
       TELEGRAM_ALLOWED_USER_IDS: ids, PRIVATE_API_KEY: otherSecret, NODE_OPTIONS: "--require=unsafe" },
     fs: { ...fs },
+    commandPaths: [dirname(node), "/usr/bin", "/bin"],
+    rgStandardPaths: [rg],
     run: (binary, args, env) => {
       calls.push({ binary, args, env });
       for (const key of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_IDS", "PRIVATE_API_KEY", "NODE_OPTIONS"]) assert.equal(env[key], undefined);
