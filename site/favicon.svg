@@ -1,4 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect width="64" height="64" rx="16" fill="#A91D3A"/>
-  <path d="M16 19.5H23.2L27.5 37.8L32 22.5H36.6L41.1 37.8L45.4 19.5H52L44.2 46H38.6L34.3 31.3L30 46H24.4L16 19.5Z" fill="#FAF8F5"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="48 18 416 452">
+  <defs>
+    <clipPath id="flat"><rect x="0" y="210" width="512" height="232"/></clipPath>
+    <style>
+      .mark { fill: #C81A28; }
+      @media (prefers-color-scheme: dark) {
+        .mark { fill: #FFFFFF; }
+      }
+    </style>
+  </defs>
+  <path class="mark" d="M 100 176 L 100 74 L 178.0 140 L 256.0 46 L 334.0 140 L 412 74 L 412 176 Z"/>
+  <path class="mark" d="M 94.74 184.16 L 158.68 446.33 L 197.38 449.51 L 274.02 270.00 L 237.98 270.00 L 314.62 449.51 L 353.32 446.33 L 417.26 184.16 L 366.74 171.84 L 310.68 401.67 L 349.38 398.49 L 274.02 222.00 L 237.98 222.00 L 162.62 398.49 L 201.32 401.67 L 145.26 171.84 Z" clip-path="url(#flat)"/>
 </svg>

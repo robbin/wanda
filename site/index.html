@@ -17,6 +17,7 @@
   <meta name="description" content="Lightweight, local-first Personal AI Bot hub. Connect native local agent CLIs (agy / pi) to Telegram and Paseo while keeping your memory, skills, routines, and knowledge as plain local files.">
   <meta name="theme-color" content="#FAF8F5">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="canonical" href="https://wandabot.app/">
   <link rel="alternate" hreflang="en" href="https://wandabot.app/">
   <link rel="alternate" hreflang="zh-CN" href="https://wandabot.app/zh-CN/">
@@ -28,7 +29,7 @@
   <meta property="og:locale:alternate" content="zh_CN">
   <meta property="og:title" content="Wanda — Own your AI brain. Keep your data assets forever.">
   <meta property="og:description" content="Lightweight, local-first Personal AI Bot hub for compounding your AI-era personal data assets.">
-  <meta property="og:image" content="https://wandabot.app/og-image.png?v=20261210">
+  <meta property="og:image" content="https://wandabot.app/og-image.png?v=20261211">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -38,7 +39,7 @@
   <meta name="twitter:creator" content="@fankaishuoai">
   <meta name="twitter:title" content="Wanda — Own your AI brain. Keep your data assets forever.">
   <meta name="twitter:description" content="Lightweight, local-first Personal AI Bot hub for compounding your AI-era personal data assets.">
-  <meta name="twitter:image" content="https://wandabot.app/og-image.png?v=20261210">
+  <meta name="twitter:image" content="https://wandabot.app/og-image.png?v=20261211">
   <meta name="twitter:image:alt" content="Wanda — Own your AI brain. Keep your data assets forever.">
   <script>
     (function(){
@@ -48,7 +49,7 @@
       document.documentElement.dataset.theme=theme;
       document.documentElement.style.colorScheme=theme;
       var m=document.querySelector('meta[name="theme-color"]');
-      if(m)m.setAttribute("content",theme==="dark"?"#0A090C":"#FAF8F5");
+      if(m)m.setAttribute("content",theme==="dark"?"#0A0A0F":"#FAF8F5");
     })();
   </script>
   <link rel="stylesheet" href="/styles.css">
@@ -58,7 +59,7 @@
   <header class="site-header">
     <div class="container nav-inner">
       <a class="brand" href="/">
-        <span class="brand-mark">W</span>
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="90 40 332 410" fill="none"><defs><clipPath id="wm-hdr"><rect x="0" y="210" width="512" height="232"/></clipPath></defs><path d="M 100 176 L 100 74 L 178.0 140 L 256.0 46 L 334.0 140 L 412 74 L 412 176 Z" fill="currentColor"/><path d="M 94.74 184.16 L 158.68 446.33 L 197.38 449.51 L 274.02 270.00 L 237.98 270.00 L 314.62 449.51 L 353.32 446.33 L 417.26 184.16 L 366.74 171.84 L 310.68 401.67 L 349.38 398.49 L 274.02 222.00 L 237.98 222.00 L 162.62 398.49 L 201.32 401.67 L 145.26 171.84 Z" fill="currentColor" clip-path="url(#wm-hdr)"/></svg></span>
         <span>Wanda</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
@@ -117,7 +118,7 @@
           </div>
 
           <div class="hub-center">
-            <div class="hub-emblem">W</div>
+            <div class="hub-emblem" aria-hidden="true"><svg viewBox="90 40 332 410" fill="none"><defs><clipPath id="wm-hub"><rect x="0" y="210" width="512" height="232"/></clipPath></defs><path d="M 100 176 L 100 74 L 178.0 140 L 256.0 46 L 334.0 140 L 412 74 L 412 176 Z" fill="currentColor"/><path d="M 94.74 184.16 L 158.68 446.33 L 197.38 449.51 L 274.02 270.00 L 237.98 270.00 L 314.62 449.51 L 353.32 446.33 L 417.26 184.16 L 366.74 171.84 L 310.68 401.67 L 349.38 398.49 L 274.02 222.00 L 237.98 222.00 L 162.62 398.49 L 201.32 401.67 L 145.26 171.84 Z" fill="currentColor" clip-path="url(#wm-hub)"/></svg></div>
             <div class="hub-title">Wanda Hub</div>
             <div class="hub-meta">2 runtime deps · Zero LLM SDK<br>No public server required</div>
             <div class="hub-badges">
@@ -353,16 +354,30 @@
     <div class="container">
       <div class="footer-top">
         <div class="footer-brand">
-          <a class="brand" href="/"><span class="brand-mark">W</span><span>Wanda</span></a>
+          <a class="brand" href="/">
+            <span class="brand-mark" aria-hidden="true"><svg viewBox="90 40 332 410" fill="none"><defs><clipPath id="wm-ftr"><rect x="0" y="210" width="512" height="232"/></clipPath></defs><path d="M 100 176 L 100 74 L 178.0 140 L 256.0 46 L 334.0 140 L 412 74 L 412 176 Z" fill="currentColor"/><path d="M 94.74 184.16 L 158.68 446.33 L 197.38 449.51 L 274.02 270.00 L 237.98 270.00 L 314.62 449.51 L 353.32 446.33 L 417.26 184.16 L 366.74 171.84 L 310.68 401.67 L 349.38 398.49 L 274.02 222.00 L 237.98 222.00 L 162.62 398.49 L 201.32 401.67 L 145.26 171.84 Z" fill="currentColor" clip-path="url(#wm-ftr)"/></svg></span>
+            <span>Wanda</span>
+          </a>
           <p>Local-first Personal AI Hub for compounding your own data assets.</p>
         </div>
         <div class="footer-col">
-          <h4>Docs</h4>
+          <h4>Product</h4>
+          <ul class="footer-links">
+            <li><a href="#architecture">Architecture</a></li>
+            <li><a href="#features">Features</a></li>
+            <li><a href="#philosophy">Philosophy</a></li>
+            <li><a href="#quickstart">Quick Start</a></li>
+            <li><a href="#faq">FAQ</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>Resources</h4>
           <ul class="footer-links">
             <li><a href="https://github.com/robbin/wanda" target="_blank" rel="noopener">GitHub</a></li>
-            <li><a href="https://github.com/robbin/wanda/blob/main/PHILOSOPHY.md" target="_blank" rel="noopener">Philosophy</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/PHILOSOPHY.md" target="_blank" rel="noopener">Design Philosophy</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/TODO.md" target="_blank" rel="noopener">Roadmap</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/docs/reference.md" target="_blank" rel="noopener">Reference</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></li>
           </ul>
         </div>
         <div class="footer-col">
@@ -373,6 +388,15 @@
             <li><a href="https://fankaishuo.ai/" target="_blank" rel="noopener">Tutorials</a></li>
             <li><a href="https://projects.fankai.me/" target="_blank" rel="noopener">Projects</a></li>
             <li><a href="https://fankai.me/" target="_blank" rel="noopener">Blog</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>Connect</h4>
+          <ul class="footer-links">
+            <li><a href="https://fankai.me/subscribe?utm_source=wandabot.app&amp;utm_medium=website&amp;utm_campaign=personal_articles&amp;utm_content=site_footer" target="_blank" rel="noopener">Newsletter</a></li>
+            <li><a href="https://x.com/fankaishuoai" target="_blank" rel="noopener">X (@fankaishuoai)</a></li>
+            <li><a href="https://www.youtube.com/@fankaishuoai" target="_blank" rel="noopener">YouTube</a></li>
+            <li><a href="/zh-CN/" lang="zh-CN">简体中文</a></li>
           </ul>
         </div>
       </div>

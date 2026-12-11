@@ -6,7 +6,7 @@
     root.dataset.theme = theme;
     root.style.colorScheme = theme;
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", theme === "dark" ? "#0A090C" : "#FAF8F5");
+    if (meta) meta.setAttribute("content", theme === "dark" ? "#0A0A0F" : "#FAF8F5");
   }
 
   document.addEventListener("DOMContentLoaded", () => {
