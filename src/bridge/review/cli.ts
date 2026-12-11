@@ -33,7 +33,9 @@ export function formatReviewResult(result: ReviewResult): string {
     actionable: result.proposal.status === "pending" && !result.readOnly,
   });
   return [result.readOnly ? "Read-only degradation: inspect protected review state locally." : "",
-    result.noNew ? "No new interactive events; model not called." : result.consumed !== undefined ? `Reviewed ${result.consumed} events${result.recovered ? " (recovered durable receipt; model not called)" : ""}.` : "Pending proposals",
+    result.noNew ? "No new interactive events; model not called."
+      : result.consumed === 0 && (result.proposals?.length ?? 0) > 0 ? "Reviewed 0 events (expired memory cleanup; model not called)."
+        : result.consumed !== undefined ? `Reviewed ${result.consumed} events${result.recovered ? " (recovered durable receipt; model not called)" : ""}.` : "Pending proposals",
     result.dryRun ? "Dry run: no proposal/cursor changes." : "",
     ...(result.proposals ?? []).map((p, i) => `${formatProposalSummary(p, i, "en")} (${p.status})\nID: ${p.proposalId}\nSHA-256: ${p.digest}`),
     result.budgetReached ? "Input/scan budget reached; run manually again for the remainder." : ""].filter(Boolean).join("\n\n");

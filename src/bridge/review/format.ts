@@ -14,10 +14,11 @@ const opNames: Record<Locale, Record<MemoryOperation["op"], string>> = {
 
 const UNSAFE_CONTROL_GLOBAL_RE = /(?![\n\t\u200D])[\p{Cc}\p{Cf}\u034F\u2028\u2029]/gu;
 
-/** Defense-in-depth escaping: exact identity for validated text, visible escapes for unsafe controls. */
+/** Defense-in-depth escaping: normalizes legitimate CRLF to LF for display, escapes bare CR and unsafe controls. */
 export function escapeUnsafeDisplayText(text: string): string {
-  if (!hasUnsafeDisplayControl(text)) return text;
-  return text.replace(UNSAFE_CONTROL_GLOBAL_RE, ch => {
+  const normalized = text.replace(/\r\n/g, "\n");
+  if (!hasUnsafeDisplayControl(normalized)) return normalized;
+  return normalized.replace(UNSAFE_CONTROL_GLOBAL_RE, ch => {
     if (ch === "\r") return "\\r";
     const code = ch.codePointAt(0)!;
     return code <= 0xffff ? `\\u${code.toString(16).padStart(4, "0")}` : `\\u{${code.toString(16)}}`;
@@ -36,6 +37,12 @@ function warningText(proposal: ReviewProposal, locale: Locale): string {
   if (proposal.ungroundedTokens?.length) lines.push((locale === "zh"
     ? "事实引用待核验（输入与原记忆中未找到）：" : "References need verification (not found in input or existing memory): ") +
     proposal.ungroundedTokens.map(escapeUnsafeDisplayText).join(", "));
+  if (proposal.assistantOnlyTokens?.length) lines.push((locale === "zh"
+    ? "仅出自助手回复待核验（主人原话与原记忆中未出现）：" : "Assistant-only references need verification (not in user quotes or existing memory): ") +
+    proposal.assistantOnlyTokens.map(escapeUnsafeDisplayText).join(", "));
+  if (proposal.transientDataWarning) lines.push(locale === "zh"
+    ? "疑似包含一次性验证码、交易参考号或低价值流水编号，建议留在原始记录中而非写入长期记忆。"
+    : "May contain one-off verification codes, transaction references, or transient receipt IDs; keep those in original records instead of long-term memory.");
   if (proposal.largeDeletion !== undefined) lines.push(locale === "zh"
     ? `MEMORY.md 净删减约 ${proposal.largeDeletion}%，请核对是否丢失重要信息。`
     : `MEMORY.md net deletion is about ${proposal.largeDeletion}%; check for lost information.`);

@@ -10,7 +10,7 @@ Design principle: rely on native local agent CLIs as the underlying runtime to r
 
 Focusing on the shared multi-bot foundation, high-signal layered personal memory, everyday mobile ergonomics, and explicit privacy boundaries.
 
-- [ ] `/review` anti-entropy upgrades, time anchors & user-quote verification (Phase 2)
+- [x] `/review` anti-entropy upgrades, time anchors & user-quote verification (Phase 2)
   - Lightweight time semantics & expiry cleanup: adopt `(as of YYYY-MM-DD)` time anchors for mutable fact snapshots and `· until YYYY-MM-DD` expiry suffixes for time-bounded entries; scan existing memory during `/review` to proactively propose `remove` or update actions for expired `until` entries.
   - Pointer over copy: when a conversation references knowledge-vault notes, repo `AGENTS.md`, or skill files, propose storing a path pointer instead of duplicating summaries as a second source of truth.
   - Coordinated cleanup for retired/migrated entities: when new events mark a bot, tool, domain, or workflow as deleted, retired, or migrated, scan existing memory for stale references to the old entity and bundle cleanup into a single `batch` proposal.

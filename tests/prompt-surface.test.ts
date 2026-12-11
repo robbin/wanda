@@ -57,6 +57,24 @@ test("Telegram and ACP builtin session instructions stay within byte budgets and
     assert.equal(acp.includes("Scheduled tasks:"), false);
     assert.equal(acp.includes("/cron"), false);
   }
+
+  // Unnormalized realistic home, named-bot, and multi-byte CJK paths must also fit within raw byte budgets
+  // (builtin session instructions only, excluding optional BOT.md / MEMORY.md / shared context / knowledge).
+  for (const realisticCwd of [
+    resolve(root, "Users", "robbin", ".wanda", "workspace"),
+    resolve(root, "Users", "example-user", ".wanda", "bots", "engineer", "workspace"),
+    resolve(root, "Users", "主人测试", ".wanda", "bots", "科研助手", "workspace"),
+  ]) {
+    const rawOptions = {
+      defaultCwd: realisticCwd,
+      allowedRoots: [root],
+      stateFile: resolve(root, "state", "state.json"),
+    };
+    const rawTelegramBytes = Buffer.byteLength(buildSessionInstructions({ ...rawOptions, channel: "telegram" }).text, "utf8");
+    const rawAcpBytes = Buffer.byteLength(buildSessionInstructions({ ...rawOptions, channel: "acp" }).text, "utf8");
+    assert.ok(rawTelegramBytes <= MAX_TELEGRAM_BUILTIN_BYTES, `Unnormalized Telegram instructions for ${realisticCwd}: ${rawTelegramBytes}B > ${MAX_TELEGRAM_BUILTIN_BYTES}B`);
+    assert.ok(rawAcpBytes <= MAX_ACP_BUILTIN_BYTES, `Unnormalized ACP instructions for ${realisticCwd}: ${rawAcpBytes}B > ${MAX_ACP_BUILTIN_BYTES}B`);
+  }
 });
 
 test("MCP tools/list schema stays within strict tool count and byte budget", () => {

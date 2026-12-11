@@ -119,7 +119,7 @@ export class ReviewAutoScheduler {
       return "failed";
     }
     if (result.noNew) return "no_new";
-    if (!result.recovered) this.runsToday++;
+    if (!result.recovered && (result.consumed ?? 0) > 0) this.runsToday++;
     const pending = (result.proposals ?? []).filter(proposal => proposal.status === "pending");
     this.emit("completed", { count: pending.length });
     if (pending.length === 0) return "empty";
