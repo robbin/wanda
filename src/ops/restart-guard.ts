@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
+import { closeQuietly, readSafeUtf8Snapshot, sameNode, snapshotDirChain, verifyDirChain } from "../bridge/safe-io.js";
 import { log } from "../logger.js";
 import { getOwnProcessFingerprint } from "./process-fingerprint.js";
 
@@ -21,8 +22,8 @@ export interface RestartGuardOptions {
   log?: (event: GuardEvent) => void;
   fingerprint?: () => { pid: number; startTime?: string };
 }
-const missing = (e: unknown) => (e as NodeJS.ErrnoException).code === "ENOENT";
-const same = (a: fs.Stats, b: fs.Stats) => a.dev === b.dev && a.ino === b.ino;
+const same = sameNode;
+const guardFail = (): never => { throw new Error(); };
 const timestamp = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(v) && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
 function valid(v: unknown): v is RestartGuardState {
   if (!v || typeof v !== "object" || Array.isArray(v)) return false;
@@ -54,43 +55,16 @@ export class RestartGuard {
   private directories(create: boolean): () => void {
     const directory = dirname(this.path);
     if (create) this.io.mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const dirs: Array<{ path: string; real: string; stat: fs.Stats }> = [];
-    for (let p = directory;; p = dirname(p)) {
-      let stat: fs.Stats;
-      try { stat = this.io.lstatSync(p); }
-      catch (e) { if (!create && missing(e)) continue; throw e; }
-      // System aliases such as /var are allowed, but the state directory itself is not an alias.
-      if (p === directory ? !stat.isDirectory() || stat.isSymbolicLink() : !stat.isDirectory() && !stat.isSymbolicLink()) throw new Error();
-      dirs.push({ path: p, real: String(this.io.realpathSync(p)), stat });
-      if (dirname(p) === p) break;
-    }
-    return () => {
-      for (const d of dirs) if (!same(this.io.lstatSync(d.path), d.stat) || String(this.io.realpathSync(d.path)) !== d.real) throw new Error();
-    };
+    const dirs = snapshotDirChain(directory, guardFail, { allowMissingAncestors: !create, io: this.io });
+    return () => verifyDirChain(dirs, guardFail, this.io);
   }
   private read(): { state: RestartGuardState; bytes?: Buffer; stat?: fs.Stats } {
     const verify = this.directories(false);
-    let before: fs.Stats;
-    try { before = this.io.lstatSync(this.path); }
-    catch (e) { if (missing(e)) return { state: { version: 1, failures: [] } }; throw e; }
-    if (!before.isFile() || before.nlink !== 1 || !(before.mode & 0o444) || before.size > 32 * 1024) throw new Error();
-    const fd = this.io.openSync(this.path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-    try {
-      const opened = this.io.fstatSync(fd);
-      if (!same(before, opened) || !opened.isFile() || opened.nlink !== 1) throw new Error();
-      const buffer = Buffer.alloc(32 * 1024 + 1); let length = 0;
-      while (length < buffer.length) {
-        const count = this.io.readSync(fd, buffer, length, buffer.length - length, null);
-        if (!count) break; length += count;
-      }
-      const after = this.io.fstatSync(fd), current = this.io.lstatSync(this.path);
-      verify();
-      if (length > 32 * 1024 || length !== opened.size || after.size !== opened.size || after.mtimeMs !== opened.mtimeMs || after.ctimeMs !== opened.ctimeMs ||
-        !same(current, opened) || !current.isFile() || current.nlink !== 1 || after.nlink !== 1) throw new Error();
-      const bytes = buffer.subarray(0, length), state: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-      if (!valid(state)) throw new Error();
-      return { state, bytes, stat: after };
-    } finally { this.io.closeSync(fd); }
+    const snap = readSafeUtf8Snapshot(this.path, 32 * 1024, verify, guardFail, { requireReadableMode: true, io: this.io });
+    if (!snap) return { state: { version: 1, failures: [] } };
+    const state: unknown = JSON.parse(snap.text);
+    if (!valid(state)) throw new Error();
+    return { state, bytes: snap.data, stat: snap.stat };
   }
   inspect(): RestartGuardState | undefined {
     if (this.invalid) return undefined;
@@ -126,7 +100,7 @@ export class RestartGuard {
     } catch { this.bad(); return false; }
     finally {
       if (!renamed && own) try { verify?.(); const current = this.io.lstatSync(temp); if (same(current, own) && current.isFile() && current.nlink === 1) this.io.unlinkSync(temp); } catch { /* Never remove a replacement. */ }
-      for (const descriptor of [fd, dir]) if (descriptor !== undefined) try { this.io.closeSync(descriptor); } catch { /* No raw paths in logs. */ }
+      for (const descriptor of [fd, dir]) closeQuietly(descriptor, this.io);
     }
   }
   begin(): boolean {

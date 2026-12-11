@@ -1,10 +1,11 @@
-import { constants, closeSync, fstatSync, lstatSync, openSync, realpathSync, type Stats } from "node:fs";
+import { lstatSync, realpathSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { canonicalPath, expandPath, within } from "../config.js";
 import { discoverProfiles, inferWandaHome, readProfileEnv, resolveSharedDir, type ProfileLayout } from "../profiles.js";
-import { isProtectedStatePath, protectedStatePaths, readFdBounded } from "./file-safety.js";
+import { isProtectedStatePath, protectedStatePaths } from "./file-safety.js";
+import { readSafeUtf8Snapshot, sameNode } from "./safe-io.js";
 import { cleanMemoryText, scanMemory, type MemoryOptions, type MemoryWarning } from "./memory/memory.js";
 import { isSensitivePath } from "./outbound-files.js";
 
@@ -47,10 +48,6 @@ export function resolveBotWorkspace(profile: Pick<ProfileLayout, "profileDir" | 
   } catch { return profile.workspace; }
 }
 
-function sameNode(a: Stats, b: Stats): boolean {
-  return a.dev === b.dev && a.ino === b.ino;
-}
-
 function truncateUtf8Lines(text: string, limit: number): string {
   const data = Buffer.from(text);
   if (data.length <= limit) return text;
@@ -68,7 +65,6 @@ function readSafeRegularFile(
   stateFile: string,
   maxBytes: number,
 ): { kind: "missing" | "skipped" } | { kind: "ok"; text: string } {
-  let fd: number | undefined;
   try {
     const roots = allowedRoots.map(canonicalPath);
     const lexicalRoots = [...allowedRoots.map(r => resolve(r)), ...roots];
@@ -102,27 +98,13 @@ function readSafeRegularFile(
     if (!lexicalRoots.some(r => within(rawFile, r)) || !roots.some(r => within(canonical, r)) || blocked(rawFile) || blocked(canonical)) {
       return { kind: "skipped" };
     }
-    fd = openSync(rawFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const stat = fstatSync(fd), after = lstatSync(rawFile);
-    if (!verifyDirs() || !stat.isFile() || stat.nlink !== 1 || stat.size > maxBytes ||
-      !sameNode(before, stat) || !sameNode(stat, after) || after.isSymbolicLink() || after.nlink !== 1 ||
-      realpathSync(rawFile) !== canonical) {
-      return { kind: "skipped" };
-    }
-    const data = readFdBounded(fd, maxBytes);
-    if (data.includes(0) || data.byteLength !== stat.size) return { kind: "skipped" };
-    const end = fstatSync(fd), latest = lstatSync(rawFile);
-    if (!verifyDirs() || !sameNode(stat, end) || !sameNode(stat, latest) ||
-      end.size !== stat.size || end.mtimeMs !== stat.mtimeMs || end.ctimeMs !== stat.ctimeMs ||
-      latest.size !== end.size || latest.mtimeMs !== end.mtimeMs || latest.ctimeMs !== end.ctimeMs) {
-      return { kind: "skipped" };
-    }
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
-    return { kind: "ok", text };
+    const fail = (): never => { throw new Error("skipped"); };
+    const snap = readSafeUtf8Snapshot(rawFile, maxBytes, () => {
+      if (!verifyDirs() || realpathSync(rawFile) !== canonical) fail();
+    }, fail, { requireReadableMode: true, ignoreBOM: true });
+    if (!snap) return { kind: "missing" };
+    return { kind: "ok", text: snap.text };
   } catch { return { kind: "skipped" }; }
-  finally {
-    if (fd !== undefined) { try { closeSync(fd); } catch { /* Ignore close errors. */ } }
-  }
 }
 
 function stripHtmlComments(text: string): string {

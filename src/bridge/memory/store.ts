@@ -1,11 +1,12 @@
-import { getOwnProcessFingerprint } from "../../ops/process-fingerprint.js";
-import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { canonicalPath, within } from "../../config.js";
+import { getOwnProcessFingerprint } from "../../ops/process-fingerprint.js";
+import { acquireExclusiveLock, closeQuietly, fsyncDirectory, type ExclusiveLockHandle } from "../safe-io.js";
 import { redactHistory } from "./history.js";
-import { MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES, memoryLocation, optionalMemoryStat, readMemoryFile, sameMemoryFile,
-  scanMemory, truncateMemory, type MemoryOptions, type MemoryWarning, type RawMemory } from "./memory.js";
+import { MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES, memoryLocation, readMemoryFile, sameMemoryFile,
+  scanMemory, truncateMemory, type MemoryLocation, type MemoryOptions, type MemoryWarning, type RawMemory } from "./memory.js";
 import { createMemoryBackup, readMemoryBackup, type BackupEntry } from "./backups.js";
 import { isTopicLocked, parseTopicFrontmatter, topicMemoryLocation, validTopicSlug } from "./topics.js";
 
@@ -78,47 +79,33 @@ const LOCK_WAIT_MS = 400;
 /** Conservative stale-lock policy: never unlink someone else's lock, even for a dead PID.
  * PID reuse, partial metadata and remote filesystems make automatic reclamation ambiguous.
  * An operator must confirm no writer is active before removing a leftover lock. */
-function acquireLock(options: MemoryOptions): { release(): void; verify(): void } {
+function acquireLock(options: MemoryOptions): ExclusiveLockHandle {
   const rawDir = resolve(dirname(options.stateFile)), expectedDir = canonicalPath(rawDir), cwd = canonicalPath(options.defaultCwd);
   if (within(expectedDir, cwd)) throw new Error("lock_unavailable");
   mkdirSync(rawDir, { recursive: true, mode: 0o700 });
   const dir = realpathSync(rawDir), parent = lstatSync(rawDir);
   if (dir !== expectedDir || !parent.isDirectory() || parent.isSymbolicLink()) throw new Error("lock_unavailable");
-  const path = resolve(dir, "memory.lock"), deadline = performance.now() + LOCK_WAIT_MS;
   const verifyParent = () => {
     const stat = lstatSync(rawDir);
     if (!stat.isDirectory() || stat.isSymbolicLink() || !sameMemoryFile(parent, stat) || realpathSync(rawDir) !== dir) throw new Error("lock_unavailable");
   };
-  while (true) {
-    verifyParent();
-    let fd: number;
-    try { fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw new Error("lock_unavailable");
-      if (performance.now() >= deadline) throw new Error("lock_timeout");
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-      continue;
-    }
-    let own;
-    try { own = fstatSync(fd); }
-    catch (error) { closeSync(fd); throw error; } // Unknown identity: leave the lock for conservative operator recovery.
-    const release = () => {
-      try { verifyParent(); const current = optionalMemoryStat(path); if (current?.isFile() && current.nlink === 1 && sameMemoryFile(current, own)) unlinkSync(path); }
-      catch { /* Never remove a changed lock or expose native errors. */ }
-    };
-    try {
-      verifyParent();
-      const current = lstatSync(path);
-      if (!own.isFile() || own.nlink !== 1 || !current.isFile() || current.nlink !== 1 || !sameMemoryFile(current, own)) throw new Error("lock_unavailable");
-      writeFileSync(fd, JSON.stringify({ pid: process.pid, startTime: getOwnProcessFingerprint()?.startTime, createdAt: new Date().toISOString() }) + "\n"); fsyncSync(fd);
-    } catch (error) { release(); throw error; }
-    finally { closeSync(fd); }
-    return { release, verify() {
-      verifyParent(); const current = lstatSync(path);
-      if (!current.isFile() || current.nlink !== 1 || !sameMemoryFile(current, own)) throw new Error("lock_unavailable");
-    } };
+  try {
+    return acquireExclusiveLock(resolve(dir, "memory.lock"), verifyParent, {
+      busy: () => { throw new Error("lock_timeout"); },
+      fail: () => { throw new Error("lock_unavailable"); },
+      waitMs: LOCK_WAIT_MS,
+      payload: () => JSON.stringify({ pid: process.pid, startTime: getOwnProcessFingerprint()?.startTime, createdAt: new Date().toISOString() }) + "\n",
+    });
+  } catch (error) {
+    if (error instanceof Error && (error.message === "lock_timeout" || error.message === "lock_unavailable")) throw error;
+    throw new Error("lock_unavailable");
   }
 }
+
+export function isOverMemoryBudget(nextBytes: number, originalBytes: number): boolean {
+  return nextBytes > MAX_MEMORY_BYTES && (originalBytes <= MAX_MEMORY_BYTES || nextBytes >= originalBytes);
+}
+
 /** Pure preview shared by manual review and the cooperative writer. No disk side effects. */
 export function previewMemoryWrite(original: string, input: MemoryWriteInput): { kind: "ok"; text: string } | MemoryFailure {
   let text = original;
@@ -135,81 +122,113 @@ export function previewMemoryWrite(original: string, input: MemoryWriteInput): {
   if (!text.isWellFormed()) return failure("invalid_text", "An operation would split a Unicode character.");
   const warnings = scanMemory(text), bytes = Buffer.byteLength(text), originalBytes = Buffer.byteLength(original);
   if (warnings.length) return failure("unsafe_content", "Memory safety scan rejected the result; sensitive content is not echoed.", { warnings });
-  if (bytes > MAX_MEMORY_BYTES && (originalBytes <= MAX_MEMORY_BYTES || bytes >= originalBytes))
+  if (isOverMemoryBudget(bytes, originalBytes))
     return failure("budget", "Memory must fit 16 KiB; an already oversized file must strictly shrink.");
   return { kind: "ok", text };
 }
 function unchanged(a: RawMemory, b: RawMemory): boolean {
   return a.version === b.version && a.exists === b.exists && (!a.stat || !!b.stat && sameMemoryFile(a.stat, b.stat));
 }
-/** Cooperative serial writes + optimistic hash checking, NOT an OS sandbox. Native editors
- * can bypass the lock; the final re-read narrows but cannot eliminate the pre-rename race. */
-export function memoryWrite(options: MemoryOptions, input: unknown): MemoryWriteResult | MemoryFailure {
-  if (!validMemoryWrite(input)) return failure("invalid_input", "Use expectedVersion, optional lowercase topic slug, and exact add/patch/remove or a nonempty batch (maximum 32 operations).");
-  const topic = input.topic;
-  let release: (() => void) | undefined, temp: string | undefined, tempFd: number | undefined;
+
+interface CommitMessages {
+  locked: string;
+  lockedDuringBackup: string;
+  conflict: string;
+  conflictDuringBackup: string;
+  lockTimeout: string;
+  backupUnavailable: string;
+  unavailable: string;
+}
+
+/** Shared locked, optimistic atomic replacement with pre-write plain-text backup and best-effort parent dir fsync. */
+function commitMemoryReplacement(
+  options: MemoryOptions,
+  topic: string | undefined,
+  prepare: (raw: RawMemory) => { kind: "ok"; data: Buffer } | MemoryFailure,
+  messages: CommitMessages,
+): { kind: "ok"; loc: MemoryLocation; data: Buffer; backupId?: string } | MemoryFailure {
+  let release: (() => void) | undefined, tempFd: number | undefined;
   let cleanupTemp: (() => void) | undefined;
   try {
     let loc = topic ? topicMemoryLocation(options, topic, false) : memoryLocation(options); // Fail before creating state for an invalid brain.
     const lock = acquireLock(options); release = lock.release;
     const raw = readMemoryFile(loc);
-    if (topic && isTopicLocked(raw)) {
-      return failure("locked", "Topic memory is locked against writes; unlock it manually on disk before editing.", { version: raw.version, stopRetry: true });
-    }
-    if (raw.version !== input.expectedVersion) return failure("conflict", "Memory changed. Read again and review before retrying.", { version: raw.version });
-    const preview = previewMemoryWrite(raw.text, input);
-    if (preview.kind === "error") return { ...preview, version: raw.version };
-    const data = Buffer.from(preview.text);
+    if (topic && isTopicLocked(raw)) return failure("locked", messages.locked, { version: raw.version, stopRetry: true });
+    const prepared = prepare(raw);
+    if (prepared.kind === "error") return prepared;
+    const data = prepared.data;
     if (topic && !raw.exists) loc = topicMemoryLocation(options, topic, true);
     loc.verify();
-    temp = loc.path + ".tmp-" + randomUUID();
+    const temp = loc.path + ".tmp-" + randomUUID();
     tempFd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-    const own = fstatSync(tempFd), tempPath = temp;
+    const own = fstatSync(tempFd);
     const verifyTemp = () => {
-      loc.verify(); const current = lstatSync(tempPath);
+      loc.verify(); const current = lstatSync(temp);
       if (!own.isFile() || own.nlink !== 1 || !current.isFile() || current.nlink !== 1 || !sameMemoryFile(current, own)) throw new Error("memory_unavailable");
     };
-    cleanupTemp = () => { try { verifyTemp(); unlinkSync(tempPath); } catch { /* Never unlink a replacement. */ } };
+    cleanupTemp = () => { try { verifyTemp(); unlinkSync(temp); } catch { /* Never unlink a replacement. */ } };
     verifyTemp(); lock.verify();
     writeFileSync(tempFd, data); fsyncSync(tempFd); verifyTemp();
     const latest = readMemoryFile(loc);
-    if (topic && isTopicLocked(latest)) {
-      return failure("locked", "Topic memory is locked against writes; unlock it manually on disk before editing.", { version: latest.version, stopRetry: true });
-    }
-    if (!unchanged(raw, latest)) return failure("conflict", "Memory changed before replacement. Read again and review before retrying.", { version: latest.version });
+    if (topic && isTopicLocked(latest)) return failure("locked", messages.locked, { version: latest.version, stopRetry: true });
+    if (!unchanged(raw, latest)) return failure("conflict", messages.conflict, { version: latest.version });
     // Snapshot existing non-empty bytes outside workspace before replacing, then re-verify target before rename.
     let createdBackup: ReturnType<typeof createMemoryBackup> | undefined;
     if (raw.exists && raw.data.length > 0 && !raw.data.equals(data)) {
       createdBackup = createMemoryBackup(options, { topic }, raw.data, raw.version);
       const afterBackup = readMemoryFile(loc);
-      if (topic && isTopicLocked(afterBackup)) {
-        return failure("locked", "Topic memory was locked before replacement; unlock it manually on disk before editing.", { version: afterBackup.version, stopRetry: true });
-      }
-      if (!unchanged(raw, afterBackup)) {
-        return failure("conflict", "Memory changed during backup before replacement. Read again and review before retrying.", { version: afterBackup.version });
-      }
+      if (topic && isTopicLocked(afterBackup)) return failure("locked", messages.lockedDuringBackup, { version: afterBackup.version, stopRetry: true });
+      if (!unchanged(raw, afterBackup)) return failure("conflict", messages.conflictDuringBackup, { version: afterBackup.version });
     }
     loc.verify(); verifyTemp(); lock.verify();
     renameSync(temp, loc.path); cleanupTemp = undefined;
+    fsyncDirectory(dirname(loc.path), { bestEffort: true });
     createdBackup?.prune();
-    // fsync above ensures complete file data before rename. No cross-filesystem rename.
-    return {
-      kind: "ok",
-      version: createHash("sha256").update(data).digest("hex"),
-      ...metrics(data.length),
-      exists: true,
-      ...(topic ? { topic } : {}),
-      ...(createdBackup ? { backupId: createdBackup.id } : {}),
-    };
+    return { kind: "ok", loc, data, ...(createdBackup ? { backupId: createdBackup.id } : {}) };
   } catch (error) {
     const code = (error as Error).message;
-    if (code === "lock_timeout") return failure("lock_timeout", "Memory lock busy; retry later. For a leftover lock, an operator must confirm no writer is active before removing memory.lock; no TTL takeover.");
-    if (code === "backup_unavailable") return failure("unavailable", "Pre-write backup could not be created safely outside workspace; no overwrite was attempted.");
-    return failure("unavailable", "Memory could not be safely locked, read or replaced; no overwrite was attempted on an unreadable file.");
+    if (code === "lock_timeout") return failure("lock_timeout", messages.lockTimeout);
+    if (code === "backup_unavailable") return failure("unavailable", messages.backupUnavailable);
+    return failure("unavailable", messages.unavailable);
   } finally {
-    if (tempFd !== undefined) { try { closeSync(tempFd); } catch { /* Closed diagnostic only. */ } }
+    closeQuietly(tempFd);
     cleanupTemp?.(); release?.();
   }
+}
+
+/** Cooperative serial writes + optimistic hash checking, NOT an OS sandbox. Native editors
+ * can bypass the lock; the final re-read narrows but cannot eliminate the pre-rename race. */
+export function memoryWrite(options: MemoryOptions, input: unknown): MemoryWriteResult | MemoryFailure {
+  if (!validMemoryWrite(input)) return failure("invalid_input", "Use expectedVersion, optional lowercase topic slug, and exact add/patch/remove or a nonempty batch (maximum 32 operations).");
+  const topic = input.topic;
+  const committed = commitMemoryReplacement(
+    options,
+    topic,
+    raw => {
+      if (raw.version !== input.expectedVersion) return failure("conflict", "Memory changed. Read again and review before retrying.", { version: raw.version });
+      const preview = previewMemoryWrite(raw.text, input);
+      if (preview.kind === "error") return { ...preview, version: raw.version };
+      return { kind: "ok", data: Buffer.from(preview.text) };
+    },
+    {
+      locked: "Topic memory is locked against writes; unlock it manually on disk before editing.",
+      lockedDuringBackup: "Topic memory was locked before replacement; unlock it manually on disk before editing.",
+      conflict: "Memory changed before replacement. Read again and review before retrying.",
+      conflictDuringBackup: "Memory changed during backup before replacement. Read again and review before retrying.",
+      lockTimeout: "Memory lock busy; retry later. For a leftover lock, an operator must confirm no writer is active before removing memory.lock; no TTL takeover.",
+      backupUnavailable: "Pre-write backup could not be created safely outside workspace; no overwrite was attempted.",
+      unavailable: "Memory could not be safely locked, read or replaced; no overwrite was attempted on an unreadable file.",
+    },
+  );
+  if (committed.kind === "error") return committed;
+  return {
+    kind: "ok",
+    version: createHash("sha256").update(committed.data).digest("hex"),
+    ...metrics(committed.data.length),
+    exists: true,
+    ...(topic ? { topic } : {}),
+    ...(committed.backupId ? { backupId: committed.backupId } : {}),
+  };
 }
 
 /** Preview (`apply = false`) or restore (`apply = true`) a plain-text pre-write backup snapshot. */
@@ -224,7 +243,7 @@ export function memoryRestore(options: MemoryOptions, backupId: string, apply = 
       const raw = readMemoryFile(loc);
       const locked = topic ? isTopicLocked(raw) : false;
       const warnings = scanMemory(backup.text);
-      const overBudget = backup.data.length > MAX_MEMORY_BYTES && (raw.data.length <= MAX_MEMORY_BYTES || backup.data.length >= raw.data.length);
+      const overBudget = isOverMemoryBudget(backup.data.length, raw.data.length);
       const blockedReason = locked ? "locked" : warnings.length ? "unsafe_content" : overBudget ? "budget" : undefined;
       return {
         kind: "ok",
@@ -246,69 +265,35 @@ export function memoryRestore(options: MemoryOptions, backupId: string, apply = 
     }
   }
 
-  let release: (() => void) | undefined, temp: string | undefined, tempFd: number | undefined;
-  let cleanupTemp: (() => void) | undefined;
-  try {
-    let loc = topic ? topicMemoryLocation(options, topic, false) : memoryLocation(options);
-    const lock = acquireLock(options); release = lock.release;
-    const raw = readMemoryFile(loc);
-    if (topic && isTopicLocked(raw)) {
-      return failure("locked", "Topic memory is locked against writes; unlock it manually on disk before restoring.", { version: raw.version, stopRetry: true });
-    }
-    const warnings = scanMemory(backup.text);
-    if (warnings.length) return failure("unsafe_content", "Backup safety scan rejected restore; sensitive content is not echoed.", { warnings });
-    if (backup.data.length > MAX_MEMORY_BYTES && (raw.data.length <= MAX_MEMORY_BYTES || backup.data.length >= raw.data.length)) {
-      return failure("budget", "Backup exceeds the 16 KiB memory budget.");
-    }
-    if (topic && !raw.exists) loc = topicMemoryLocation(options, topic, true);
-    loc.verify();
-    temp = loc.path + ".tmp-" + randomUUID();
-    tempFd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-    const own = fstatSync(tempFd), tempPath = temp;
-    const verifyTemp = () => {
-      loc.verify(); const current = lstatSync(tempPath);
-      if (!own.isFile() || own.nlink !== 1 || !current.isFile() || current.nlink !== 1 || !sameMemoryFile(current, own)) throw new Error("memory_unavailable");
-    };
-    cleanupTemp = () => { try { verifyTemp(); unlinkSync(tempPath); } catch { /* Never unlink a replacement. */ } };
-    verifyTemp(); lock.verify();
-    writeFileSync(tempFd, backup.data); fsyncSync(tempFd); verifyTemp();
-    const latest = readMemoryFile(loc);
-    if (topic && isTopicLocked(latest)) {
-      return failure("locked", "Topic memory is locked against writes; unlock it manually on disk before restoring.", { version: latest.version, stopRetry: true });
-    }
-    if (!unchanged(raw, latest)) return failure("conflict", "Memory changed during restore. Inspect again before retrying.", { version: latest.version });
-    let preRestoreBackup: ReturnType<typeof createMemoryBackup> | undefined;
-    if (raw.exists && raw.data.length > 0 && !raw.data.equals(backup.data)) {
-      preRestoreBackup = createMemoryBackup(options, { topic }, raw.data, raw.version);
-      const afterBackup = readMemoryFile(loc);
-      if (topic && isTopicLocked(afterBackup)) {
-        return failure("locked", "Topic memory was locked before restore; unlock it manually on disk before restoring.", { version: afterBackup.version, stopRetry: true });
-      }
-      if (!unchanged(raw, afterBackup)) {
-        return failure("conflict", "Memory changed during pre-restore backup. Inspect again before retrying.", { version: afterBackup.version });
-      }
-    }
-    loc.verify(); verifyTemp(); lock.verify();
-    renameSync(temp, loc.path); cleanupTemp = undefined;
-    preRestoreBackup?.prune();
-    return {
-      kind: "ok",
-      dryRun: false,
-      target: backup.entry.target,
-      targetPath: loc.path,
-      ...(topic ? { topic } : {}),
-      restoredFrom: backup.entry.id,
-      version: backup.version,
-      ...metrics(backup.data.length),
-      ...(preRestoreBackup ? { backupId: preRestoreBackup.id } : {}),
-    };
-  } catch (error) {
-    const code = (error as Error).message;
-    if (code === "lock_timeout") return failure("lock_timeout", "Memory lock busy; retry later.");
-    if (code === "backup_unavailable") return failure("unavailable", "Pre-restore backup could not be created safely; no overwrite was attempted.");
-    return failure("unavailable", "Memory restore failed safely; original file was not overwritten.");
-  } finally {
-    if (tempFd !== undefined) { try { closeSync(tempFd); } catch { /* ignore */ } }
-    cleanupTemp?.(); release?.();
-  }
+  const committed = commitMemoryReplacement(
+    options,
+    topic,
+    raw => {
+      const warnings = scanMemory(backup.text);
+      if (warnings.length) return failure("unsafe_content", "Backup safety scan rejected restore; sensitive content is not echoed.", { warnings });
+      if (isOverMemoryBudget(backup.data.length, raw.data.length)) return failure("budget", "Backup exceeds the 16 KiB memory budget.");
+      return { kind: "ok", data: backup.data };
+    },
+    {
+      locked: "Topic memory is locked against writes; unlock it manually on disk before restoring.",
+      lockedDuringBackup: "Topic memory was locked before restore; unlock it manually on disk before restoring.",
+      conflict: "Memory changed during restore. Inspect again before retrying.",
+      conflictDuringBackup: "Memory changed during pre-restore backup. Inspect again before retrying.",
+      lockTimeout: "Memory lock busy; retry later.",
+      backupUnavailable: "Pre-restore backup could not be created safely; no overwrite was attempted.",
+      unavailable: "Memory restore failed safely; original file was not overwritten.",
+    },
+  );
+  if (committed.kind === "error") return committed;
+  return {
+    kind: "ok",
+    dryRun: false,
+    target: backup.entry.target,
+    targetPath: committed.loc.path,
+    ...(topic ? { topic } : {}),
+    restoredFrom: backup.entry.id,
+    version: backup.version,
+    ...metrics(backup.data.length),
+    ...(committed.backupId ? { backupId: committed.backupId } : {}),
+  };
 }

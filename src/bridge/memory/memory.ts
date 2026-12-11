@@ -1,9 +1,10 @@
-import { constants, closeSync, fstatSync, lstatSync, openSync, realpathSync, type Stats } from "node:fs";
+import { lstatSync, realpathSync, type Stats } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { canonicalPath, within } from "../../config.js";
 import { isSensitivePath } from "../outbound-files.js";
-import { protectedStatePaths, isProtectedStatePath, readFdBounded } from "../file-safety.js";
+import { protectedStatePaths, isProtectedStatePath } from "../file-safety.js";
+import { optionalStat, readSafeUtf8Snapshot, sameNode } from "../safe-io.js";
 import { redactHistory } from "./history.js";
 
 export const MEMORY_FILENAME = "MEMORY.md";
@@ -37,10 +38,10 @@ export function truncateMemory(text: string): string {
   const newline = prefix.lastIndexOf("\n");
   return newline > 0 ? prefix.slice(0, newline) : prefix;
 }
-export function sameMemoryFile(a: Stats, b: Stats): boolean { return a.dev === b.dev && a.ino === b.ino; }
+export const sameMemoryFile = sameNode;
 function unsafe(): never { throw new Error("memory_unavailable"); }
 export function optionalMemoryStat(path: string): Stats | undefined {
-  try { return lstatSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+  return optionalStat(path);
 }
 export interface MemoryLocation { path: string; verify(): void }
 export function memoryLocation(options: MemoryOptions): MemoryLocation {
@@ -62,25 +63,22 @@ export interface RawMemory { data: Buffer; text: string; version: string; exists
 /** Shared bounded disk reader. Only ENOENT at the verified leaf is missing; all other errors throw.
  * Hash/bytes use the original bytes; invalid UTF-8 is rejected rather than silently repaired. */
 export function readMemoryFile(loc: MemoryLocation): RawMemory {
-  loc.verify();
-  const before = optionalMemoryStat(loc.path);
-  if (!before) { loc.verify(); return { data: Buffer.alloc(0), text: "", version: "missing", exists: false }; }
-  if (!before.isFile() || before.nlink !== 1 || before.size > MAX_MEMORY_FILE_BYTES || !(before.mode & 0o444)) unsafe();
-  let fd: number | undefined;
-  try {
-    fd = openSync(loc.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const verify = (): Stats => {
-      loc.verify();
-      const stat = fstatSync(fd!), after = lstatSync(loc.path);
-      if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_MEMORY_FILE_BYTES || !(stat.mode & 0o444) ||
-        !after.isFile() || after.nlink !== 1 || !sameMemoryFile(before, stat) || !sameMemoryFile(stat, after) || realpathSync(loc.path) !== loc.path) unsafe();
-      return stat;
-    };
-    const stat = verify(), data = readFdBounded(fd, MAX_MEMORY_FILE_BYTES), after = verify();
-    if (data.includes(0) || stat.size !== data.length || stat.size !== after.size || stat.mtimeMs !== after.mtimeMs || stat.ctimeMs !== after.ctimeMs) unsafe();
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
-    return { data, text, version: createHash("sha256").update(data).digest("hex"), exists: true, stat: after };
-  } finally { if (fd !== undefined) closeSync(fd); }
+  const snap = readSafeUtf8Snapshot(loc.path, MAX_MEMORY_FILE_BYTES, () => loc.verify(), unsafe, {
+    requireReadableMode: true,
+    checkCanonical: true,
+    ignoreBOM: true,
+  });
+  if (!snap) {
+    loc.verify();
+    return { data: Buffer.alloc(0), text: "", version: "missing", exists: false };
+  }
+  return {
+    data: snap.data,
+    text: snap.text,
+    version: createHash("sha256").update(snap.data).digest("hex"),
+    exists: true,
+    stat: snap.stat,
+  };
 }
 export function loadLongTermMemory(options: MemoryOptions): LongTermMemory {
   try {

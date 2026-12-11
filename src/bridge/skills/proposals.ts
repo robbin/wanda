@@ -1,10 +1,11 @@
-import { getOwnProcessFingerprint } from "../../ops/process-fingerprint.js";
-import { constants, closeSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+import { constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, resolve } from "node:path";
 import { z } from "zod";
 import { canonicalPath, within } from "../../config.js";
+import { getOwnProcessFingerprint } from "../../ops/process-fingerprint.js";
 import { isProtectedStatePath, protectedStatePaths, readFdBounded } from "../file-safety.js";
+import { closeQuietly, isMissing, PrivateStateFiles, verifyStagedFile as verifyStagedFileBase } from "../safe-io.js";
 import { cleanMemoryText, optionalMemoryStat, sameMemoryFile, scanMemory } from "../memory/memory.js";
 import { isSensitivePath } from "../outbound-files.js";
 import { canonicalReview, hasUnsafeDisplayControl } from "../review/review.js";
@@ -215,120 +216,47 @@ export function extractSkillProposalDirectives(text: string): { text: string; pr
   return { text: clean, proposalIds, truncated };
 }
 
-const close = (fd?: number) => { if (fd !== undefined) try { closeSync(fd); } catch { /* ignore */ } };
-const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
+const close = closeQuietly;
 
-/** Identity alone cannot detect in-place substitution of an exclusive temporary file. */
 function verifyStagedFile(path: string, own: Stats, expected: Buffer, limit: number, code = "state_invalid"): void {
-  let reader: number | undefined;
-  try {
-    reader = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const before = fstatSync(reader);
-    if (!before.isFile() || before.nlink !== 1 || !sameMemoryFile(before, own)) fail(code);
-    const data = readFdBounded(reader, limit), after = fstatSync(reader), current = lstatSync(path);
-    if (!data.equals(expected) || after.nlink !== 1 || before.size !== data.length ||
-      after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs ||
-      !current.isFile() || current.nlink !== 1 || !sameMemoryFile(current, own) ||
-      current.size !== after.size || current.mtimeMs !== after.mtimeMs || current.ctimeMs !== after.ctimeMs) fail(code);
-  } finally { close(reader); }
+  verifyStagedFileBase(path, own, expected, limit, () => fail(code));
 }
 
-interface Snapshot { data?: Buffer; stat?: Stats }
 class SkillProposalFiles {
-  private snapshot?: Snapshot;
-  private dirs: Array<{ path: string; real: string; stat: Stats }> = [];
+  private files: PrivateStateFiles;
   readonly directory: string;
-  constructor(private options: SkillOptions, create = false) {
+  constructor(options: SkillOptions, create = false) {
     this.directory = resolve(dirname(options.stateFile));
-    const canonical = canonicalPath(this.directory), brain = canonicalPath(options.defaultCwd);
-    if (within(canonical, brain) ||
-      [SKILL_LOCK_FILENAME, SKILL_PROPOSALS_FILENAME, SKILL_LEDGER_FILENAME].some(n => canonicalPath(resolve(this.directory, n)) === canonicalPath(options.stateFile))) fail();
-    if (create) mkdirSync(this.directory, { recursive: true, mode: 0o700 });
-    if (!optionalMemoryStat(this.directory)) return;
-    for (let p = this.directory;; p = dirname(p)) {
-      const stat = lstatSync(p), real = realpathSync(p);
-      if (p === this.directory ? !stat.isDirectory() || stat.isSymbolicLink() : !stat.isDirectory() && !stat.isSymbolicLink()) fail();
-      this.dirs.push({ path: p, real, stat });
-      if (dirname(p) === p) break;
-    }
+    const stateCanonical = canonicalPath(options.stateFile);
+    const reserved = [SKILL_LOCK_FILENAME, SKILL_PROPOSALS_FILENAME, SKILL_LEDGER_FILENAME];
+    this.files = new PrivateStateFiles({
+      directory: this.directory,
+      create,
+      fail,
+      assertDirectorySafe: dir => {
+        if (within(canonicalPath(dir), canonicalPath(options.defaultCwd)) ||
+          reserved.some(n => canonicalPath(resolve(this.directory, n)) === stateCanonical)) fail();
+      },
+    });
   }
-  verify(): void {
-    if (!this.dirs.length) { if (optionalMemoryStat(this.directory)) fail(); return; }
-    for (const d of this.dirs) if (!sameMemoryFile(lstatSync(d.path), d.stat) || realpathSync(d.path) !== d.real) fail();
-    if (within(realpathSync(this.directory), canonicalPath(this.options.defaultCwd))) fail();
-  }
-  private read(): Snapshot {
-    this.verify();
-    const path = resolve(this.directory, SKILL_PROPOSALS_FILENAME), before = optionalMemoryStat(path);
-    if (!before) return {};
-    if (!before.isFile() || before.nlink !== 1 || before.size > MAX_SKILL_PROPOSALS_BYTES || !(before.mode & 0o444)) fail();
-    let fd: number | undefined;
-    try {
-      fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-      const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.nlink !== 1 || !sameMemoryFile(before, stat)) fail();
-      const data = readFdBounded(fd, MAX_SKILL_PROPOSALS_BYTES), after = fstatSync(fd), current = lstatSync(path);
-      this.verify();
-      if (!sameMemoryFile(stat, current) || !current.isFile() || current.nlink !== 1 || after.nlink !== 1 ||
-        stat.size !== data.length || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs || data.includes(0)) fail();
-      new TextDecoder("utf-8", { fatal: true }).decode(data);
-      return { data, stat: after };
-    } finally { close(fd); }
-  }
+  verify(): void { this.files.verify(); }
   load(): unknown | undefined {
-    this.snapshot = this.read();
-    return this.snapshot.data === undefined ? undefined : JSON.parse(this.snapshot.data.toString("utf8"));
+    return this.files.load(SKILL_PROPOSALS_FILENAME, MAX_SKILL_PROPOSALS_BYTES);
   }
   assertUnchanged(): void {
-    if (!this.snapshot) fail();
-    const before = this.snapshot, current = this.read();
-    if (before.data ? !current.data || !current.stat || !sameMemoryFile(before.stat!, current.stat) || !before.data.equals(current.data) : current.data !== undefined) fail();
+    this.files.assertUnchanged(SKILL_PROPOSALS_FILENAME, MAX_SKILL_PROPOSALS_BYTES);
   }
   save(value: Store): void {
-    if (!this.dirs.length || !this.snapshot) fail();
-    const data = JSON.stringify(value) + "\n";
-    if (Buffer.byteLength(data) > MAX_SKILL_PROPOSALS_BYTES) fail("state_budget");
-    const unchanged = () => this.assertUnchanged();
-    const path = resolve(this.directory, SKILL_PROPOSALS_FILENAME), temp = path + ".tmp-" + randomUUID();
-    let fd: number | undefined, dir: number | undefined, own: Stats | undefined, renamed = false;
-    const verifyTemp = () => {
-      this.verify(); const stat = lstatSync(temp);
-      if (!own || !stat.isFile() || stat.nlink !== 1 || !sameMemoryFile(stat, own) || fstatSync(fd!).nlink !== 1) fail();
-    };
-    try {
-      unchanged();
-      dir = openSync(this.directory, constants.O_RDONLY | constants.O_NOFOLLOW);
-      if (!sameMemoryFile(fstatSync(dir), this.dirs[0]!.stat)) fail();
-      fd = openSync(temp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600); own = fstatSync(fd);
-      verifyTemp(); writeFileSync(fd, data); fsyncSync(fd); verifyTemp(); unchanged();
-      const expected = Buffer.from(data, "utf8");
-      verifyStagedFile(temp, own, expected, MAX_SKILL_PROPOSALS_BYTES); verifyTemp();
-      renameSync(temp, path); renamed = true; fsyncSync(dir);
-      const saved = this.read();
-      if (!saved.stat || !saved.data || !sameMemoryFile(saved.stat, own) || !saved.data.equals(expected)) fail();
-      this.snapshot = saved;
-    } finally {
-      if (!renamed && own) { try { verifyTemp(); unlinkSync(temp); } catch { /* Never unlink a replacement. */ } }
-      close(fd); close(dir);
-    }
+    this.files.save(SKILL_PROPOSALS_FILENAME, value, {
+      maxBytes: MAX_SKILL_PROPOSALS_BYTES,
+      budgetCode: "state_budget",
+      verifyStaged: true,
+      verifySaved: true,
+    });
   }
   lock(): { verify(): void; release(): void } {
-    if (!this.dirs.length) fail();
-    this.verify();
-    const path = resolve(this.directory, SKILL_LOCK_FILENAME);
-    let fd: number;
-    try { fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
-    catch (e) { if ((e as NodeJS.ErrnoException).code === "EEXIST") fail("busy"); throw e; }
-    const own = fstatSync(fd);
-    const verify = () => {
-      this.verify(); const current = lstatSync(path);
-      if (!current.isFile() || current.nlink !== 1 || !sameMemoryFile(current, own)) fail();
-    };
-    const release = () => { try { verify(); unlinkSync(path); } catch { /* Conservative ownership check. */ } };
-    try { verify(); writeFileSync(fd, JSON.stringify({ pid: process.pid, startTime: getOwnProcessFingerprint()?.startTime, createdAt: new Date().toISOString() }) + "\n"); fsyncSync(fd); }
-    catch (e) { release(); throw e; }
-    finally { close(fd); }
-    return { verify, release };
+    return this.files.lock(SKILL_LOCK_FILENAME, "busy", () =>
+      JSON.stringify({ pid: process.pid, startTime: getOwnProcessFingerprint()?.startTime, createdAt: new Date().toISOString() }) + "\n");
   }
 }
 

@@ -1,6 +1,6 @@
-import { readSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { canonicalPath } from "../config.js";
+export { FileReadLimitError, BinaryFileError, readFdBounded } from "./safe-io.js";
 
 // One shared set for runtime/coordination files, including reserved future state names.
 // Reserving names does not implement proposals, review or a cache.
@@ -14,27 +14,5 @@ export function isProtectedStatePath(path: string, states: string[]): boolean {
   for (let part = resolve(path);; part = dirname(part)) {
     if (states.some(s => part === s || part.startsWith(s + ".") || part.startsWith(s + "-"))) return true;
     if (dirname(part) === part) return false;
-  }
-}
-
-export class FileReadLimitError extends Error {
-  constructor() { super("file_read_limit"); }
-}
-export class BinaryFileError extends Error {
-  constructor(readonly bytesRead: number) { super("binary_file"); }
-}
-// Never trust fstat.size: a file can grow in place after it was checked.
-export function readFdBounded(fd: number, limit: number, options: { rejectBinary?: boolean } = {}): Buffer {
-  if (!Number.isSafeInteger(limit) || limit < 0) throw new FileReadLimitError();
-  const chunks: Buffer[] = [];
-  let length = 0;
-  while (true) {
-    const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, limit + 1 - length));
-    const count = readSync(fd, chunk, 0, chunk.length, null);
-    if (!count) return Buffer.concat(chunks, length);
-    length += count;
-    if (length > limit) throw new FileReadLimitError();
-    if (options.rejectBinary && chunk.subarray(0, count).includes(0)) throw new BinaryFileError(length);
-    chunks.push(chunk.subarray(0, count));
   }
 }

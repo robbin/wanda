@@ -5,7 +5,7 @@ import {
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { canonicalPath, within } from "../../config.js";
-import { readFdBounded } from "../file-safety.js";
+import { closeQuietly, fsyncDirectory as fsyncDirectoryBase, readSafeUtf8Snapshot } from "../safe-io.js";
 import { MAX_MEMORY_FILE_BYTES, optionalMemoryStat, sameMemoryFile, type MemoryOptions } from "./memory.js";
 import { validTopicSlug } from "./topics.js";
 
@@ -124,23 +124,8 @@ function resolveBackupDir(options: MemoryOptions, create: boolean): { dir: strin
   };
 }
 
-const UNSUPPORTED_DIR_FSYNC_CODES = new Set(["EINVAL", "EBADF", "ENOTSUP", "EOPNOTSUPP", "EISDIR"]);
-
-/** Sync a directory entry table to disk. Degrades only for explicit unsupported-dir-fsync errno codes;
- * propagates real I/O, permission, or space failures as `backup_unavailable`. */
 function fsyncDirectory(dir: string): void {
-  let fd: number | undefined;
-  try {
-    const flags = constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_DIRECTORY ?? 0);
-    fd = openSync(dir, flags);
-    fsyncSync(fd);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | undefined)?.code;
-    if (code && UNSUPPORTED_DIR_FSYNC_CODES.has(code)) return;
-    throw new Error("backup_unavailable");
-  } finally {
-    if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore */ } }
-  }
+  fsyncDirectoryBase(dir, { onError: () => { throw new Error("backup_unavailable"); } });
 }
 
 function safeUnlinkBackup(dir: string, filename: string, verifyDir: () => void): void {
@@ -269,7 +254,7 @@ export function createMemoryBackup(
     }
     throw new Error("backup_unavailable");
   } catch (error) {
-    if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore */ } }
+    closeQuietly(fd);
     cleanupTemp();
     if (error instanceof Error && error.message === "backup_unavailable") throw error;
     throw new Error("backup_unavailable");
@@ -333,39 +318,21 @@ export function readMemoryBackup(
   if (!resolved) return { kind: "error", error: "missing", message: "Backup snapshot not found." };
 
   const filePath = resolve(resolved.dir, backupId);
-  let fd: number | undefined;
   try {
-    resolved.verify();
-    const before = optionalMemoryStat(filePath);
-    if (!before) return { kind: "error", error: "missing", message: "Backup snapshot not found." };
-    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size > MAX_MEMORY_FILE_BYTES) {
-      return { kind: "error", error: "unavailable", message: "Backup snapshot failed safety validation." };
-    }
-    if (before.size === 0) {
-      return { kind: "error", error: "corrupt_backup", message: "Backup snapshot is empty or corrupted." };
-    }
-    fd = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const verify = () => {
-      resolved!.verify();
-      const stat = fstatSync(fd!), after = lstatSync(filePath);
-      if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_MEMORY_FILE_BYTES ||
-        !after.isFile() || after.isSymbolicLink() || after.nlink !== 1 ||
-        !sameMemoryFile(before, stat) || !sameMemoryFile(stat, after) || realpathSync(filePath) !== filePath) {
-        throw new Error("backup_unavailable");
-      }
-      return stat;
-    };
-    const stat = verify();
-    const data = readFdBounded(fd, MAX_MEMORY_FILE_BYTES);
-    const after = verify();
-    if (data.length === 0) {
-      return { kind: "error", error: "corrupt_backup", message: "Backup snapshot is empty or corrupted." };
-    }
-    if (data.includes(0) || stat.size !== data.length || stat.size !== after.size || stat.mtimeMs !== after.mtimeMs || stat.ctimeMs !== after.ctimeMs) {
-      return { kind: "error", error: "unavailable", message: "Backup snapshot changed or is binary." };
-    }
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
-    const version = createHash("sha256").update(data).digest("hex");
+    const snap = readSafeUtf8Snapshot(
+      filePath,
+      MAX_MEMORY_FILE_BYTES,
+      () => resolved!.verify(),
+      () => { throw new Error("backup_unavailable"); },
+      {
+        checkCanonical: true,
+        ignoreBOM: true,
+        rejectEmpty: true,
+        onEmpty: () => { throw new Error("corrupt_backup"); },
+      },
+    );
+    if (!snap) return { kind: "error", error: "missing", message: "Backup snapshot not found." };
+    const version = createHash("sha256").update(snap.data).digest("hex");
     if (version.slice(0, 12) !== parsed.versionPrefix) {
       return { kind: "error", error: "corrupt_backup", message: "Backup snapshot digest does not match filename; refusing to use corrupted or modified snapshot." };
     }
@@ -376,16 +343,17 @@ export function readMemoryBackup(
         target: parsed.topic ? `memory/${parsed.topic}.md` : "MEMORY.md",
         ...(parsed.topic ? { topic: parsed.topic } : {}),
         createdAt: parsed.createdAt,
-        bytes: data.length,
+        bytes: snap.data.length,
         versionPrefix: parsed.versionPrefix,
       },
-      data,
-      text,
+      data: snap.data,
+      text: snap.text,
       version,
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.message === "corrupt_backup") {
+      return { kind: "error", error: "corrupt_backup", message: "Backup snapshot is empty or corrupted." };
+    }
     return { kind: "error", error: "unavailable", message: "Backup snapshot could not be read safely." };
-  } finally {
-    if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore */ } }
   }
 }

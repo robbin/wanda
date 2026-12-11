@@ -1,10 +1,8 @@
-import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
-import { randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import { canonicalPath, within } from "../../config.js";
-import { readFdBounded } from "../file-safety.js";
-import { optionalMemoryStat, sameMemoryFile, scanMemory } from "../memory/memory.js";
+import { PrivateStateFiles } from "../safe-io.js";
+import { scanMemory } from "../memory/memory.js";
 import { canonicalReview, hasUnsafeDisplayControl } from "../review/review.js";
 import { hash } from "../review/files.js";
 import { isValidSkillSupportingPath, supportingPathsUnique, supportingTextSafe } from "./supporting-files.js";
@@ -70,7 +68,6 @@ export class SkillLedgerError extends Error {
 function fail(code = "state_invalid"): never { throw new SkillLedgerError(code); }
 
 const normalizeSkillText = (text: string): string => text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
-const close = (fd?: number) => { if (fd !== undefined) try { closeSync(fd); } catch { /* ignore */ } };
 
 export function skillLedgerEntryId(
   material: Pick<SkillLedgerEntryInput, "name" | "kind" | "sourceId" | "beforeHash" | "afterHash" | "recordedAt" | "files">,
@@ -242,117 +239,40 @@ export function appendLedgerEntry(
   return checkedLedgerStore(next);
 }
 
-function verifyStagedFile(path: string, own: Stats, expected: Buffer, limit: number, code = "state_invalid"): void {
-  let reader: number | undefined;
-  try {
-    reader = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const before = fstatSync(reader);
-    if (!before.isFile() || before.nlink !== 1 || !sameMemoryFile(before, own)) fail(code);
-    const data = readFdBounded(reader, limit), after = fstatSync(reader), current = lstatSync(path);
-    if (!data.equals(expected) || after.nlink !== 1 || before.size !== data.length ||
-      after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs ||
-      !current.isFile() || current.nlink !== 1 || !sameMemoryFile(current, own) ||
-      current.size !== after.size || current.mtimeMs !== after.mtimeMs || current.ctimeMs !== after.ctimeMs) fail(code);
-  } finally { close(reader); }
-}
-
-interface Snapshot { data?: Buffer; stat?: Stats }
-
 export class SkillLedgerFiles {
-  private snapshot?: Snapshot;
-  private dirs: Array<{ path: string; real: string; stat: Stats }> = [];
+  private files: PrivateStateFiles;
   readonly directory: string;
-  constructor(private options: SkillOptions, create = false) {
+  constructor(options: SkillOptions, create = false) {
     this.directory = resolve(dirname(options.stateFile));
-    const canonical = canonicalPath(this.directory), brain = canonicalPath(options.defaultCwd);
-    if (within(canonical, brain) ||
-      ["skills.lock", "skill-proposals.json", SKILL_LEDGER_FILENAME]
-        .some(n => canonicalPath(resolve(this.directory, n)) === canonicalPath(options.stateFile))) fail();
-    if (create) mkdirSync(this.directory, { recursive: true, mode: 0o700 });
-    if (!optionalMemoryStat(this.directory)) return;
-    for (let p = this.directory;; p = dirname(p)) {
-      const stat = lstatSync(p), real = realpathSync(p);
-      if (p === this.directory ? !stat.isDirectory() || stat.isSymbolicLink() : !stat.isDirectory() && !stat.isSymbolicLink()) fail();
-      this.dirs.push({ path: p, real, stat });
-      if (dirname(p) === p) break;
-    }
+    const stateCanonical = canonicalPath(options.stateFile);
+    const reserved = ["skills.lock", "skill-proposals.json", SKILL_LEDGER_FILENAME];
+    this.files = new PrivateStateFiles({
+      directory: this.directory,
+      create,
+      fail,
+      assertDirectorySafe: dir => {
+        if (within(canonicalPath(dir), canonicalPath(options.defaultCwd)) ||
+          reserved.some(n => canonicalPath(resolve(this.directory, n)) === stateCanonical)) fail();
+      },
+    });
   }
-  verify(): void {
-    if (!this.dirs.length) { if (optionalMemoryStat(this.directory)) fail(); return; }
-    for (const d of this.dirs) if (!sameMemoryFile(lstatSync(d.path), d.stat) || realpathSync(d.path) !== d.real) fail();
-    if (within(realpathSync(this.directory), canonicalPath(this.options.defaultCwd))) fail();
+  private guard<T>(action: () => T): T {
+    try { return action(); }
+    catch (e) { if (e instanceof SkillLedgerError) throw e; fail(); }
   }
-  private read(): Snapshot {
-    this.verify();
-    const path = resolve(this.directory, SKILL_LEDGER_FILENAME), before = optionalMemoryStat(path);
-    if (!before) return {};
-    if (!before.isFile() || before.nlink !== 1 || before.size > MAX_SKILL_LEDGER_BYTES || !(before.mode & 0o444)) fail();
-    let fd: number | undefined;
-    try {
-      fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-      const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.nlink !== 1 || !sameMemoryFile(before, stat)) fail();
-      const data = readFdBounded(fd, MAX_SKILL_LEDGER_BYTES), after = fstatSync(fd), current = lstatSync(path);
-      this.verify();
-      if (!sameMemoryFile(stat, current) || !current.isFile() || current.nlink !== 1 || after.nlink !== 1 ||
-        stat.size !== data.length || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs || data.includes(0)) fail();
-      new TextDecoder("utf-8", { fatal: true }).decode(data);
-      return { data, stat: after };
-    } catch (e) {
-      if (e instanceof SkillLedgerError) throw e;
-      fail();
-    } finally { close(fd); }
-  }
+  verify(): void { this.files.verify(); }
   load(): unknown | undefined {
-    this.snapshot = this.read();
-    if (this.snapshot.data === undefined) return undefined;
-    try { return JSON.parse(this.snapshot.data.toString("utf8")); }
-    catch { fail(); }
+    return this.guard(() => this.files.load(SKILL_LEDGER_FILENAME, MAX_SKILL_LEDGER_BYTES));
   }
   assertUnchanged(): void {
-    if (!this.snapshot) fail();
-    const before = this.snapshot, current = this.read();
-    if (before.data ? !current.data || !current.stat || !sameMemoryFile(before.stat!, current.stat) || !before.data.equals(current.data) : current.data !== undefined) fail();
+    this.guard(() => this.files.assertUnchanged(SKILL_LEDGER_FILENAME, MAX_SKILL_LEDGER_BYTES));
   }
   save(value: SkillLedgerStore): void {
-    if (!this.dirs.length || !this.snapshot) fail();
-    const data = JSON.stringify(value) + "\n";
-    if (Buffer.byteLength(data, "utf8") > MAX_SKILL_LEDGER_BYTES) fail("ledger_budget");
-    const unchanged = () => this.assertUnchanged();
-    const path = resolve(this.directory, SKILL_LEDGER_FILENAME), temp = path + ".tmp-" + randomUUID();
-    let fd: number | undefined, dir: number | undefined, own: Stats | undefined, renamed = false;
-    const verifyTemp = () => {
-      this.verify();
-      const stat = lstatSync(temp);
-      if (!own || !stat.isFile() || stat.nlink !== 1 || !sameMemoryFile(stat, own) || fstatSync(fd!).nlink !== 1) fail();
-    };
-    try {
-      unchanged();
-      dir = openSync(this.directory, constants.O_RDONLY | constants.O_NOFOLLOW);
-      if (!sameMemoryFile(fstatSync(dir), this.dirs[0]!.stat)) fail();
-      fd = openSync(temp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
-      own = fstatSync(fd);
-      verifyTemp();
-      writeFileSync(fd, data);
-      fsyncSync(fd);
-      verifyTemp();
-      unchanged();
-      const expected = Buffer.from(data, "utf8");
-      verifyStagedFile(temp, own, expected, MAX_SKILL_LEDGER_BYTES);
-      verifyTemp();
-      renameSync(temp, path);
-      renamed = true;
-      fsyncSync(dir);
-      const saved = this.read();
-      if (!saved.stat || !saved.data || !sameMemoryFile(saved.stat, own) || !saved.data.equals(expected)) fail();
-      this.snapshot = saved;
-    } catch (e) {
-      if (e instanceof SkillLedgerError) throw e;
-      fail();
-    } finally {
-      if (!renamed && own) { try { verifyTemp(); unlinkSync(temp); } catch { /* Never unlink a replacement. */ } }
-      close(fd);
-      close(dir);
-    }
+    this.guard(() => this.files.save(SKILL_LEDGER_FILENAME, value, {
+      maxBytes: MAX_SKILL_LEDGER_BYTES,
+      budgetCode: "ledger_budget",
+      verifyStaged: true,
+      verifySaved: true,
+    }));
   }
 }
