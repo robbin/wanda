@@ -466,5 +466,30 @@ Knowledge: <KNOWLEDGE_ROOT> (domain notes/projects; read its AGENTS.md when work
 ## 八、已确认决策
 
 1. 无收件箱兜底行为：已定案为开箱即用，未配置 `KNOWLEDGE_INBOX` 且知识库中既无 `Notes/Inbox/` 也无 `Inbox/` 时，首次捕获自动安全创建 `Inbox/` 并在结果中返回路径。
-2. Telegram 直达命令：已定案新增 `/note [-a|--append] [标题 | ] <内容>`（支持长按引用回复消息直接速记），本地零 Token 秒写，不打断运行中任务。
+2. Telegram 直达命令：已定案新增 `/note [-a|--append] [标题 | ] <内容>`（支持长按引用回复消息与选中部分引用直接速记），本地零 Token 秒写，不打断运行中任务。
 3. 实施节奏：Phase 1 与 Phase 2 合并为第一期一次性打通（共享安全层 `knowledge-fs.ts` + `knowledge_overview` + `knowledge_links` + `knowledge_capture` + `KNOWLEDGE_INBOX` + `/note` + 跨目录技能索引截断修复 + 双后端权限同步），随后按需推进 Phase 3（`knowledge_health`）与 Phase 4（L2 模板）。
+
+## 九、一期落地记录与二期衔接约束（下次续做必读）
+
+### 已交付（Phase 1 + Phase 2，提交 `535ba71`）
+
+- 共享安全与解析底座：`src/bridge/knowledge-fs.ts`（统一根/父链校验、`validateInboxPrefixChain`、`rg` 与 Node 降级、流式 `TextDecoder` 读头 `readHeadUtf8File`、带 `noCloseParenBefore` 与操作计数预算的线性 O(n) 链接解析器 `extractMarkdownLinks`、同目录/精确大小写优先的 `resolveLinkTarget`）。`src/bridge/knowledge-search.ts` 已切换复用。
+- 新增 3 个 `wanda-brain` MCP 工具：`src/bridge/knowledge-overview.ts`、`src/bridge/knowledge-links.ts`、`src/bridge/knowledge-capture.ts`，在 `src/mcp/server.ts` 仅当 `KNOWLEDGE_ROOT` 存在时暴露。
+- 收件箱与多 profile 协作：`KNOWLEDGE_INBOX` 配置校验（含同目录退化时同步丢弃避免子进程崩溃）、`wanda doctor` 父链巡检、多 profile 统一收件箱锁 `<wandaHome>/state/locks/capture-<hash>.lock`（`note` 与 `append` 共用同一收件箱锁）、高危凭据拒写、安全 YAML tags 序列化与 3 次连续失败独立熔断器。
+- 双后端权限与审批链路同步：AGY ACP（`src/backend/permission-policy.ts` + `src/bridge/session-manager.ts`）与 Pi（`src/backend/pi-extension.ts` + `src/backend/pi-ui.ts`）对齐——`knowledge_overview`/`knowledge_links` 按挂载配置只读放行，`knowledge_capture` 在 `plan` 强拒、在 `strict/default` 弹含脱敏摘要（`mode`/`title`/`contentLength`，不含正文）的一次性确认。
+- 跨目录技能索引与 Telegram `/note`：`src/bridge/skills.ts` 保持未绑定 `KNOWLEDGE_ROOT` 为 4 KiB 零变化，仅在绑定时扩至 `MAX_KNOWLEDGE_SKILL_INDEX_BYTES = 12 KiB`；`src/telegram/bot.ts` 新增零 Token `/note`，优先捕获 `message.quote.text` 再回退 `reply_to_message`。
+- 验收状态：全仓 3165/3165 测试全绿，经 Paseo 独立三轮 code review 批准合入，已通过 `wanda update --local` 部署到本机 4 个运行中 profile。
+
+### 续做 Phase 3 & Phase 4 的关键约束（避免重踩坑）
+
+1. Phase 3（`knowledge_health`）实现要点：
+   - 直接复用 `src/bridge/knowledge-fs.ts` 的 `openKnowledgeContext`、`enumerateKnowledgeFiles`、`readSafeUtf8File`、`extractMarkdownLinks`（必须传入 `expired` 回调）、`buildLinkIndex` 与 `resolveLinkTarget`，单趟扫描完成五项纯结构体检（`broken_links`、`orphans`、`frontmatter`、`conflicts`、`stale`），绝不触碰业务目录语义、绝不修改任何文件。
+   - 同步把 `knowledge_health` 加入 4 处只读白名单：`src/mcp/server.ts`、`src/backend/permission-policy.ts`、`src/bridge/session-manager.ts`（`BRAIN_READ_ONLY_TOOLS` + `knowledgeRoot` 门控）、`src/backend/pi-extension.ts`（受 `config.env?.KNOWLEDGE_ROOT` 门控）。
+   - `tests/mcp.test.ts` 的 `tools.length`（从 7 -> 8）与工具 Schema 字节预算需同步更新；补充每周 Cron + `[[NO_NOTIFY]]` 静默巡检范例文档。
+2. Phase 4（L2 可选 Starter 技能模板）实现要点：
+   - 保持零侵入原则：`templates/skills/` 下的 `knowledge-tasks`、`knowledge-contacts`、`knowledge-inbox-triage` 默认绝不自动注入或安装，只在用户显式选择时安装，且首段声明“若 `<KNOWLEDGE_ROOT>/AGENTS.md` 或知识库已有专属技能（如 `crm`、四件套），以知识库为准”。
+   - 若届时 `~/.wanda/shared/skills/` 已落地，可顺手支持一键安装到公共技能层。
+3. 已确认的工程边界（不反复扩大范围）：
+   - 文件路径安全继续坚持“协作式护栏 + 写前/写后双重校验”，不追求 Node.js 原生不支持的 `openat`/`renameat` 内核沙箱；
+   - 链接解析维持常用 Markdown/Obsidian 语法子集，不引入完整 CommonMark 反斜杠转义状态机；
+   - 凭据拒写定位为高危凭据尽力防护，不构造重型通用 secret scanner。

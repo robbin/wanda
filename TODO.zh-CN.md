@@ -42,6 +42,10 @@
 - [ ] “需要主人处理”的统一收件箱（`/inbox`）
   - 通过 Telegram `/inbox` 与 `wanda inbox` 统一汇总跨话题、跨 profile 等待主人介入的注意力项：等待回答的问题、待审批项（记忆／技能／Cron／权限）、需重新登录或人工介入的阻塞、失败待决策的任务，以及已完成但尚未查看的异步结果。
   - 每项关联原话题与任务上下文，支持标记已处理、稍后提醒与跳回原上下文，不自建新 UI，也不把已过期的权限请求伪装成重启后依然有效。
+- [ ] 通用知识库能力底座二期：`knowledge_health` 与可选 Starter 技能模板（[设计文档与一期落地记录](./docs/knowledge-toolkit-design.md)）
+  - 前因与已交付（Phase 1 + 2，提交 `535ba71`）：坚持“不动用户知识库原有业务四件套，另建零业务目录假设的通用知识库底座”，已完成共享安全与线性链接解析层 `knowledge-fs.ts`、3 个新 `wanda-brain` MCP 工具（`knowledge_overview`、`knowledge_links`、`knowledge_capture`）、`KNOWLEDGE_INBOX` 配置与 `doctor` 检查、Telegram 零 Token `/note` 直达速记，以及双后端权限与 12 KiB 跨目录技能索引同步。
+  - Phase 3（`knowledge_health` 纯结构体检）：复用 `knowledge-fs.ts` 单趟只读扫描任意 Markdown / Obsidian 知识库的 5 类通用结构问题（断链、孤立页、YAML frontmatter 语法损坏、同步冲突/空文件/超大文件、沉睡文件清单），同步接入 AGY/Pi 只读权限白名单，并补充“每周 Cron + `[[NO_NOTIFY]]` 静默知识库园丁”范例。
+  - Phase 4（L2 可选 Starter 技能模板）：在 `templates/skills/` 沉淀 `knowledge-tasks`（轻量待办）、`knowledge-contacts`（轻量联系人）、`knowledge-inbox-triage`（通用收件箱整理）三份可选模板，默认不自动注入、绝不覆盖用户知识库里已有的 `crm`/四件套等专属技能；待体验完第一期后按需推进。
 
 ## P2：跨 Bot 协作与长期运维基线
 
