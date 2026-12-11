@@ -10,10 +10,13 @@ import { Writable } from "node:stream";
 import { canonicalPath, expandPath, loadBrainConfig } from "./config.js";
 import { runService, createDependencies, parseArgs as parseServiceArgs, type Dependencies, type ServiceResult } from "./ops/service.js";
 import {
-  ProfileError, validateProfileName, resolveProfileLayout, discoverProfiles, checkCrossProfileConflicts,
-  guardProfileDirectory, requireProfile, readProfileEnv, profileServiceInstalled, rememberSensitive, redactProfileOutput,
+  BOTS_DIR_NAME, ProfileError, validateProfileName, resolveProfileLayout, resolveSharedDir, discoverProfiles, checkCrossProfileConflicts,
+  guardProfileDirectory, inspectServiceEnvBinding, legacyProfileExists, requireProfile, readProfileEnv, profileServiceInstalled, rememberSensitive, redactProfileOutput,
   type ProfileLayout,
 } from "./profiles.js";
+import {
+  SHARED_USER_FILENAME, readBotSummary, renderBotTemplate, renderSharedUserTemplate, resolveBotWorkspace,
+} from "./bridge/shared-context.js";
 import { log, setLogStream } from "./logger.js";
 import { RestartGuard } from "./ops/restart-guard.js";
 import { acquireInstanceLock, inspectInstanceLock, type InstanceLock } from "./ops/instance-lock.js";
@@ -76,17 +79,17 @@ function helpText(version: string): string {
   return `Wanda ${version} — local shared-brain Telegram bridge and ACP proxy for agy
 
 Usage:
-  wanda [-p|--profile <name>] <command> [options]
-  --profile=<name> is also supported.
-  WANDA_PROFILE selects a profile unless overridden by -p (default: legacy single Bot).
+  wanda [-p|--profile|-b|--bot <name>] <command> [options]
+  --profile=<name> and --bot=<name> are also supported.
+  WANDA_PROFILE (or WANDA_BOT) selects a bot unless overridden by -p/-b (default: single Bot).
 
-Profiles:
-  profile create <name> [-y]   Create isolated config, workspace and state
-  profile list [--json]        List profiles and service status (no credentials)
-  profile remove <name> [-y] [--force]
-                               Delete profile only; --force uninstalls its service first
+Bots (alias: profile):
+  bot create <name> [-y]       Create ~/.wanda/bots/<name> (config, workspace/BOT.md, state) & shared/
+  bot list [--json]            List bots, role summaries and service status (no credentials)
+  bot remove <name> [-y] [--force]
+                               Delete bot directory only; --force uninstalls its service first
   status|start|stop|restart|doctor --all
-                               Process all profiles sequentially (also gateway/service aliases)
+                               Process all bots sequentially (also gateway/service aliases)
 
 Setup & Runtime:
   init [--env-file <path>] [--force] [--non-interactive]
@@ -307,11 +310,32 @@ function profileTemplate(ctx: CliContext, profile: ProfileLayout): string {
   text = setEnvValue(text, "TELEGRAM_BOT_TOKEN", "");
   return setEnvValue(text, "TELEGRAM_ALLOWED_USER_IDS", "");
 }
+function writeExclusiveTextFile(target: string, content: string, verifyParent: () => void, mode = 0o600): boolean {
+  verifyParent();
+  let fd: number;
+  try {
+    fd = fs.openSync(target, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, mode);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
+  }
+  try {
+    verifyParent();
+    const a = fs.fstatSync(fd), b = fs.lstatSync(target);
+    if (!a.isFile() || !b.isFile() || b.isSymbolicLink() || a.nlink !== 1 || b.nlink !== 1 || a.ino !== b.ino || a.dev !== b.dev)
+      throw new ProfileError("Target file changed while creating.");
+    fs.fchmodSync(fd, mode);
+    fs.writeFileSync(fd, content, "utf8");
+    fs.fsyncSync(fd);
+    verifyParent();
+    return true;
+  } finally { fs.closeSync(fd); }
+}
 async function runProfiles(args: string[], ctx: CliContext): Promise<number> {
   const [action, ...rest] = args;
   const wandaHome = resolveWandaHome(ctx.env, ctx.home), deps = profileDeps(ctx);
   if (action === "list") {
-    if (rest.length && !(rest.length === 1 && rest[0] === "--json")) throw new ProfileError("Usage: wanda profile list [--json]");
+    if (rest.length && !(rest.length === 1 && rest[0] === "--json")) throw new ProfileError("Usage: wanda bot list [--json]");
     const found = profilesFor(ctx), rows = [];
     for (const profile of found.profiles) {
       let envStatus = "readable";
@@ -322,8 +346,11 @@ async function runProfiles(args: string[], ctx: CliContext): Promise<number> {
       }
       const installed = profileServiceInstalled(profile);
       const status = installed ? await profileService("status", [], ctx, profile) : undefined;
+      const workspace = resolveBotWorkspace(profile, ctx.home, ctx.appRoot);
+      const summary = readBotSummary(workspace, { allowedRoots: [wandaHome, ctx.home, workspace], stateFile: profile.stateFile });
       rows.push({ name: profile.name, envFile: profile.envFile, envStatus, installed,
-        status: !installed ? "not installed" : status?.exitCode === 0 ? "running" : "stopped" });
+        status: !installed ? "not installed" : status?.exitCode === 0 ? "running" : "stopped",
+        ...(summary ? { summary } : {}) });
     }
     if (rest[0] === "--json") {
       // Redact string values before serialization; never corrupt JSON booleans or escapes.
@@ -334,12 +361,12 @@ async function runProfiles(args: string[], ctx: CliContext): Promise<number> {
     }
     else {
       for (const warning of found.warnings) ctx.stdout(warning);
-      for (const row of rows) ctx.stdout(`${row.name}\t${row.envFile}\t.env: ${row.envStatus}\t${row.status}`);
-      if (!rows.length) ctx.stdout("No profiles initialized. Run wanda init or wanda profile create <name>.");
+      for (const row of rows) ctx.stdout(`${row.name}\t${row.envFile}\t.env: ${row.envStatus}\t${row.status}${row.summary ? `\t${row.summary}` : ""}`);
+      if (!rows.length) ctx.stdout("No bots initialized. Run wanda init or wanda bot create <name>.");
     }
     return 0;
   }
-  if (action !== "create" && action !== "remove") throw new ProfileError("Usage: wanda profile create|list|remove");
+  if (action !== "create" && action !== "remove") throw new ProfileError("Usage: wanda bot create|list|remove");
   const [name, ...flags] = rest;
   if (!name) throw new ProfileError("Missing profile name.");
   validateProfileName(name);
@@ -347,9 +374,34 @@ async function runProfiles(args: string[], ctx: CliContext): Promise<number> {
   if (flags.some(flag => !allowed.includes(flag)) || new Set(flags).size !== flags.length) throw new ProfileError("Unknown or duplicate profile option.");
   const profile = resolveProfileLayout(wandaHome, name, deps.platform, ctx.home);
   if (action === "create") {
-    // Fail before prompts or writes if any existing ancestor/leaf is unsafe or occupied.
+    // Fail before prompts or writes if any existing ancestor/leaf, legacy bot, service binding or shared path is unsafe or occupied.
+    if (legacyProfileExists(wandaHome, name)) {
+      throw new ProfileError(
+        `Legacy bot exists under profiles/${name}; migrate or remove it before creating bots/${name} to avoid service label conflicts.`,
+      );
+    }
+    if (inspectServiceEnvBinding(profile) !== "missing") {
+      throw new ProfileError(`Existing user service for ${name} is already installed; uninstall or migrate it before creating bots/${name}.`);
+    }
+    const sharedDir = resolveSharedDir(wandaHome);
+    const sharedSkillsDir = resolve(sharedDir, "skills");
+    const sharedUserPath = resolve(sharedDir, SHARED_USER_FILENAME);
+    for (const checkPath of [sharedDir, sharedSkillsDir]) {
+      try {
+        const s = fs.lstatSync(checkPath);
+        if (s.isSymbolicLink() || !s.isDirectory()) throw new ProfileError("Unsafe shared directory (must be a regular directory, not a symlink or file).");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+    try {
+      const us = fs.lstatSync(sharedUserPath);
+      if (us.isSymbolicLink() || !us.isFile() || us.nlink !== 1) throw new ProfileError("Unsafe shared USER.md path (must be a regular unlinked file).");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
     guardProfileDirectory(wandaHome, fs, true);
-    const parent = resolve(wandaHome, "profiles");
+    const parent = resolve(wandaHome, BOTS_DIR_NAME);
     const verifyParent = guardProfileDirectory(parent, fs, true);
     try { fs.lstatSync(profile.profileDir); throw new ProfileError("Profile already exists; refusing to overwrite."); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
@@ -364,6 +416,10 @@ async function runProfiles(args: string[], ctx: CliContext): Promise<number> {
         content = setEnvValue(content, key, value);
       }
     }
+    // Prepare shared base before creating the bot leaf so any shared path failure never leaves a half-created bot behind.
+    const verifyShared = guardProfileDirectory(sharedDir, fs, true);
+    guardProfileDirectory(sharedSkillsDir, fs, true);
+    writeExclusiveTextFile(sharedUserPath, renderSharedUserTemplate(), verifyShared, 0o600);
     verifyParent();
     fs.mkdirSync(profile.profileDir, { mode: 0o700 }); // exclusive: never reuse an existing leaf
     const verify = guardProfileDirectory(profile.profileDir);
@@ -379,23 +435,35 @@ async function runProfiles(args: string[], ctx: CliContext): Promise<number> {
       };
       verifyFile(); fs.fchmodSync(fd, 0o600); fs.writeFileSync(fd, content); fs.fsyncSync(fd); verifyFile();
     } finally { fs.closeSync(fd); }
-    ctx.stdout(`[OK] Created profile: ${name}\n  wanda -p ${name} doctor\n  wanda -p ${name} install`);
+    const verifyWorkspace = guardProfileDirectory(profile.workspace);
+    writeExclusiveTextFile(resolve(profile.workspace, "BOT.md"), renderBotTemplate(name), verifyWorkspace, 0o600);
+    ctx.stdout(`[OK] Created bot: ${name}\n  Role & boundaries: ${resolve(profile.workspace, "BOT.md")}\n  Shared user profile: ${sharedUserPath}\n  wanda -p ${name} doctor\n  wanda -p ${name} install`);
     return 0;
   }
   const verify = requireProfile(profile);
-  // realpath equality + ancestor lstat ensure deletion cannot escape the physical profiles root.
-  if (fs.realpathSync(profile.profileDir) !== resolve(fs.realpathSync(resolve(wandaHome, "profiles")), name))
+  // realpath equality + ancestor lstat ensure deletion cannot escape the physical bots root.
+  if (fs.realpathSync(profile.profileDir) !== resolve(fs.realpathSync(resolve(wandaHome, BOTS_DIR_NAME)), name))
     throw new ProfileError("Unsafe profile removal path.");
   let removalEnv: NodeJS.ProcessEnv | undefined;
   try { removalEnv = readProfileEnv(profile, { secrets: ctx.secrets }); } catch { /* Removal does not need readable credentials. */ }
   const installed = profileServiceInstalled(profile);
-  if (installed && !flags.includes("--force")) throw new ProfileError(`User service installed; run wanda -p ${name} uninstall first or use --force.`);
+  if (installed) {
+    const binding = inspectServiceEnvBinding(profile);
+    if (binding !== "matches") {
+      throw new ProfileError(`Installed user service for ${name} does not clearly belong to bots/${name}; refusing to uninstall an unrelated, unknown, or legacy service.`);
+    }
+    if (!flags.includes("--force")) throw new ProfileError(`User service installed; run wanda -p ${name} uninstall first or use --force.`);
+  }
   if (!flags.includes("--yes") && !flags.includes("-y")) {
     if (!ctx.isTTY) throw new ProfileError("Non-interactive profile removal requires --yes or -y.");
     if (await askProfile(ctx, `Type ${name} to confirm removal: `) !== name) throw new ProfileError("Profile removal cancelled.");
   }
   verify();
   if (profileServiceInstalled(profile)) {
+    const binding = inspectServiceEnvBinding(profile);
+    if (binding !== "matches") {
+      throw new ProfileError(`Installed user service for ${name} does not clearly belong to bots/${name}; refusing to uninstall an unrelated, unknown, or legacy service.`);
+    }
     if (!flags.includes("--force")) throw new ProfileError("Service installation changed; uninstall first or use --force.");
     const result = await profileService("uninstall", [], ctx, profile);
     ctx.stdout(result.output);
@@ -446,7 +514,7 @@ async function runAllReport(command: string, args: string[], ctx: CliContext, wa
   if (found.warnings.length) warning?.();
   for (const message of found.warnings) ctx.stdout(message);
   if (!found.profiles.length) {
-    ctx.stdout("No profiles initialized. Run wanda init or wanda profile create <name>.");
+    ctx.stdout("No bots initialized. Run wanda init or wanda bot create <name>.");
     return command === "doctor" ? 1 : 0;
   }
   let failed = 0, skipped = 0;
@@ -546,25 +614,29 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
   try {
     let explicit: string | undefined;
     argv = [...argv];
-    while (argv[0] === "-p" || argv[0] === "--profile" || argv[0]?.startsWith("--profile=")) {
+    while (argv[0] === "-p" || argv[0] === "--profile" || argv[0]?.startsWith("--profile=") ||
+      argv[0] === "-b" || argv[0] === "--bot" || argv[0]?.startsWith("--bot=")) {
       const flag = argv.shift()!;
       if (explicit !== undefined) throw new ProfileError("Duplicate profile selector.");
-      explicit = flag.startsWith("--profile=") ? flag.slice("--profile=".length) : argv.shift();
+      explicit = flag.startsWith("--profile=") ? flag.slice("--profile=".length)
+        : flag.startsWith("--bot=") ? flag.slice("--bot=".length) : argv.shift();
       if (!explicit || explicit.startsWith("-")) throw new ProfileError("Missing profile name.");
     }
     if (argv[0] === "mcp" || argv[0] === "acp-proxy") setLogStream("stderr");
     if (argv[0] === "mcp") {
       if (explicit !== undefined) throw new ProfileError("wanda mcp rejects -p/--profile; configure brain environment explicitly (no .env).");
-      // WANDA_PROFILE must never cause MCP to discover profiles or load a dotenv file.
+      // WANDA_PROFILE/WANDA_BOT must never cause MCP to discover bots or load a dotenv file.
       delete ctx.env.WANDA_PROFILE;
-    } else if (argv[0] === "profile") {
+      delete ctx.env.WANDA_BOT;
+    } else if (argv[0] === "profile" || argv[0] === "bot") {
       if (explicit !== undefined) throw new ProfileError("Profile lifecycle commands do not accept -p/--profile.");
     } else if (argv[0] === "update") {
       if (explicit !== undefined) throw new ProfileError("update operates on the shared runtime and all previously running profiles; it cannot accept -p/--profile.");
       // An ambient selector must neither scope the update nor load that profile's dotenv.
       delete ctx.env.WANDA_PROFILE;
+      delete ctx.env.WANDA_BOT;
     } else {
-      const selected = explicit ?? ctx.env.WANDA_PROFILE?.trim();
+      const selected = explicit || ctx.env.WANDA_PROFILE?.trim() || ctx.env.WANDA_BOT?.trim();
       if (selected) {
         const endOfOptions = argv.indexOf("--");
         const options = endOfOptions < 0 ? argv : argv.slice(0, endOfOptions);
@@ -624,7 +696,7 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
     [command, ...args] = args as [string, ...string[]];
   }
 
-  if (command === "profile") return runProfiles(args, ctx);
+  if (command === "profile" || command === "bot") return runProfiles(args, ctx);
 
   if (SERVICE_COMMANDS.has(command)) {
     if (args.includes("--all")) return runAll(command, args, ctx);

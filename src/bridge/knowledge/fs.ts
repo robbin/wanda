@@ -11,7 +11,7 @@ export const KNOWLEDGE_RG_PATHS = ["/opt/homebrew/bin/rg", "/usr/local/bin/rg", 
 export const KNOWLEDGE_BASE_EXCLUDED = [".git", ".obsidian", ".trash", ".stversions", "node_modules"] as const;
 export const KNOWLEDGE_TOOL_EXCLUDED = [...KNOWLEDGE_BASE_EXCLUDED, ".agents", ".claude", ".stfolder", ".wrangler"] as const;
 export const KNOWLEDGE_SENSITIVE_GLOBS = [
-  ...[".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config/{gh,gcloud,wanda,agy-telegram-bot}", ".wanda/state", ".wanda/profiles/*/state", ".git/config", ".gemini/config"].flatMap(name => [`!**/${name}`, `!**/${name}/**`]),
+  ...[".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config/{gh,gcloud,wanda,agy-telegram-bot}", ".wanda/state", ".wanda/bots/*/state", ".wanda/profiles/*/state", ".git/config", ".gemini/config"].flatMap(name => [`!**/${name}`, `!**/${name}/**`]),
   ...[".env", ".env.*", ".npmrc", ".pypirc", ".netrc", ".git-credentials", ".pgpass", "authorized_keys", "known_hosts",
     "auth.json", "mcp-auth.json", "oauth_creds.json", "application_default_credentials.json", "credentials", "credentials.*", "token.json", "secrets.{json,yml,yaml}",
     "id_{rsa,ed25519,ecdsa,dsa}*", "*.{pem,key,p12,pfx,jks,kdbx,ppk,crt,cer,der}", "*service{,-,_}account*.json"].map(name => `!**/${name}`),

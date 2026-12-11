@@ -4,7 +4,7 @@ export function isSensitivePath(path: string): boolean {
   if (parts.some(p => [".ssh", ".gnupg", ".aws", ".kube", ".docker"].includes(p))) return true;
   if (parts.some((p, i) => (p === ".config" && ["gh", "gcloud", "wanda", "agy-telegram-bot"].includes(parts[i + 1] ?? "")) ||
     (p === ".wanda" && (parts[i + 1] === "state" ||
-      parts[i + 1] === "profiles" && !!parts[i + 2] && parts[i + 3] === "state")) ||
+      (parts[i + 1] === "bots" || parts[i + 1] === "profiles") && !!parts[i + 2] && parts[i + 3] === "state")) ||
     ([".git", ".gemini"].includes(p) && parts[i + 1] === "config"))) return true;
   if (/^\.env(?:\.|$)/.test(name) && !/\.(example|sample|template)$/.test(name)) return true;
   if ([".npmrc", ".pypirc", ".netrc", ".git-credentials", ".pgpass", "authorized_keys", "known_hosts",

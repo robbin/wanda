@@ -255,7 +255,7 @@ fi
 mkdir -p "$WANDA_HOME" "$WANDA_HOME/bin" "$WANDA_HOME/state" "$WANDA_HOME/workspace"
 chmod 700 "$WANDA_HOME" "$WANDA_HOME/state" "$WANDA_HOME/workspace"
 
-# Replace only the shared runtime. Never stage, migrate, chmod or remove profiles/:
+# Replace only the shared runtime. Never stage, migrate, chmod or remove bots/, shared/ or legacy profiles/:
 # each profile owns its credentials, state, workspace and any local auxiliary files.
 APP_DIR="$WANDA_HOME/app"
 PREV_DIR="$WANDA_HOME/app.prev.$$"
@@ -314,5 +314,5 @@ if [ "$UPDATE_MODE" -eq 0 ]; then
   echo "  wanda install   # install and start background service"
   echo "  wanda status    # check running status"
 else
-  echo "[OK] Wanda updated in place (.env, state, workspace, and profiles preserved)."
+  echo "[OK] Wanda updated in place (.env, state, workspace, bots, and shared preserved)."
 fi

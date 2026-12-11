@@ -6,7 +6,7 @@ import { checkedLedgerStore, SkillLedgerFiles, type SkillLedgerStore } from "./l
 import { optionalStat } from "../secure-json-file.js";
 import { isValidSkillSupportingPath, readSupportingFile } from "./supporting-files.js";
 import { readSkillUsage, type SkillUsageRecord } from "./usage.js";
-import { checkBuiltinSkillManager, listBotSkills, parseSkillFrontmatter, readBotSkillSource, snapshotBotSkills,
+import { checkBuiltinSkillManager, inspectSharedSkillsRoot, listBotSkills, parseSkillFrontmatter, readBotSkillSource, snapshotBotSkills,
   SKILL_MANAGER_NAME, type SkillOptions, type SkillSource } from "./skills.js";
 
 export type SkillAuditCode = "builtin_outdated" | "builtin_unsafe" | "invalid_frontmatter" | "name_mismatch" |
@@ -88,10 +88,13 @@ export function auditBotSkills(options: SkillOptions, opts: { now?: Date; staleD
     if (builtin.kind === "unsafe") finding("builtin_unsafe", SKILL_MANAGER_NAME);
     if (optionalStat(resolve(dirname(options.stateFile), "skills.lock"))) { degrade("skills"); degrade("ledger"); }
     const listing = listBotSkills(options);
+    const sharedStatus = inspectSharedSkillsRoot(options);
+    const sharedLayout = sharedStatus.kind === "ok" ? sharedStatus.layout : undefined;
     if (listing.truncatedList || snapshotBotSkills(options) === undefined ||
+      sharedStatus.kind === "unsafe" || (sharedLayout && snapshotBotSkills(options, undefined, sharedLayout) === undefined) ||
       (options.knowledgeRoot && options.knowledgeSkills?.length !== 0 &&
         snapshotBotSkills({ ...options, defaultCwd: options.knowledgeRoot }, options.knowledgeSkills) === undefined)) degrade("skills");
-    const showSource = !!options.knowledgeRoot && listing.skills.some(skill => skill.source === "knowledge");
+    const showSource = listing.skills.some(skill => skill.source === "shared" || skill.source === "knowledge");
     const tokenSets = new Map<string, Set<string>>();
     for (const skill of listing.skills) {
       const record = Object.hasOwn(usage.store.skills, skill.name) ? usage.store.skills[skill.name] : undefined;
@@ -101,7 +104,8 @@ export function auditBotSkills(options: SkillOptions, opts: { now?: Date; staleD
       if ((summary.uses >= 3 && summary.turnFailures / summary.uses >= 0.4) || summary.rollbacks >= 2)
         finding("high_friction", skill.name);
       const scope = skill.source === "knowledge" ? { ...options, defaultCwd: options.knowledgeRoot! } : options;
-      const read = readBotSkillSource(scope, skill.name);
+      const layout = skill.source === "shared" ? sharedLayout : undefined;
+      const read = readBotSkillSource(scope, skill.name, layout);
       if (read.kind !== "ok") { finding("unreadable_skill", skill.name); continue; }
       const fm = parseSkillFrontmatter(read.text), body = stripFrontmatter(read.text);
       if (!fm.valid) finding("invalid_frontmatter", skill.name);
@@ -109,15 +113,17 @@ export function auditBotSkills(options: SkillOptions, opts: { now?: Date; staleD
       if (read.bytes > 16 * 1024) finding("oversized_skill", skill.name, "info");
       if (body.replace(/[#*`\s_-]/g, "").length < 12) finding("empty_body", skill.name);
       for (const path of references(body)) {
-        try { if (!readSupportingFile(scope, skill.name, path)) finding("broken_reference", skill.name, "warning", { path }); }
+        try { if (!readSupportingFile(scope, skill.name, path, layout)) finding("broken_reference", skill.name, "warning", { path }); }
         catch { finding("broken_reference", skill.name, "warning", { path }); degrade("skills"); }
       }
       const created: number[] = ledger.entries.filter(e => e.name === skill.name).map(e => Date.parse(e.recordedAt));
       try { created.push(lstatSync(skill.filePath).mtimeMs, lstatSync(dirname(skill.filePath)).mtimeMs); }
       catch { degrade("skills"); }
       if (created.length) summary.createdAt = new Date(Math.min(...created)).toISOString();
+      // Shared skills are used across multiple bots; per-bot usage ledgers must not flag them as never_used/stale,
+      // while content overlap checks still compare across bot, shared and knowledge skills.
       if (skill.source !== "bot" || skill.name !== SKILL_MANAGER_NAME) {
-        if (usage.kind === "ok" && !usage.readOnly) {
+        if (skill.source !== "shared" && usage.kind === "ok" && !usage.readOnly) {
           if (!summary.uses && summary.createdAt && now.getTime() - Date.parse(summary.createdAt) > days(opts.unusedGraceDays, 30) * DAY)
             finding("never_used", skill.name, "info");
           if (summary.uses && summary.lastUsedAt && now.getTime() - Date.parse(summary.lastUsedAt) > days(opts.staleDays, 45) * DAY)

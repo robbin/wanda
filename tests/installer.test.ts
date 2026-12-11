@@ -123,15 +123,22 @@ for (const step of ["install", "build", "stage"]) test("local install preserves 
   if (step !== "stage") assert.doesNotMatch(h.logs(), /^stage$/m);
   if (step === "install") assert.doesNotMatch(h.logs(), /^pnpm build$/m);
 });
-for (const source of [false, true]) test("update preserves entire profiles tree byte-for-byte, permissions and symlinks: source=" + source, t => {
-  const h = fixture(t), profiles = resolve(dirname(h.app), "profiles");
-  for (const name of ["writing", "wealth"]) {
-    for (const path of ["workspace/.agents/skills/custom", "state/gemini-api-profile", "auxiliary"])
-      mkdirSync(resolve(profiles, name, path), { recursive: true, mode: 0o700 });
-    for (const path of [".env", "workspace/BOT.md", "workspace/MEMORY.md", "workspace/.agents/skills/custom/SKILL.md", "state/state.json", "state/gemini-api-profile/preferences.json", "auxiliary/unknown.dat"])
-      writeFileSync(resolve(profiles, name, path), name + ":" + path, { mode: 0o600 });
+for (const source of [false, true]) test("update preserves bots, shared and legacy profiles trees byte-for-byte, permissions and symlinks: source=" + source, t => {
+  const h = fixture(t), wandaHome = dirname(h.app);
+  const trees = [resolve(wandaHome, "profiles"), resolve(wandaHome, "bots")];
+  for (const root of trees) {
+    for (const name of ["writing", "wealth"]) {
+      for (const path of ["workspace/.agents/skills/custom", "state/gemini-api-profile", "auxiliary"])
+        mkdirSync(resolve(root, name, path), { recursive: true, mode: 0o700 });
+      for (const path of [".env", "workspace/BOT.md", "workspace/MEMORY.md", "workspace/.agents/skills/custom/SKILL.md", "state/state.json", "state/gemini-api-profile/preferences.json", "auxiliary/unknown.dat"])
+        writeFileSync(resolve(root, name, path), name + ":" + path, { mode: 0o600 });
+    }
+    symlinkSync("../wealth/workspace", resolve(root, "writing/link"));
   }
-  symlinkSync("../wealth/workspace", resolve(profiles, "writing/link"));
+  const shared = resolve(wandaHome, "shared");
+  mkdirSync(resolve(shared, "skills/common"), { recursive: true, mode: 0o700 });
+  writeFileSync(resolve(shared, "USER.md"), "## About Me\n- Timezone: Asia/Shanghai\n", { mode: 0o600 });
+  writeFileSync(resolve(shared, "skills/common/SKILL.md"), "---\nname: common\ndescription: Shared skill\n---\nBody\n", { mode: 0o600 });
   const snapshot = () => {
     const result: unknown[] = [];
     const visit = (path: string) => {
@@ -139,7 +146,8 @@ for (const source of [false, true]) test("update preserves entire profiles tree 
       result.push([path, stat.mode, stat.ino, stat.isSymbolicLink() ? readlinkSync(path) : stat.isFile() ? readFileSync(path).toString("hex") : null]);
       if (stat.isDirectory()) for (const child of readdirSync(path).sort()) visit(resolve(path, child));
     };
-    visit(profiles); return result;
+    for (const root of [...trees, shared]) visit(root);
+    return result;
   };
   const before = snapshot();
   if (!source) h.pack();

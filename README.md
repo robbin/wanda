@@ -26,7 +26,8 @@ Paseo / other ACP hosts     <-- stdio        -->  wanda acp-proxy   <-- stdio AC
 ├── .env            # Credentials and config (0600, isolated from workspace)
 ├── state/          # Protected bridge state (state.json, cron-*, skill-*, 0700)
 ├── workspace/      # Default brain (BOT.md, MEMORY.md, history/, schedules.json, .agents/skills/)
-└── profiles/       # Optional named profiles: <name>/.env, state/, workspace/
+├── shared/         # Optional cross-bot shared base (read-only USER.md and shared skills/)
+└── bots/           # Optional named bots: <name>/.env, state/, workspace/
 ```
 
 Read [PHILOSOPHY.md](./PHILOSOPHY.md) for the full design philosophy, compounding-asset rationale, and strict scope boundaries.
@@ -117,21 +118,21 @@ wanda status
 
 Open your bot in Telegram private chat and send `/help` or `/status` to verify the connection.
 
-### Multiple Bots (Multi-profile Steps 1–2)
+### Multiple Bots (Shared Base + Active Roster)
 
-Each profile runs an independent Node process with its own credentials, brain, state and user service; all share the installed runtime.
+Each bot runs an independent Node process with its own credentials, brain, state and user service, while sharing the installed runtime and `~/.wanda/shared/` (read-only `USER.md` and shared `skills/`, with precedence `bot > shared > knowledge`; disable with `SHARED_CONTEXT_ENABLED=false`). When two or more configured bots exist, Wanda automatically injects a compact read-only bots roster derived from each bot's `BOT.md` summary (0 bytes for single-bot installs; disable independently with `ROSTER_ENABLED=false`).
 
 ```sh
-wanda profile create writing        # Hidden credential prompts; -y creates an empty template
+wanda bot create writing            # Hidden credential prompts; scaffolds BOT.md & shared/ (alias: profile)
 wanda -p writing doctor
 wanda -p writing install
-wanda profile list --json
+wanda bot list --json               # Shows status and BOT.md one-line role summary
 wanda status --all
-wanda doctor --all                  # Also checks conflicts across profiles
-wanda -p writing acp-proxy acp      # Desktop sessions share this profile's brain
+wanda doctor --all                  # Also checks conflicts across bots
+wanda -p writing acp-proxy acp      # Desktop sessions share this bot's brain
 ```
 
-`-p <name>` / `--profile <name>` / `--profile=<name>` overrides `WANDA_PROFILE`; no selector preserves legacy single-Bot behavior, while `-p default` explicitly selects `~/.wanda/.env`. Named profiles live in `~/.wanda/profiles/<name>/`. `wanda update` preserves this entire tree and rolls restarts only across profiles running before the update (`--no-restart` skips restarts). Shared updates reject explicit `-p` / `--profile` and ignore ambient `WANDA_PROFILE`. Removal requires confirmation: `wanda profile remove writing --yes`; installed services must first be uninstalled or explicitly removed with `--force`.
+`-p`/`--profile` (or `-b`/`--bot`) overrides `WANDA_PROFILE`/`WANDA_BOT`; no selector preserves single-Bot behavior, while `-p default` explicitly selects `~/.wanda/.env`. Named bots live in `~/.wanda/bots/<name>/` (a non-destructive `[WARN]` is emitted if a legacy `profiles/` directory is present). `wanda update` preserves `bots/` and `shared/` and rolls restarts only across bots running before the update (`--no-restart` skips restarts). Shared updates reject explicit `-p` / `--profile` and ignore ambient `WANDA_PROFILE`. Removal requires confirmation: `wanda bot remove writing --yes`; installed services must first be uninstalled or explicitly removed with `--force`.
 
 Processes under the same OS user are not filesystem sandboxes. Profiles can share `KNOWLEDGE_ROOT` and select knowledge skills with `KNOWLEDGE_SKILLS`: empty preserves all existing behavior; `NONE` hides knowledge skills only; a comma-separated allowlist selects up to 50 names. Bot-private skills remain available. Use `BOT.md` and `knowledge_search scope` for role focus, not `DOMAIN_PATHS`.
 

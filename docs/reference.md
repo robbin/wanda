@@ -412,13 +412,13 @@ One profile is one independent Node process, dotenv file, workspace, state direc
 
 ### Selection and layout
 
-- Global `-p <name>` / `--profile <name>` / `--profile=<name>` goes before the command and overrides `WANDA_PROFILE`. Empty or duplicate selectors are rejected.
+- Global `-p <name>` / `--profile <name>` / `--profile=<name>` (or alias `-b <name>` / `--bot <name>` / `--bot=<name>`) goes before the command and overrides `WANDA_PROFILE` and `WANDA_BOT` (whitespace-only env vars count as unset). Empty or duplicate selectors are rejected.
 - Without either selector, legacy behavior is unchanged, including repository `.env` preference in source checkouts. Explicit `-p default` selects `<WANDA_HOME>/.env`.
-- Named profiles live at `<WANDA_HOME>/profiles/<name>/{.env,workspace/,state/}`. `WANDA_HOME` defaults to `~/.wanda`.
-- Names match `^[a-z0-9][a-z0-9_-]{0,31}$`. Reserved: `default`, `all`, `app`, `bin`, `state`, `workspace`, `profiles`, `shared`. These cannot be created or removed as named profiles.
-- Selecting a missing named profile fails with a `wanda profile create <name>` hint. Selection cannot be combined with explicit `--env-file` / `--env-file=` options before `--` (including in `acp-proxy`), service `--all` (including `gateway` / `service` aliases), or a service `--label` override. Brain subcommands retain their own `--all`: `wanda -p writing skills proposals --all` and `wanda -p writing review list --all` are valid. History terms after `--`, such as `wanda -p writing history search -- --env-file`, are literal; the proxy likewise preserves `--` and all following arguments for `agy` without treating them as Wanda options.
-- Routing covers services, `run`, `init`, `history`, `memory`, `review`, `skills`, and `acp-proxy`. `version` shows the selected profile and dotenv path. The proxy receives `WANDA_ENV_FILE`; global selectors never reach `agy`.
-- `wanda mcp` rejects explicit `-p`, ignores `WANDA_PROFILE`, and never loads dotenv: only explicit brain environment is accepted. Profile lifecycle commands manage the whole installation, independent of `WANDA_PROFILE`.
+- Named bots live at `<WANDA_HOME>/bots/<name>/{.env,workspace/,state/}`; `WANDA_HOME` defaults to `~/.wanda`. Cross-bot shared assets live at `<WANDA_HOME>/shared/{USER.md,skills/}`. If a legacy `<WANDA_HOME>/profiles/` directory is present, Wanda emits a non-destructive `[WARN]` listing detected names and migration steps without moving files or uninstalling legacy services.
+- Names match `^[a-z0-9][a-z0-9_-]{0,31}$`. Reserved: `default`, `all`, `app`, `bin`, `state`, `workspace`, `profiles`, `bots`, `shared`. These cannot be created or removed as named bots.
+- Selecting a missing named bot fails with a `wanda bot create <name>` hint (or targeted migration steps when a legacy `profiles/<name>` exists). Selection cannot be combined with explicit `--env-file` / `--env-file=` options before `--` (including in `acp-proxy`), service `--all` (including `gateway` / `service` aliases), or a service `--label` override. Brain subcommands retain their own `--all`: `wanda -p writing skills proposals --all` and `wanda -p writing review list --all` are valid. History terms after `--`, such as `wanda -p writing history search -- --env-file`, are literal; the proxy likewise preserves `--` and all following arguments for `agy` without treating them as Wanda options.
+- Routing covers services, `run`, `init`, `history`, `memory`, `review`, `skills`, and `acp-proxy`. `version` shows the selected bot and dotenv path. The proxy receives `WANDA_ENV_FILE`; global selectors never reach `agy`, and direct `WANDA_BOT` invocation of `acp-proxy` also uses `readProfileEnv` safety checks.
+- `wanda mcp` rejects explicit `-p`/`-b`, ignores `WANDA_PROFILE`/`WANDA_BOT`, and never loads dotenv: only explicit brain environment is accepted. Bot lifecycle commands manage the whole installation, independent of environment selectors.
 
 | Profile | launchd label / log basename | systemd unit | Description |
 | --- | --- | --- | --- |
@@ -430,16 +430,16 @@ macOS logs are under `~/Library/Logs/`; plist files under `~/Library/LaunchAgent
 ### Lifecycle
 
 ```sh
-wanda profile create writing [--non-interactive|-y]
-wanda profile list [--json]
-wanda profile remove writing [--yes|-y] [--force]
+wanda bot create writing [--non-interactive|-y]     # alias: wanda profile create
+wanda bot list [--json]                             # alias: wanda profile list
+wanda bot remove writing [--yes|-y] [--force]       # alias: wanda profile remove
 ```
 
-Creation refuses existing targets and symlink ancestors; new directories are `0700`, dotenv is `0600`, written exclusively with `O_NOFOLLOW`. Interactive credential entry is hidden and may be left blank; non-interactive creation leaves credentials for manual editing. `DEFAULT_CWD` and `STATE_FILE` point to the new profile's workspace and state. Default-home templates use `~/.wanda/profiles/<name>/...`; custom homes use absolute paths. A custom home outside the OS home may also require an explicit `ALLOWED_CWD_ROOTS`.
+Creation preflights existing targets, legacy `profiles/<name>` conflicts, existing service `--env-file` ownership, `shared/` paths, and symlink ancestors before writing anything. New directories are `0700`; dotenv, scaffolded `BOT.md`, and comment-only `shared/USER.md` starter templates are `0600`, written exclusively with `O_NOFOLLOW` (existing `shared/USER.md` is never overwritten). Interactive credential entry is hidden and may be left blank; non-interactive creation leaves credentials for manual editing. `DEFAULT_CWD` and `STATE_FILE` point to the new bot's workspace and state. Default-home templates use `~/.wanda/bots/<name>/...`; custom homes use absolute paths. A custom home outside the OS home may also require an explicit `ALLOWED_CWD_ROOTS`.
 
-Discovery lists default first if its dotenv, workspace or default service configuration exists, then valid named directories alphabetically. Symlink, non-directory and invalid-name entries are ignored with warnings, never followed. Text and JSON include name, config path, dotenv status, installed flag and `running` / `stopped` / `not installed`. JSON is an object with `profiles` and `warnings` arrays; no credentials or allowed user IDs.
+Discovery lists default first if its dotenv, workspace or default service configuration exists, then valid named directories alphabetically. Symlink, non-directory and invalid-name entries are ignored with warnings, never followed. Text and JSON include name, config path, dotenv status, installed flag, `running` / `stopped` / `not installed`, and the one-line `summary` extracted from each bot's configured workspace `BOT.md`. JSON is an object with `profiles` and `warnings` arrays; no credentials or allowed user IDs.
 
-Removal rejects default and symlink paths. Without `--yes` / `-y`, a TTY must confirm the exact name; non-interactive removal fails. Installed services block removal unless `--force` successfully uninstalls them first. Only the physical profile directory is removed; external `KNOWLEDGE_ROOT`, custom external state/workspaces and retained service logs are not deleted. Stop any manually launched foreground/proxy processes yourself before removal.
+Removal rejects default and symlink paths. Without `--yes` / `-y`, a TTY must confirm the exact name; non-interactive removal fails. Installed services block removal unless `--force` verifies the service `--env-file` belongs to this bot and uninstalls it first (services pointing to legacy `profiles/` or another `.env` are refused). Only the physical bot directory is removed; `shared/`, external `KNOWLEDGE_ROOT`, custom external state/workspaces and retained service logs are not deleted. Stop any manually launched foreground/proxy processes yourself before removal.
 
 ### Batch checks and rolling updates
 
@@ -461,7 +461,13 @@ New launchd units use `KeepAlive.SuccessfulExit=false`; systemd keeps `Restart=o
 
 Child-process cleanup compares `(pid, start_time)` before TERM/KILL, logging `pid_reuse_avoided` and stopping on mismatch; live leaders with unavailable fingerprints are treated conservatively. Exited leaders do not prevent reclaiming surviving workers in their process group. Linux uses `/proc/<pid>/stat`, macOS uses bounded `/bin/ps`; failed initial capture degrades to existing cleanup behavior. Cooperative memory/review/skills/skill-usage locks include a cached start time when available; other processes' locks are never automatically removed.
 
-Cross-Bot communication and shared skill libraries remain separate follow-ups; Pi adaptation has its own [Step 1–2 contract](./agent-backend-design.md). See the [Step 2 contract](./multi-profile-step2-design.md).
+### Shared Base & Dynamic Bots Roster
+
+- Shared user profile `<WANDA_HOME>/shared/USER.md`: loaded read-only (8 KiB prompt cap, 64 KiB read cap; unedited comment-only starter templates count as missing and cost 0 tokens), injected before `BOT.md` (including `contextOnly` side sessions such as `/btw`, which omit the roster). Scope rules: system safety boundaries always take precedence; `shared/USER.md` provides cross-bot defaults and global rules while `BOT.md` defines bot-specific responsibilities and may locally override role tone/rules; `MEMORY.md` is reference data only and never overrides instructions. Disable with `SHARED_CONTEXT_ENABLED=false`. Note: do not place `WANDA_HOME` under sensitive paths such as `.config/wanda` or `.ssh`, or the shared base will be blocked by path safety (`doctor` reports a warning).
+- Cross-bot shared skills `<WANDA_HOME>/shared/skills/`: strict precedence `bot > shared > knowledge` with no fallthrough when a higher-precedence entry exists (even if incomplete or unsafe). Applies consistently across `/skills`, reads, cross-cwd index, read-only `audit` (checks shared tree integrity and skips per-bot `never_used`/`stale` findings), `doctor` checks, and per-skill filtered Pi mounting. Allowing `<WANDA_HOME>/shared` in `ALLOWED_CWD_ROOTS` suffices without exposing all of `~/.wanda`.
+- Dynamic bots roster: when 2+ configured bots exist, Wanda reads each bot's effective workspace `BOT.md` summary at session start into a compact read-only list (up to 20 bots / 2 KiB, marking `(current)`). Single-bot installs stay 0 bytes; removing a bot clears it immediately with no tombstones. Disable independently with `ROSTER_ENABLED=false`.
+
+Cross-Bot communication (Relay / Mailbox) remains a separate follow-up; Pi adaptation has its own [Step 1–2 contract](./agent-backend-design.md). See the [Step 2 contract](./multi-profile-step2-design.md).
 
 ## Keep It Running
 

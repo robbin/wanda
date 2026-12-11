@@ -3,7 +3,7 @@ import { localizeRedactions, type Locale } from "./i18n.js";
 // Closed schema: never accept arbitrary error strings, RPC bodies or stderr.
 export const LOG_EVENTS = [
   "tool_loop_hint_skipped", "unauthorized_blocked", "outbound_file_blocked", "topic_not_found",
-  "bot_instructions_skipped", "memory_skipped", "memory_truncated", "history_write_failed",
+  "bot_instructions_skipped", "shared_user_skipped", "shared_user_truncated", "memory_skipped", "memory_truncated", "history_write_failed",
   "mcp_mount_conflict", "mcp_mount_unavailable", "skill_seed_failed", "backend_reset",
   "telegram_error", "startup_failed", "shutdown_failed", "started",
   "stopped", "state_invalid", "stall_detected", "stall_recovery",

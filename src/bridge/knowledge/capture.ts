@@ -9,6 +9,7 @@ import {
   probeInboxDirectory, readSafeUtf8File, type KnowledgeBaseOptions,
 } from "./fs.js";
 import { optionalMemoryStat, sameMemoryFile } from "../memory/memory.js";
+import { isNamedBotStateLayout } from "../../profiles.js";
 
 export type KnowledgeCaptureMode = "note" | "append";
 export type KnowledgeCaptureOptions = KnowledgeBaseOptions & {
@@ -239,23 +240,16 @@ function ensureInboxDirectory(ctx: ReturnType<typeof openKnowledgeContext>, relP
 }
 
 /**
- * Resolves a shared cooperative lock directory across multi-profile layouts:
- * - `<wandaHome>/state/state.json` and `<wandaHome>/profiles/<name>/state/state.json`
+ * Resolves a shared cooperative lock directory across multi-bot layouts:
+ * - `<wandaHome>/state/state.json` and `<wandaHome>/bots/<name>/state/state.json` (plus legacy `profiles/<name>`)
  *   both converge onto `<wandaHome>/state/locks`, ensuring mutual exclusion when
- *   multiple profiles write to the same shared `KNOWLEDGE_ROOT` without placing lock
+ *   multiple bots write to the same shared `KNOWLEDGE_ROOT` without placing lock
  *   files inside Obsidian/Syncthing directories.
  */
 export function resolveCaptureLockDir(stateFile: string): string {
-  const stateDir = resolve(dirname(stateFile));
-  if (basename(stateDir) === "state") {
-    const profileDir = dirname(stateDir);
-    const profilesParent = dirname(profileDir);
-    if (basename(profilesParent) === "profiles") {
-      const wandaHome = dirname(profilesParent);
-      return resolve(wandaHome, "state", "locks");
-    }
-  }
-  return resolve(stateDir, "locks");
+  const named = isNamedBotStateLayout(stateFile);
+  if (named) return resolve(named.wandaHome, "state", "locks");
+  return resolve(dirname(stateFile), "locks");
 }
 
 function acquireCaptureLock(options: KnowledgeCaptureOptions, canonicalTargetKey: string): { release(): void; verify(): void } {

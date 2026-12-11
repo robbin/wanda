@@ -6,7 +6,7 @@ import { stopProcessGroup, type GroupStopOptions } from "../process-group.js";
 import { captureProcessFingerprint, type ProcessFingerprint } from "../../ops/process-fingerprint.js";
 import { sanitizeChildEnv } from "../../config.js";
 import { buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
-import { piExtensionPath, piPrivateSkills } from "./resources.js";
+import { piExtensionPath, piSkillPaths } from "./resources.js";
 import { APPROVAL_MODES, INTERNAL_MODE_COMMAND, type ApprovalMode } from "./extension.js";
 import { isPermissionPolicy, type PermissionPolicy } from "../permission-policy.js";
 import { decodePiDialog, encodePiAnswer, type PiDialog } from "./ui.js";
@@ -389,8 +389,9 @@ export class PiRpcClient implements AgentBackend {
     if (sessionId && !file) throw new Error("pi_session_not_found");
     const mode = options.approvalMode ?? this.options.approvalMode ?? (this.options.env ?? process.env).PI_APPROVAL_MODE ?? "default";
     if (!(APPROVAL_MODES as readonly string[]).includes(mode)) throw new BackendRpcError(-32602);
-    const skills = !options.ephemeral && this.brain ? piPrivateSkills(this.brain) : undefined;
-    const args = ["--mode", "rpc", "-e", piExtensionPath(), ...(skills ? ["--skill", skills] : []),
+    const skillPaths = !options.ephemeral && this.brain ? piSkillPaths(this.brain) : [];
+    const args = ["--mode", "rpc", "-e", piExtensionPath(),
+      ...skillPaths.flatMap(path => ["--skill", path]),
       ...(options.ephemeral ? ["--no-session"] : ["--session-dir", this.sessionDir]),
       ...(file ? ["--session", file] : []), ...(!file && this.options.model ? ["--model", this.options.model] : []),
       ...(!file && this.options.thinking ? ["--thinking", this.options.thinking] : [])];

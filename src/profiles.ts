@@ -4,7 +4,10 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { parseEnv } from "node:util";
 
-const reserved = new Set(["default", "all", "app", "bin", "state", "workspace", "profiles", "shared"]);
+export const BOTS_DIR_NAME = "bots";
+export const LEGACY_PROFILES_DIR_NAME = "profiles";
+export const SHARED_DIR_NAME = "shared";
+const reserved = new Set(["default", "all", "app", "bin", "state", "workspace", "profiles", "bots", "shared"]);
 export class ProfileError extends Error {}
 export function validateProfileName(name: string): string {
   if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name) || reserved.has(name))
@@ -17,7 +20,7 @@ export interface ProfileLayout {
 }
 export function resolveProfileLayout(wandaHome: string, name: string, platform = process.platform as string, home = homedir()): ProfileLayout {
   if (name !== "default") validateProfileName(name);
-  const profileDir = name === "default" ? resolve(wandaHome) : resolve(wandaHome, "profiles", name);
+  const profileDir = name === "default" ? resolve(wandaHome) : resolve(wandaHome, BOTS_DIR_NAME, name);
   const macLabel = "com.wanda.service" + (name === "default" ? "" : "." + name);
   const linuxLabel = "wanda" + (name === "default" ? "" : "-" + name);
   const unit = linuxLabel + ".service", label = platform === "darwin" ? macLabel : linuxLabel;
@@ -48,7 +51,10 @@ export function guardProfileDirectory(directory: string, io: ProfileFS = fs, cre
   };
   for (const path of paths) {
     verify();
-    if (create && !stat(path, io)) fs.mkdirSync(path, { mode: 0o700 });
+    if (create && !stat(path, io)) {
+      try { fs.mkdirSync(path, { mode: 0o700 }); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+    }
     const s = io.lstatSync(path);
     if (s.isSymbolicLink() || !s.isDirectory()) throw new ProfileError("Unsafe profile directory (symlinks are not allowed).");
     checked.push({ path, dev: s.dev, ino: s.ino });
@@ -56,10 +62,151 @@ export function guardProfileDirectory(directory: string, io: ProfileFS = fs, cre
   verify();
   return verify;
 }
+export function resolveSharedDir(wandaHome: string): string {
+  return resolve(wandaHome, SHARED_DIR_NAME);
+}
+export function isNamedBotStateLayout(stateFile: string): { wandaHome: string; parentKind: "bots" | "profiles" } | undefined {
+  const stateDir = resolve(dirname(stateFile));
+  if (basename(stateDir) !== "state") return undefined;
+  const profileDir = dirname(stateDir);
+  const parent = dirname(profileDir);
+  const kind = basename(parent);
+  if (kind === BOTS_DIR_NAME || kind === LEGACY_PROFILES_DIR_NAME) {
+    return { wandaHome: dirname(parent), parentKind: kind };
+  }
+  return undefined;
+}
+function hasWandaHomeMarker(dir: string, defaultCwd?: string): boolean {
+  if (basename(dir) === ".wanda") return true;
+  if (defaultCwd && resolve(defaultCwd) === resolve(dir, "workspace")) return true;
+  return false;
+}
+/** Infer Wanda home strictly from explicit WANDA_HOME or verified Wanda layouts; never guess from arbitrary project state/ dirs. */
+export function inferWandaHome(stateFile: string, explicitWandaHome?: string, defaultCwd?: string): string | undefined {
+  const explicit = explicitWandaHome?.trim();
+  if (explicit) return resolve(explicit);
+  const named = isNamedBotStateLayout(stateFile);
+  if (named) return named.wandaHome;
+  const stateDir = resolve(dirname(stateFile));
+  if (basename(stateDir) !== "state") return undefined;
+  const candidate = dirname(stateDir);
+  return hasWandaHomeMarker(candidate, defaultCwd) ? candidate : undefined;
+}
+export function legacyProfilePath(wandaHome: string, name: string): string {
+  return resolve(wandaHome, LEGACY_PROFILES_DIR_NAME, name);
+}
+export function legacyProfileExists(wandaHome: string, name: string, io: ProfileFS = fs): boolean {
+  if (name === "default") return false;
+  try { return !!stat(legacyProfilePath(wandaHome, name), io); }
+  catch { return true; }
+}
+function unescapeXml(value: string): string {
+  return value.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+}
+function parseSystemdArgs(line: string): string[] | undefined {
+  const args: string[] = [];
+  let i = 0;
+  while (i < line.length) {
+    while (i < line.length && /[ \t]/.test(line[i]!)) i++;
+    if (i >= line.length) break;
+    let token = "";
+    while (i < line.length && !/[ \t]/.test(line[i]!)) {
+      const ch = line[i]!;
+      if (ch === '"') {
+        i++;
+        while (i < line.length && line[i] !== '"') {
+          if (line[i] === "\\" && i + 1 < line.length) { token += line[i + 1]!; i += 2; }
+          else { token += line[i]!; i++; }
+        }
+        if (i >= line.length) return undefined;
+        i++;
+      } else if (ch === "'") {
+        i++;
+        while (i < line.length && line[i] !== "'") {
+          if (line[i] === "\\" && i + 1 < line.length) { token += line[i + 1]!; i += 2; }
+          else { token += line[i]!; i++; }
+        }
+        if (i >= line.length) return undefined;
+        i++;
+      } else if (ch === "\\" && i + 1 < line.length) {
+        token += line[i + 1]!; i += 2;
+      } else {
+        token += ch; i++;
+      }
+    }
+    args.push(token.replace(/\$\$/g, "$").replace(/%%/g, "%"));
+  }
+  return args;
+}
+function extractEnvFilesFromArgs(args: string[]): string[] {
+  const found: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg.startsWith("--env-file=")) found.push(arg.slice("--env-file=".length));
+    else if (arg === "--env-file" && i + 1 < args.length) found.push(args[++i]!);
+  }
+  return found;
+}
+function extractServiceEnvFiles(text: string, isPlist: boolean): string[] | undefined {
+  if (isPlist) {
+    const noComments = text.replace(/<!--[\s\S]*?-->/g, "");
+    const arrays = [...noComments.matchAll(/<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/g)];
+    if (arrays.length !== 1) return undefined;
+    const args = [...arrays[0]![1]!.matchAll(/<string>([\s\S]*?)<\/string>/g)].map(m => unescapeXml(m[1]!));
+    return extractEnvFilesFromArgs(args);
+  }
+  const rawLines = text.replace(/\r\n?/g, "\n").split("\n");
+  let inService = false;
+  const execLines: string[] = [];
+  for (let i = 0; i < rawLines.length; i++) {
+    let line = rawLines[i]!.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    const section = /^\[([^\]]+)\]$/.exec(line);
+    if (section) { inService = section[1] === "Service"; continue; }
+    if (!inService) continue;
+    while (line.endsWith("\\") && i + 1 < rawLines.length) {
+      line = line.slice(0, -1) + rawLines[++i]!.trim();
+    }
+    const exec = /^ExecStart\s*=\s*(.*)$/.exec(line);
+    if (!exec) continue;
+    const val = exec[1]!.trim();
+    if (!val) { execLines.length = 0; continue; } // systemd ExecStart= resets previous entries
+    execLines.push(val);
+  }
+  if (execLines.length !== 1) return undefined;
+  const args = parseSystemdArgs(execLines[0]!);
+  return args ? extractEnvFilesFromArgs(args) : undefined;
+}
+/** Inspect whether an installed service file's active launch args bind --env-file to this exact bot. */
+export function inspectServiceEnvBinding(layout: ProfileLayout, io: ProfileFS = fs): "missing" | "matches" | "mismatch" | "unknown" {
+  const s = stat(layout.serviceFile, io);
+  if (!s) return "missing";
+  if (!s.isFile() || s.isSymbolicLink() || s.nlink !== 1 || s.size > 64 * 1024) return "unknown";
+  let fd: number | undefined;
+  try {
+    fd = io.openSync(layout.serviceFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const opened = io.fstatSync(fd);
+    if (!opened.isFile() || opened.nlink !== 1 || opened.size > 64 * 1024 || opened.ino !== s.ino || opened.dev !== s.dev) return "unknown";
+    const text = io.readFileSync(fd, "utf8");
+    const envFiles = extractServiceEnvFiles(text, layout.serviceFile.endsWith(".plist"));
+    if (!envFiles || envFiles.length === 0) return "unknown";
+    if (envFiles.length > 1) return "mismatch";
+    return canonicalPath(envFiles[0]!, io) === canonicalPath(layout.envFile, io) ? "matches" : "mismatch";
+  } catch { return "unknown"; }
+  finally { if (fd !== undefined) { try { io.closeSync(fd); } catch { /* ignore */ } } }
+}
 export function requireProfile(layout: ProfileLayout, io: ProfileFS = fs): () => void {
   // Validate the parent even when the leaf does not exist (including dangling symlinks).
   if (!stat(layout.profileDir, io)) {
-    if (layout.name !== "default") throw new ProfileError(`Profile does not exist; run wanda profile create ${layout.name} first.`);
+    if (layout.name !== "default") {
+      const wandaHome = dirname(dirname(layout.profileDir));
+      if (legacyProfileExists(wandaHome, layout.name, io)) {
+        throw new ProfileError(
+          `Legacy bot found under profiles/${layout.name}; Wanda now stores named bots under bots/. Stop/uninstall the old service, move profiles/${layout.name} to bots/${layout.name}, update paths in .env, then run wanda -p ${layout.name} install.`,
+        );
+      }
+      throw new ProfileError(`Profile does not exist; run wanda bot create ${layout.name} first.`);
+    }
   }
   return guardProfileDirectory(layout.profileDir, io);
 }
@@ -87,7 +234,7 @@ export interface ProfileDiscovery { profiles: ProfileLayout[]; warnings: string[
 export function discoverProfiles(wandaHome: string, deps: ProfileDependencies = {}): ProfileDiscovery {
   const io = deps.fs ?? fs, home = deps.home ?? homedir(), platform = deps.platform ?? process.platform;
   const profiles: ProfileLayout[] = [], warnings: string[] = [];
-  const warn = (reason: string) => warnings.push(`[WARN] Ignored profiles directory entry: ${reason} (name omitted).`);
+  const warn = (reason: string) => warnings.push(`[WARN] Ignored bots directory entry: ${reason} (name omitted).`);
   const root = resolveProfileLayout(wandaHome, "default", platform, home);
   try {
     if (stat(wandaHome, io)) {
@@ -95,7 +242,25 @@ export function discoverProfiles(wandaHome: string, deps: ProfileDependencies = 
       if (stat(root.envFile, io) || stat(root.workspace, io) || profileServiceInstalled(root, io)) profiles.push(root);
     } else if (profileServiceInstalled(root, io)) profiles.push(root);
   } catch { warn("unsafe Wanda home"); return { profiles, warnings }; }
-  const parent = resolve(wandaHome, "profiles");
+  const legacyParent = resolve(wandaHome, LEGACY_PROFILES_DIR_NAME);
+  try {
+    const legacyStat = stat(legacyParent, io);
+    if (legacyStat) {
+      let names: string[] = [];
+      if (legacyStat.isDirectory() && !legacyStat.isSymbolicLink()) {
+        names = io.readdirSync(legacyParent).sort().filter(entry => {
+          try {
+            validateProfileName(entry);
+            const s = stat(resolve(legacyParent, entry), io);
+            return !!s && s.isDirectory() && !s.isSymbolicLink();
+          } catch { return false; }
+        });
+      }
+      const list = names.length ? ` (${names.join(", ")})` : "";
+      warnings.push(`[WARN] Legacy profiles/ directory detected${list}; those bots are not managed by --all or update. Stop/uninstall old services, move entries to bots/, update paths in .env, then run wanda -p <name> install.`);
+    }
+  } catch { /* Ignore unreadable legacy probe. */ }
+  const parent = resolve(wandaHome, BOTS_DIR_NAME);
   try {
     if (!stat(parent, io)) return { profiles, warnings };
     const verify = guardProfileDirectory(parent, io);
@@ -107,7 +272,7 @@ export function discoverProfiles(wandaHome: string, deps: ProfileDependencies = 
       try { validateProfileName(name); } catch { warn("invalid or reserved name"); continue; }
       profiles.push(resolveProfileLayout(wandaHome, name, platform, home));
     }
-  } catch { warn("unsafe or unreadable profiles root"); }
+  } catch { warn("unsafe or unreadable bots root"); }
   return { profiles, warnings };
 }
 const sensitiveKey = /token|secret|password|passwd|api[_-]?key|authorization|credential|private[_-]?key|telegram_allowed_user_ids/i;

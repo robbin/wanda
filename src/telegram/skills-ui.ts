@@ -337,7 +337,7 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
       if (!name) {
         const result = await (deps.listBotSkills ?? listBotSkills)(options);
         const usage = (deps.readSkillUsage ?? readSkillUsage)(options);
-        const showSource = !!options.knowledgeRoot && result.skills.some(skill => skill.source === "knowledge");
+        const showSource = result.skills.some(skill => skill.source === "shared" || skill.source === "knowledge");
         const entries = result.skills.map(skill => {
           const record = Object.hasOwn(usage.store.skills, skill.name) ? usage.store.skills[skill.name] : undefined;
           const activity = usage.kind === "degraded" ? "" : "\n" + (record
@@ -356,7 +356,7 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
       if (result.kind !== "ok") {
         await host.reply(ctx, host.ct(ctx, result.kind === "invalid-name" ? "skillInvalidName" : result.kind === "missing" ? "skillMissing" : "skillSkipped")); return;
       }
-      await host.reply(ctx, host.ct(ctx, "skillsHeader", { name: result.name + (options.knowledgeRoot && result.source === "knowledge" ? " [knowledge]" : ""), bytes: result.bytes, subdirs: result.subdirs.join(", ") || host.ct(ctx, "none") }) +
+      await host.reply(ctx, host.ct(ctx, "skillsHeader", { name: result.name + (result.source !== "bot" ? ` [${result.source}]` : ""), bytes: result.bytes, subdirs: result.subdirs.join(", ") || host.ct(ctx, "none") }) +
         (result.truncated ? "\n" + host.ct(ctx, "skillTruncated") : ""));
       for (const chunk of splitText(renderTables(redactSecrets(result.text || host.ct(ctx, "skillEmpty")))))
         await host.sendFormatted(chunk, (body, mode) => host.sendText(host.key(ctx), body, { parse_mode: mode }));

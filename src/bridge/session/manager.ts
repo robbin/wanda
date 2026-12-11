@@ -190,7 +190,7 @@ export class SessionManager {
   backendCapabilities() { return this.subscriptionClient.capabilities ?? AGY_CAPABILITIES; }
   permissionPolicy(): PermissionPolicy { return this.config.permissionPolicy ?? "relaxed"; }
   constructor(readonly subscriptionClient: CompatibleAgentBackend, private store: StateStore,
-    private config: Pick<Config, "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "locale" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "skillNudgeMinTools" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "permissionPolicy">> & RecoveryOptions & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number },
+    private config: Pick<Config, "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "wandaHome" | "sharedContextEnabled" | "rosterEnabled" | "locale" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "skillNudgeMinTools" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "permissionPolicy">> & RecoveryOptions & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number },
     private apiClientFactory?: () => CompatibleAgentBackend) {
     this.now = config.now ?? Date.now;
     this.lastIdleTick = this.now();
@@ -597,7 +597,15 @@ export class SessionManager {
     return r;
   }
   memoryOptions(): MemoryOptions {
-    return { ...(this.config.knowledgeRoot ? { knowledgeRoot: this.config.knowledgeRoot } : {}), ...(this.config.knowledgeSkills !== undefined ? { knowledgeSkills: [...this.config.knowledgeSkills] } : {}), ...(this.config.knowledgeInbox ? { knowledgeInbox: this.config.knowledgeInbox } : {}), defaultCwd: this.config.defaultCwd, allowedRoots: [...this.config.allowedCwdRoots], stateFile: this.config.stateFile };
+    return {
+      ...(this.config.knowledgeRoot ? { knowledgeRoot: this.config.knowledgeRoot } : {}),
+      ...(this.config.knowledgeSkills !== undefined ? { knowledgeSkills: [...this.config.knowledgeSkills] } : {}),
+      ...(this.config.knowledgeInbox ? { knowledgeInbox: this.config.knowledgeInbox } : {}),
+      ...(this.config.wandaHome ? { wandaHome: this.config.wandaHome } : {}),
+      ...(this.config.sharedContextEnabled !== undefined ? { sharedContextEnabled: this.config.sharedContextEnabled } : {}),
+      ...(this.config.rosterEnabled !== undefined ? { rosterEnabled: this.config.rosterEnabled } : {}),
+      defaultCwd: this.config.defaultCwd, allowedRoots: [...this.config.allowedCwdRoots], stateFile: this.config.stateFile,
+    };
   }
   private archive(chatKey: string, role: "user" | "assistant", kind: "message" | "async" | "partial", text: string, sessionId?: string, origin: HistoryOrigin = "interactive"): void {
     const state = this.runtimes.get(chatKey)?.state;
@@ -926,10 +934,13 @@ export class SessionManager {
     const delta = !inject && currentSkills && previousSkills ? formatSkillDeltaNotice(previousSkills, currentSkills) : undefined;
     const nextSkills = inject || !previousSkills || delta ? currentSkills : undefined;
     if (inject) {
-      const { text, customSkipped, memorySkipped, memoryTruncated } = buildSessionInstructions({ knowledgeRoot: this.config.knowledgeRoot, knowledgeSkills: this.config.knowledgeSkills, defaultCwd: this.config.defaultCwd,
-        allowedRoots: this.config.allowedCwdRoots, stateFile: this.config.stateFile,
-        sessionCwd: r.state.activeSessionCwd ?? r.state.defaultCwd });
+      const { text, customSkipped, sharedUserSkipped, sharedUserTruncated, memorySkipped, memoryTruncated } = buildSessionInstructions({
+        ...this.memoryOptions(),
+        sessionCwd: r.state.activeSessionCwd ?? r.state.defaultCwd,
+      });
       if (customSkipped) log("bot_instructions_skipped");
+      if (sharedUserSkipped) log("shared_user_skipped");
+      if (sharedUserTruncated) log("shared_user_truncated");
       if (memorySkipped) log("memory_skipped");
       if (memoryTruncated) log("memory_truncated");
       content = applySessionInstructions(content, text);

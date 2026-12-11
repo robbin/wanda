@@ -42,7 +42,11 @@ function fixture(t: TestContext, platform = "linux") {
   };
   const layout = (name: string) => resolveProfileLayout(wandaHome, name, platform, home);
   const install = (name: string, active = false) => {
-    const p = layout(name); fs.mkdirSync(dirname(p.serviceFile), { recursive: true }); fs.writeFileSync(p.serviceFile, "fixture");
+    const p = layout(name); fs.mkdirSync(dirname(p.serviceFile), { recursive: true });
+    const body = platform === "darwin"
+      ? `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>ProgramArguments</key><array><string>${node}</string><string>--env-file=${p.envFile}</string><string>${resolve(app, "dist/index.js")}</string></array></dict></plist>\n`
+      : `[Service]\nExecStart="${node}" "--env-file=${p.envFile}" "${resolve(app, "dist/index.js")}"\n`;
+    fs.writeFileSync(p.serviceFile, body);
     if (active) running.add(platform === "darwin" ? p.label : p.unit);
   };
   const configure = (name: string, extra = "") => {
@@ -66,11 +70,14 @@ test("create: private permissions, default-home paths, no secret echo and no ove
   let result = await h.cli(["profile", "create", "writing"], { isTTY: true, prompt: async () => answers.shift()! });
   assert.equal(result.code, 0, result.text); assert.match(result.text, /wanda -p writing doctor/); assert.match(result.text, /wanda -p writing install/);
   const p = h.layout("writing");
-  for (const directory of [resolve(h.wandaHome, "profiles"), p.profileDir, p.workspace, dirname(p.stateFile)]) assert.equal(fs.statSync(directory).mode & 0o777, 0o700);
+  for (const directory of [resolve(h.wandaHome, "bots"), p.profileDir, p.workspace, dirname(p.stateFile), resolve(h.wandaHome, "shared"), resolve(h.wandaHome, "shared/skills")]) assert.equal(fs.statSync(directory).mode & 0o777, 0o700);
   assert.equal(fs.statSync(p.envFile).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(resolve(p.workspace, "BOT.md")).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(resolve(h.wandaHome, "shared/USER.md")).mode & 0o777, 0o600);
+  assert.match(fs.readFileSync(resolve(p.workspace, "BOT.md"), "utf8"), /Explicit Anti-Jobs/);
   const content = fs.readFileSync(p.envFile, "utf8"), env = parseEnv(content);
   assert.equal(env.TELEGRAM_BOT_TOKEN, token); assert.equal(env.TELEGRAM_ALLOWED_USER_IDS, ids);
-  assert.equal(env.DEFAULT_CWD, "~/.wanda/profiles/writing/workspace"); assert.equal(env.STATE_FILE, "~/.wanda/profiles/writing/state/state.json");
+  assert.equal(env.DEFAULT_CWD, "~/.wanda/bots/writing/workspace"); assert.equal(env.STATE_FILE, "~/.wanda/bots/writing/state/state.json");
   result = await h.cli(["profile", "create", "writing", "-y"]); assert.equal(result.code, 1); assert.match(result.text, /already exists/);
   assert.equal(fs.readFileSync(p.envFile, "utf8"), content);
 });
@@ -85,13 +92,13 @@ test("create custom WANDA_HOME uses absolute safely quoted paths and -y/--non-in
 });
 test("create rejects reserved/invalid names and all symlink ancestors or occupied leaves", async t => {
   const h = fixture(t);
-  for (const name of ["default", "all", "app", "bin", "state", "workspace", "profiles", "shared", "A", "../outside", "a/b", "", "a".repeat(33)]) {
+  for (const name of ["default", "all", "app", "bin", "state", "workspace", "profiles", "bots", "shared", "A", "../outside", "a/b", "", "a".repeat(33)]) {
     assert.equal((await h.cli(["profile", "create", name, "-y"])).code, 1);
   }
   const outside = resolve(h.home, "outside"); fs.mkdirSync(outside);
-  fs.symlinkSync(outside, resolve(h.wandaHome, "profiles"));
+  fs.symlinkSync(outside, resolve(h.wandaHome, "bots"));
   assert.equal((await h.cli(["profile", "create", "writing", "-y"])).code, 1); assert.deepEqual(fs.readdirSync(outside), []);
-  fs.unlinkSync(resolve(h.wandaHome, "profiles")); fs.mkdirSync(resolve(h.wandaHome, "profiles"));
+  fs.unlinkSync(resolve(h.wandaHome, "bots")); fs.mkdirSync(resolve(h.wandaHome, "bots"));
   fs.symlinkSync(outside, h.layout("writing").profileDir);
   assert.equal((await h.cli(["profile", "create", "writing", "-y"])).code, 1);
   assert.equal((await h.cli(["-p", "writing", "version"])).code, 1);
@@ -103,8 +110,8 @@ test("create detects profiles parent replaced during interactive prompt", async 
   let swapped = false;
   const result = await h.cli(["profile", "create", "writing"], { isTTY: true, prompt: async () => {
     if (!swapped) {
-      swapped = true; fs.renameSync(resolve(h.wandaHome, "profiles"), resolve(h.wandaHome, "old-profiles"));
-      fs.symlinkSync(outside, resolve(h.wandaHome, "profiles"));
+      swapped = true; fs.renameSync(resolve(h.wandaHome, "bots"), resolve(h.wandaHome, "old-bots"));
+      fs.symlinkSync(outside, resolve(h.wandaHome, "bots"));
     }
     return "";
   } });
@@ -114,14 +121,16 @@ for (const platform of ["darwin", "linux"]) test(platform + ": list text/json ha
   const h = fixture(t, platform);
   h.configure("writing"); h.configure("default"); const missing = h.configure("wealth"); fs.unlinkSync(missing.envFile);
   h.install("default", true); h.install("writing");
-  fs.symlinkSync(h.layout("writing").profileDir, resolve(h.wandaHome, "profiles/alias"));
-  let result = await h.cli(["profile", "list", "--json"]);
+  fs.symlinkSync(h.layout("writing").profileDir, resolve(h.wandaHome, "bots/alias"));
+  fs.writeFileSync(resolve(h.layout("writing").workspace, "BOT.md"), "---\nsummary: Long-form writing specialist\n---\n# writing\n");
+  let result = await h.cli(["bot", "list", "--json"]);
   assert.equal(result.code, 0); const data = JSON.parse(result.text);
   assert.deepEqual(data.profiles.map((p: { name: string }) => p.name), ["default", "wealth", "writing"]);
   assert.deepEqual(data.profiles.map((p: { status: string }) => p.status), ["running", "not installed", "stopped"]);
+  assert.equal(data.profiles[2].summary, "Long-form writing specialist");
   assert.equal(data.profiles[1].envStatus, "missing"); assert.equal(data.warnings.length, 1);
   result = await h.cli(["profile", "list"]); assert.equal(result.code, 0); assert.match(result.text, /\[WARN\].*symlink/);
-  assert.match(result.text, /writing\t.*\.env.*stopped/);
+  assert.match(result.text, /writing\t.*\.env.*stopped\tLong-form writing specialist/);
 });
 test("list redacts profile names/paths matching a credential while retaining valid JSON", async t => {
   const h = fixture(t); h.configure("writing", "EXTRA_API_KEY=writing\n");
@@ -180,7 +189,8 @@ test("global selector priority, version, missing profile guidance and fail-close
   assert.equal(result.code, 0); assert.match(result.text, /profile: writing/); assert.ok(result.text.includes(h.layout("writing").envFile));
   result = await h.cli(["version"], { env }); assert.equal(result.code, 0); assert.match(result.text, /profile: wealth/);
   assert.equal(env.WANDA_ENV_FILE, resolve(h.home, "wrong.env"));
-  result = await h.cli(["-p", "missing", "status"]); assert.equal(result.code, 1); assert.match(result.text, /wanda profile create missing/);
+  result = await h.cli(["-p", "missing", "status"]); assert.equal(result.code, 1); assert.match(result.text, /wanda bot create missing/);
+  result = await h.cli(["-b", "writing", "version"], { env }); assert.equal(result.code, 0); assert.match(result.text, /profile: writing/);
   for (const args of [["-p"], ["-p", "../escape", "status"], ["-p", "writing", "--profile", "wealth", "status"],
     ["-p", "writing", "status", "--all"], ["-p", "writing", "run", "--env-file", "other"],
     ["-p", "writing", "acp-proxy", "--env-file=other"], ["-p", "writing", "mcp"]]) assert.equal((await h.cli(args)).code, 1);
@@ -248,7 +258,7 @@ test("empty --all friendly output; doctor fails; cross-profile checks include co
   for (const command of ["status", "start", "stop", "restart"]) assert.equal((await h.cli([command, "--all"])).code, 0);
   const a = h.configure("alpha", `TELEGRAM_BOT_TOKEN=${token}\nKNOWLEDGE_ROOT=\n`);
   h.configure("beta", `TELEGRAM_BOT_TOKEN=${token}\nDEFAULT_CWD=${a.workspace}\nSTATE_FILE=${a.stateFile}\n`);
-  fs.symlinkSync(a.profileDir, resolve(h.wandaHome, "profiles/link"));
+  fs.symlinkSync(a.profileDir, resolve(h.wandaHome, "bots/link"));
   const result = await h.cli(["doctor", "--all", "--dry-run"]);
   assert.equal(result.code, 1); assert.match(result.text, /=== cross-profile checks ===/);
   for (const text of ["Duplicate TELEGRAM_BOT_TOKEN", "Overlapping STATE_FILE", "Overlapping DEFAULT_CWD", "symlink"]) assert.ok(result.text.includes(text));
@@ -489,10 +499,10 @@ for (const prefix of [[], ["gateway"], ["service"]]) {
     let result = await h.cli([...prefix, "doctor", "--all", "--quiet-if-clean"]);
     assert.equal(result.code, 0); assert.match(result.text, /\[WARN\]/); assert.match(result.text, /profile: default/); assert.match(result.text, /cross-profile checks/);
     fs.chmodSync(b.envFile, 0o600);
-    fs.mkdirSync(resolve(h.wandaHome, "profiles", "INVALID"));
+    fs.mkdirSync(resolve(h.wandaHome, "bots", "INVALID"));
     result = await h.cli([...prefix, "doctor", "--all", "--quiet-if-clean"]);
     assert.equal(result.code, 0); assert.match(result.text, /\[WARN\]/); assert.notEqual(result.text, "[[NO_NOTIFY]]");
-    fs.rmdirSync(resolve(h.wandaHome, "profiles", "INVALID"));
+    fs.rmdirSync(resolve(h.wandaHome, "bots", "INVALID"));
     fs.appendFileSync(b.envFile, `TELEGRAM_BOT_TOKEN=default-${token}\n`);
     result = await h.cli([...prefix, "doctor", "--all", "--quiet-if-clean"]);
     assert.equal(result.code, 1); assert.match(result.text, /\[FAIL\]/); assert.match(result.text, /cross-profile checks/);
@@ -707,4 +717,115 @@ for (const command of brainCommands) test(`shared brain config routing remains r
   const overridden = await h.cli([...command.args, "--json", "--env-file", wrong], { env: overrides });
   assert.equal(overridden.code, 0, overridden.text); assert.deepEqual(overrides, before);
   for (const profile of [defaultProfile, named]) assert.deepEqual(fs.readdirSync(dirname(profile.stateFile)), []);
+});
+
+test("legacy profiles/ conflict blocks create, refuses foreign service uninstall/overwrite, guides selection and warns on update", async t => {
+  const h = fixture(t);
+  const legacyDir = resolve(h.wandaHome, "profiles", "writing");
+  const legacyEnv = resolve(legacyDir, ".env");
+  fs.mkdirSync(legacyDir, { recursive: true });
+  fs.writeFileSync(legacyEnv, "DEFAULT_CWD=~/.wanda/profiles/writing/workspace\n", { mode: 0o600 });
+
+  // Selecting an unmigrated legacy bot emits targeted migration guidance.
+  let res = await h.cli(["-p", "writing", "status"]);
+  assert.equal(res.code, 1);
+  assert.match(res.text, /Legacy bot found under profiles\/writing/);
+  assert.match(res.text, /wanda -p writing install/);
+
+  // Creating a same-named bot under bots/ is refused while legacy profiles/writing exists.
+  res = await h.cli(["bot", "create", "writing", "-y"]);
+  assert.equal(res.code, 1);
+  assert.match(res.text, /Legacy bot exists under profiles\/writing/);
+  assert.equal(fs.existsSync(h.layout("writing").profileDir), false);
+
+  // If a bot already exists under bots/writing while a service file still points to legacy profiles/writing/.env,
+  // neither install nor remove --force may overwrite or uninstall the legacy service.
+  const p = h.configure("writing");
+  fs.mkdirSync(dirname(p.serviceFile), { recursive: true });
+  fs.writeFileSync(p.serviceFile, `[Service]\nExecStart="/usr/bin/node" "--env-file=${legacyEnv}" "/app/dist/index.js"\n`);
+  res = await h.cli(["bot", "remove", "writing", "--force", "--yes"]);
+  assert.equal(res.code, 1);
+  assert.match(res.text, /does not clearly belong to bots\/writing/);
+  assert.equal(fs.existsSync(p.serviceFile), true);
+
+  res = await h.cli(["-p", "writing", "install"]);
+  assert.equal(res.code, 1);
+  assert.match(res.text, /does not clearly bind this bot's \.env/);
+
+  // Direct uninstall is also guarded at the service layer against removing a foreign/legacy service.
+  res = await h.cli(["-b", "writing", "uninstall"]);
+  assert.equal(res.code, 1);
+  assert.match(res.text, /does not clearly bind this bot's \.env/);
+  assert.equal(fs.existsSync(p.serviceFile), true);
+
+  // Comment spoofing (including cross-format plist XML embedded in systemd # comments) cannot forge a match.
+  fs.writeFileSync(p.serviceFile, `# <key>ProgramArguments</key><array><string>--env-file=${p.envFile}</string></array>\n[Service]\nExecStart='/usr/bin/node' '--env-file=${legacyEnv}' '/app/dist/index.js'\n`);
+  res = await h.cli(["-b", "writing", "uninstall"]);
+  assert.equal(res.code, 1);
+  assert.equal(fs.existsSync(p.serviceFile), true);
+
+  // Dangling symlink service file cannot bypass direct uninstall ownership guard.
+  fs.unlinkSync(p.serviceFile);
+  fs.symlinkSync(resolve(h.home, "nonexistent-service-target"), p.serviceFile);
+  res = await h.cli(["-b", "writing", "uninstall"]);
+  assert.equal(res.code, 1);
+  assert.equal(fs.lstatSync(p.serviceFile).isSymbolicLink(), true);
+  fs.unlinkSync(p.serviceFile);
+
+  // Unknown/unparseable service files fail closed on uninstall and remove --force.
+  fs.writeFileSync(p.serviceFile, "unparseable-custom-service");
+  res = await h.cli(["-b", "writing", "uninstall"]);
+  assert.equal(res.code, 1);
+  res = await h.cli(["bot", "remove", "writing", "--force", "--yes"]);
+  assert.equal(res.code, 1);
+
+  // wanda update surfaces legacy profiles/ warning with detected names.
+  res = await h.cli(["update", "--no-restart"], { executeInstaller: () => 0 });
+  assert.equal(res.code, 0);
+  assert.match(res.text, /Legacy profiles\/ directory detected \(writing\)/);
+});
+
+test("bot create preflights unsafe shared paths before creating bot dir, allowing clean retry after fix", async t => {
+  const h = fixture(t);
+  fs.mkdirSync(resolve(h.wandaHome, "shared"), { recursive: true });
+  fs.writeFileSync(resolve(h.wandaHome, "shared", "skills"), "not-a-directory");
+  let res = await h.cli(["bot", "create", "news", "-y"]);
+  assert.equal(res.code, 1);
+  assert.match(res.text, /Unsafe shared directory/);
+  assert.equal(fs.existsSync(h.layout("news").profileDir), false);
+
+  fs.unlinkSync(resolve(h.wandaHome, "shared", "skills"));
+  res = await h.cli(["bot", "create", "news", "-y"]);
+  assert.equal(res.code, 0, res.text);
+  assert.equal(fs.existsSync(resolve(h.layout("news").workspace, "BOT.md")), true);
+});
+
+test("blank WANDA_PROFILE does not shadow WANDA_BOT; bot list reads custom DEFAULT_CWD summary; doctor checks shared base", async t => {
+  const h = fixture(t);
+  const extWorkspace = resolve(h.home, "ext-writing");
+  fs.mkdirSync(extWorkspace, { recursive: true });
+  fs.writeFileSync(resolve(extWorkspace, "BOT.md"), "---\nsummary: Custom cwd writer\n---\n# writing\n");
+  const p = h.configure("writing", `DEFAULT_CWD=${extWorkspace}\nALLOWED_CWD_ROOTS=${extWorkspace}\n`);
+
+  let res = await h.cli(["version"], { env: { WANDA_PROFILE: "   ", WANDA_BOT: "writing" } });
+  assert.equal(res.code, 0, res.text);
+  assert.match(res.text, /profile: writing/);
+
+  res = await h.cli(["bot", "list", "--json"]);
+  assert.equal(res.code, 0, res.text);
+  const parsed = JSON.parse(res.text) as { profiles: Array<{ name: string; summary?: string }> };
+  assert.equal(parsed.profiles.find(row => row.name === "writing")?.summary, "Custom cwd writer");
+
+  // Doctor flags shared/skills outside ALLOWED_CWD_ROOTS and oversized/symlinked shared/USER.md.
+  fs.mkdirSync(resolve(h.wandaHome, "shared", "skills"), { recursive: true });
+  fs.writeFileSync(resolve(h.wandaHome, "shared", "USER.md"), "x".repeat(9000), { mode: 0o600 });
+  res = await h.cli(["-p", "writing", "doctor"]);
+  assert.match(res.text, /shared\/skills exists but is outside ALLOWED_CWD_ROOTS/);
+  assert.match(res.text, /shared\/USER\.md could not be safely loaded/);
+
+  // Adding shared dir to ALLOWED_CWD_ROOTS allows loading USER.md and surfaces the 8 KiB truncation warning.
+  fs.writeFileSync(p.envFile, fs.readFileSync(p.envFile, "utf8").replace(`ALLOWED_CWD_ROOTS=${extWorkspace}`, `ALLOWED_CWD_ROOTS=${extWorkspace},${resolve(h.wandaHome, "shared")}`), { mode: 0o600 });
+  res = await h.cli(["-p", "writing", "doctor"]);
+  assert.match(res.text, /shared\/USER\.md exceeds 8 KiB/);
+  assert.doesNotMatch(res.text, /outside ALLOWED_CWD_ROOTS/);
 });

@@ -412,13 +412,13 @@ ACP_PROXY_SOURCE=paseo
 
 ### 选择与目录
 
-- 全局 `-p <name>` / `--profile <name>` / `--profile=<name>` 放在子命令前，优先于 `WANDA_PROFILE`；拒绝空值与重复选择。
+- 全局 `-p <name>` / `--profile <name>` / `--profile=<name>`（或别名 `-b <name>` / `--bot <name>` / `--bot=<name>`）放在子命令前，优先于 `WANDA_PROFILE` 与 `WANDA_BOT`（空白环境变量视为未设置）；拒绝空值与重复选择。
 - 两者均未指定时保留单 Bot 行为，包括源码模式优先仓库 `.env`；显式 `-p default` 则指向 `<WANDA_HOME>/.env`。
-- 命名 profile 位于 `<WANDA_HOME>/profiles/<name>/{.env,workspace/,state/}`；`WANDA_HOME` 默认 `~/.wanda`。
-- 名称匹配 `^[a-z0-9][a-z0-9_-]{0,31}$`。保留名 `default`、`all`、`app`、`bin`、`state`、`workspace`、`profiles`、`shared` 不可作为命名 profile 创建或删除。
-- 选择不存在的命名 profile 会失败，并提示 `wanda profile create <name>`。选择 profile 与 `--` 前显式的 `--env-file` / `--env-file=` 选项（含 `acp-proxy`）、服务 `--all`（含 `gateway` / `service` 别名）及服务 `--label` 覆盖互斥。大脑子命令保留自身 `--all` 语义：`wanda -p writing skills proposals --all`、`wanda -p writing review list --all` 均合法。history 的 `--` 后为字面检索词，如 `wanda -p writing history search -- --env-file`；代理也将 `--` 及之后的参数原样交给 `agy`，不再作为 Wanda 选项解析。
-- 路由覆盖服务、`run`、`init`、`history`、`memory`、`review`、`skills`、`acp-proxy`；`version` 展示所选名称与 dotenv 路径。代理接收 `WANDA_ENV_FILE`，全局选择参数不透传给 `agy`。
-- `wanda mcp` 拒绝显式 `-p`、忽略 `WANDA_PROFILE`，绝不读取 dotenv，只接收显式大脑环境。Profile 生命周期命令管理整个安装，不受 `WANDA_PROFILE` 影响。
+- 命名 Bot 位于 `<WANDA_HOME>/bots/<name>/{.env,workspace/,state/}`；`WANDA_HOME` 默认 `~/.wanda`。跨 Bot 共享基座位于 `<WANDA_HOME>/shared/{USER.md,skills/}`。若检测到旧版 `<WANDA_HOME>/profiles/` 目录，Wanda 会输出包含目录名的非破坏性 `[WARN]` 迁移指引，且绝不自动搬迁数据或误卸旧服务。
+- 名称匹配 `^[a-z0-9][a-z0-9_-]{0,31}$`。保留名 `default`、`all`、`app`、`bin`、`state`、`workspace`、`profiles`、`bots`、`shared` 不可作为命名 Bot 创建或删除。
+- 选择不存在的命名 Bot 会失败，并提示 `wanda bot create <name>`（若存在旧版 `profiles/<name>` 则给出定向迁移步骤）。选择 Bot 与 `--` 前显式的 `--env-file` / `--env-file=` 选项（含 `acp-proxy`）、服务 `--all`（含 `gateway` / `service` 别名）及服务 `--label` 覆盖互斥。大脑子命令保留自身 `--all` 语义：`wanda -p writing skills proposals --all`、`wanda -p writing review list --all` 均合法。history 的 `--` 后为字面检索词，如 `wanda -p writing history search -- --env-file`；代理也将 `--` 及之后的参数原样交给 `agy`，不再作为 Wanda 选项解析。
+- 路由覆盖服务、`run`、`init`、`history`、`memory`、`review`、`skills`、`acp-proxy`；`version` 展示所选名称与 dotenv 路径。代理接收 `WANDA_ENV_FILE`，全局选择参数不透传给 `agy`；直接以 `WANDA_BOT` 启动 `acp-proxy` 时同样走 `readProfileEnv` 安全读取。
+- `wanda mcp` 拒绝显式 `-p`/`-b`、忽略 `WANDA_PROFILE`/`WANDA_BOT`，绝不读取 dotenv，只接收显式大脑环境。Bot 生命周期命令管理整个安装，不受环境变量影响。
 
 | Profile | launchd label / 日志文件名 | systemd unit | Description |
 | --- | --- | --- | --- |
@@ -430,16 +430,16 @@ macOS 日志在 `~/Library/Logs/`，plist 在 `~/Library/LaunchAgents/`；Linux 
 ### 生命周期
 
 ```sh
-wanda profile create writing [--non-interactive|-y]
-wanda profile list [--json]
-wanda profile remove writing [--yes|-y] [--force]
+wanda bot create writing [--non-interactive|-y]     # 别名：wanda profile create
+wanda bot list [--json]                             # 别名：wanda profile list
+wanda bot remove writing [--yes|-y] [--force]       # 别名：wanda profile remove
 ```
 
-创建拒绝既有目标及符号链接祖先；新目录权限 `0700`，dotenv 权限 `0600`，通过 `O_NOFOLLOW` 独占写入。交互凭据输入不回显，可留空稍后编辑；非交互只生成待填写模板。`DEFAULT_CWD`、`STATE_FILE` 自动指向专属 workspace/state。默认安装根写 `~/.wanda/profiles/<name>/...`，自定义安装根写绝对路径。自定义根在 OS home 之外时，可能还需显式配置 `ALLOWED_CWD_ROOTS`。
+创建前先预检既有目标、旧版 `profiles/<name>`、服务 `--env-file` 归属、`shared/` 路径及符号链接祖先；新目录权限 `0700`，dotenv、`BOT.md` 角色骨架与纯注释 `shared/USER.md` 模板权限 `0600`，通过 `O_NOFOLLOW` 独占写入（已存在的 `shared/USER.md` 绝不覆盖）。交互凭据输入不回显，可留空稍后编辑；非交互只生成待填写模板。`DEFAULT_CWD`、`STATE_FILE` 自动指向专属 workspace/state。默认安装根写 `~/.wanda/bots/<name>/...`，自定义安装根写绝对路径。自定义根在 OS home 之外时，可能还需显式配置 `ALLOWED_CWD_ROOTS`。
 
-发现顺序为 default（存在根级 dotenv、workspace 或默认服务配置时）优先，其余合法命名目录按字母排序。符号链接、非目录及非法名称项告警忽略，不跟随读取。文本与 JSON 展示名称、配置路径、dotenv 状态、安装标记及 `running` / `stopped` / `not installed`。JSON 为含 `profiles`、`warnings` 数组的对象，不包含凭据或白名单用户 ID。
+发现顺序为 default（存在根级 dotenv、workspace 或默认服务配置时）优先，其余合法命名目录按字母排序。符号链接、非目录及非法名称项告警忽略，不跟随读取。文本与 JSON 展示名称、配置路径、dotenv 状态、安装标记、`running` / `stopped` / `not installed` 以及从各 Bot 实际工作区 `BOT.md` 提取的一句话 `summary`。JSON 为含 `profiles`、`warnings` 数组的对象，不包含凭据或白名单用户 ID。
 
-删除拒绝 default 与符号链接路径。未传 `--yes` / `-y` 时，TTY 必须输入完整名称确认，非交互直接拒绝。已安装服务必须先卸载，或显式 `--force` 成功卸载后再删除。只物理删除该 profile 目录，不删除外部 `KNOWLEDGE_ROOT`、自定义外置状态／工作区及保留的服务日志；删除前需自行停止手动启动的前台／代理进程。
+删除拒绝 default 与符号链接路径。未传 `--yes` / `-y` 时，TTY 必须输入完整名称确认，非交互直接拒绝。已安装服务必须先卸载，或显式 `--force` 在核验服务 `--env-file` 确属当前 Bot 后卸载再删除（绑定指向旧版 `profiles/` 或其他 `.env` 时拒绝误卸）。只物理删除该 Bot 目录，不删除 `shared/`、外部 `KNOWLEDGE_ROOT`、自定义外置状态／工作区及保留的服务日志；删除前需自行停止手动启动的前台／代理进程。
 
 ### 批量检查与滚动更新
 
@@ -461,7 +461,13 @@ wanda profile remove writing [--yes|-y] [--force]
 
 子进程清理在 TERM／KILL 前核对 `(pid, start_time)`，不匹配时立即停手并记录 `pid_reuse_avoided`；leader 存活但指纹无法确认时保守停止。leader 已退出但组内 worker 残留时仍回收。Linux 读 `/proc/<pid>/stat`，macOS 用短超时 `/bin/ps`；初次采集失败降级沿用原清理方式。memory／review／skills／skill-usage 协作锁在可用时记录缓存启动指纹，仍不自动删除他人锁。
 
-跨 Bot 通信与共享技能库仍为独立后续任务；Pi 后端适配见独立 [Step 1–2 契约](./agent-backend-design.md)。详见 [Step 2 契约](./multi-profile-step2-design.md)。
+### 跨 Bot 共享基座与动态花名册
+
+- 共享主人基座 `<WANDA_HOME>/shared/USER.md`：只读加载（硬上限 8 KiB，读取上限 64 KiB，未编辑的纯注释模板自动视为缺省、零 token 注入），在首轮注入于 `BOT.md` 之前（`/btw` 等 `contextOnly` 旁路同样加载，但不注入花名册）。作用域规则：系统安全边界最高；`shared/USER.md` 提供跨分身全局默认背景与通用规则，`BOT.md` 定义该分身专属职责并可局部覆写角色语气与规则；`MEMORY.md` 仅为参考事实，绝不覆盖前者。可用 `SHARED_CONTEXT_ENABLED=false` 关闭。注意：`WANDA_HOME` 不应放在 `.config/wanda`、`.ssh` 等敏感路径下，否则共享基座会被安全策略关闭（`doctor` 会告警）。
+- 跨 Bot 共享技能库 `<WANDA_HOME>/shared/skills/`：严格按 `bot > shared > knowledge` 优先级合并，高优先级同名（含不完整占位目录）绝不穿透回退；覆盖 `/skills`、读取、跨目录索引、只读 `audit`（校验共享树完整性并跳过按单 Bot 统计的 `never_used`/`stale` 误报）、`doctor` 依赖与安全检查，以及 Pi 后端逐项筛选挂载。只需将目标 `<WANDA_HOME>/shared` 纳入 `ALLOWED_CWD_ROOTS`，无需开放整个 `~/.wanda`。
+- 动态花名册：当发现 2 个及以上已配置 Bot 时，首轮自动聚合各 Bot 实际工作区 `BOT.md` 顶部 `summary:`（或首段摘要），生成最多 20 项 / 2 KiB 的只读名录并标出 `(current)`；单 Bot 下零字节静默；删除 Bot 后自动消失无墓碑残留。可用 `ROSTER_ENABLED=false` 独立关闭。
+
+跨 Bot 通信（Relay / Mailbox）仍为独立后续任务；Pi 后端适配见独立 [Step 1–2 契约](./agent-backend-design.md)。详见 [Step 2 契约](./multi-profile-step2-design.md)。
 
 ## 后台常驻部署
 

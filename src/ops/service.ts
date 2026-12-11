@@ -8,14 +8,15 @@ import { parseEnv } from "node:util";
 import { canonicalPath, loadBrainConfig, loadConfig, type Config } from "../config.js";
 import { LOG_EVENT_SET } from "../logger.js";
 import {
-  checkBuiltinSkillManager, collectSkillDependencies, MAX_SKILL_DEPS, SKILL_DEP_NAME_PATTERN,
+  checkBuiltinSkillManager, collectSkillDependencies, inspectSharedSkillsRoot, MAX_SKILL_DEPS, SKILL_DEP_NAME_PATTERN,
   type BuiltinSkillManagerStatus, type SkillDependencyInventory, type SkillOptions,
 } from "../bridge/skills/skills.js";
+import { loadSharedUserProfile } from "../bridge/shared-context.js";
 import { KNOWLEDGE_RG_PATHS, validateInboxPrefixChain } from "../bridge/knowledge/fs.js";
 import { checkAgyVersion } from "../index.js";
 import { checkPiVersion } from "../backend/pi/version.js";
 import { validateGeminiApiProfile } from "../backend/agy/gemini-profile.js";
-import { guardProfileDirectory, readProfileEnv, requireProfile, type ProfileLayout } from "../profiles.js";
+import { guardProfileDirectory, inspectServiceEnvBinding, readProfileEnv, requireProfile, type ProfileLayout } from "../profiles.js";
 
 import { RestartGuard, RESTART_TRIPPED_MESSAGE } from "./restart-guard.js";
 
@@ -530,6 +531,24 @@ export async function runService(args: string[], deps = createDependencies()): P
           if (skillStatus.kind === "outdated") report("WARN", "skill-manager/SKILL.md matches an older built-in template; review or remove it to re-seed updated rules on restart");
           else if (skillStatus.kind === "unsafe") report("WARN", "skill-manager/SKILL.md could not be safely inspected");
         }
+        if (usingNativeFs && c.sharedContextEnabled !== false) {
+          const sharedOpts = {
+            defaultCwd: c.defaultCwd, allowedRoots: c.allowedCwdRoots, stateFile: c.stateFile,
+            wandaHome: c.wandaHome, sharedContextEnabled: c.sharedContextEnabled,
+          };
+          const userProfile = loadSharedUserProfile(sharedOpts);
+          if (userProfile.kind === "skipped") {
+            report("WARN", "shared/USER.md could not be safely loaded (check permissions, symlinks, size <= 64 KiB, sensitive path, and ALLOWED_CWD_ROOTS)");
+          } else if (userProfile.kind === "ok" && userProfile.truncated) {
+            report("WARN", "shared/USER.md exceeds 8 KiB and will be truncated at session start");
+          }
+          const sharedSkills = inspectSharedSkillsRoot(sharedOpts);
+          if (sharedSkills.kind === "outside_allowed_roots") {
+            report("WARN", "shared/skills exists but is outside ALLOWED_CWD_ROOTS (add ~/.wanda/shared to ALLOWED_CWD_ROOTS or set SHARED_CONTEXT_ENABLED=false)");
+          } else if (sharedSkills.kind === "unsafe") {
+            report("WARN", "shared/skills exists but failed safety checks (check symlinks, directory type and sensitive path boundaries)");
+          }
+        }
       }
       const persistentNodePath = resolvedNode?.persistent ? resolvedNode.path : undefined;
       const searchDirs = commandSearchDirs(deps, persistentNodePath);
@@ -562,6 +581,7 @@ export async function runService(args: string[], deps = createDependencies()): P
           const inv = inspectSkillDeps({
             defaultCwd: c.defaultCwd, allowedRoots: c.allowedCwdRoots, stateFile: c.stateFile,
             knowledgeRoot: c.knowledgeRoot, knowledgeSkills: c.knowledgeSkills,
+            wandaHome: c.wandaHome, sharedContextEnabled: c.sharedContextEnabled,
           });
           if (inv.invalidSkills.length > 0) {
             report("WARN", `Skill frontmatter has invalid CLI dependency name(s) in: ${inv.invalidSkills.join(", ")} (ignored)`);
@@ -624,6 +644,12 @@ export async function runService(args: string[], deps = createDependencies()): P
         // Refuse symlinks rather than overwrite an unrelated file through a service-file alias.
         try { if (deps.fs.lstatSync(target).isSymbolicLink()) fail("Refusing a symlink service configuration."); }
         catch (error) { if (error instanceof OpsError || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+        if (deps.profile) {
+          const binding = inspectServiceEnvBinding(deps.profile, deps.fs);
+          if (binding !== "missing" && binding !== "matches") {
+            fail("Existing user service does not clearly bind this bot's .env (such as a legacy profiles/ or custom service); uninstall or migrate it before installing.");
+          }
+        }
         if (mac) serviceDirectories(deps.fs, dirname(logFile));
         atomicServiceWrite(deps.fs, target, content);
       }
@@ -660,7 +686,20 @@ export async function runService(args: string[], deps = createDependencies()): P
       }
       output.push("[OK] Install " + (o.dryRun ? "plan only" : "completed"));
     } else if (o.command === "uninstall") {
-      if (deps.profile && deps.fs.existsSync(target)) guardProfileDirectory(dirname(target), deps.fs);
+      if (deps.profile) {
+        let targetPresent = false;
+        try { deps.fs.lstatSync(target); targetPresent = true; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+        if (targetPresent) {
+          guardProfileDirectory(dirname(target), deps.fs);
+          if (!o.dryRun) {
+            const binding = inspectServiceEnvBinding(deps.profile, deps.fs);
+            if (binding !== "matches") {
+              fail("Existing user service does not clearly bind this bot's .env (such as a legacy profiles/, symlink, or custom service); refusing to uninstall.");
+            }
+          }
+        }
+      }
       if (mac) stopLaunchd();
       else plan("systemctl", ["--user", "disable", "--now", unit]);
       if (o.dryRun) output.push(`Remove: ${target} (keep .env, state.json and logs)`);

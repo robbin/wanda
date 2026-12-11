@@ -24,7 +24,7 @@ function fixture(root: string) {
 test("profile names strictly validate lowercase ASCII and all reserved names", () => {
   for (const name of ["a", "0", "writing", "a-b_c", "a".repeat(32)]) assert.equal(validateProfileName(name), name);
   for (const name of ["", "a".repeat(33), "A", "WRITING", "a.b", "-a", "_a", "../x", "a/b", "a\\b", "a\n", "写作", "a b",
-    "default", "all", "app", "bin", "state", "workspace", "profiles", "shared"]) {
+    "default", "all", "app", "bin", "state", "workspace", "profiles", "bots", "shared"]) {
     assert.throws(() => validateProfileName(name), /Invalid or reserved/);
   }
 });
@@ -36,7 +36,7 @@ for (const platform of ["darwin", "linux"]) test(platform + ": profile layouts p
   assert.equal(base.label, platform === "darwin" ? "com.wanda.service" : "wanda");
   assert.equal(base.unit, "wanda.service"); assert.equal(base.description, "Wanda");
   assert.equal(base.logFile, home + "/Library/Logs/com.wanda.service.log");
-  assert.equal(named.profileDir, root + "/profiles/writing");
+  assert.equal(named.profileDir, root + "/bots/writing");
   assert.equal(named.envFile, named.profileDir + "/.env"); assert.equal(named.workspace, named.profileDir + "/workspace");
   assert.equal(named.stateFile, named.profileDir + "/state/state.json");
   assert.equal(named.label, platform === "darwin" ? "com.wanda.service.writing" : "wanda-writing");
@@ -48,13 +48,18 @@ test("discovery is sorted, includes default only on initialization markers and i
   const h = fixture(temp(t));
   assert.deepEqual(discoverProfiles(h.wandaHome, h.deps), { profiles: [], warnings: [] });
   const b = h.profile("wealth"), a = h.profile("writing");
-  fs.mkdirSync(resolve(h.wandaHome, "profiles/INVALID")); fs.mkdirSync(resolve(h.wandaHome, "profiles/default"));
-  fs.writeFileSync(resolve(h.wandaHome, "profiles/file"), token);
-  fs.symlinkSync(a.profileDir, resolve(h.wandaHome, "profiles/link"));
-  fs.symlinkSync(resolve(h.wandaHome, "missing"), resolve(h.wandaHome, "profiles/dangling"));
+  fs.mkdirSync(resolve(h.wandaHome, "bots/INVALID")); fs.mkdirSync(resolve(h.wandaHome, "bots/default"));
+  fs.writeFileSync(resolve(h.wandaHome, "bots/file"), token);
+  fs.symlinkSync(a.profileDir, resolve(h.wandaHome, "bots/link"));
+  fs.symlinkSync(resolve(h.wandaHome, "missing"), resolve(h.wandaHome, "bots/dangling"));
   let found = discoverProfiles(h.wandaHome, h.deps);
   assert.deepEqual(found.profiles.map(p => p.name), ["wealth", "writing"]);
   assert.equal(found.warnings.length, 5); assert.match(found.warnings.join("\n"), /symlink/);
+  // Legacy profiles/ directory produces an explicit non-destructive migration warning.
+  fs.mkdirSync(resolve(h.wandaHome, "profiles"));
+  found = discoverProfiles(h.wandaHome, h.deps);
+  assert.equal(found.warnings.length, 6); assert.match(found.warnings.join("\n"), /Legacy profiles\//);
+  fs.rmdirSync(resolve(h.wandaHome, "profiles"));
   const base = resolveProfileLayout(h.wandaHome, "default", "linux", h.home);
   for (const marker of [base.envFile, base.workspace, base.serviceFile]) {
     fs.mkdirSync(dirname(marker), { recursive: true });
@@ -64,10 +69,10 @@ test("discovery is sorted, includes default only on initialization markers and i
     fs.rmSync(marker, { recursive: true });
   }
 });
-test("profiles root symlink and symlinked home/ancestors are never followed", t => {
+test("bots root symlink and symlinked home/ancestors are never followed", t => {
   const h = fixture(temp(t)), outside = resolve(h.home, "outside");
   fs.mkdirSync(resolve(outside, "writing"), { recursive: true });
-  fs.symlinkSync(outside, resolve(h.wandaHome, "profiles"));
+  fs.symlinkSync(outside, resolve(h.wandaHome, "bots"));
   assert.equal(discoverProfiles(h.wandaHome, h.deps).profiles.length, 0);
   assert.equal(discoverProfiles(h.wandaHome, h.deps).warnings.length, 1);
   assert.throws(() => requireProfile(resolveProfileLayout(h.wandaHome, "writing", "linux", h.home)), /symlink/);
@@ -102,7 +107,7 @@ for (const key of ["STATE_FILE", "DEFAULT_CWD"]) for (const relation of ["equal"
     if (relation === "nested") { target = resolve(base, "nested"); fs.mkdirSync(target); }
     if (relation === "missing nested") target = resolve(base, "not/yet/created");
     if (relation === "symlink") { target = resolve(h.home, "alias"); fs.symlinkSync(base, target); }
-    if (relation === "relative") target = "../profiles/alpha/" + (key === "STATE_FILE" ? "state" : "workspace");
+    if (relation === "relative") target = "../bots/alpha/" + (key === "STATE_FILE" ? "state" : "workspace");
     fs.appendFileSync(b.envFile, `${key}=${target}${key === "STATE_FILE" ? "/other.json" : ""}\n`);
     const result = checkCrossProfileConflicts([a, b], h.deps);
     assert.equal(result.exitCode, 1); assert.match(result.output, new RegExp("Overlapping " + key));

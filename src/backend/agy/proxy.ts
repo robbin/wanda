@@ -105,8 +105,9 @@ export class AcpProxy {
   private readonly brain;
   private readonly brainMcp?: StdioMcpServer;
   constructor(private readonly config: BrainConfig) {
-    this.brain = { knowledgeRoot: config.knowledgeRoot, knowledgeSkills: config.knowledgeSkills, defaultCwd: config.defaultCwd, allowedRoots: config.allowedCwdRoots,
-      stateFile: config.stateFile, historyArchiveEnabled: config.historyArchiveEnabled };
+    this.brain = { knowledgeRoot: config.knowledgeRoot, knowledgeSkills: config.knowledgeSkills, wandaHome: config.wandaHome,
+      sharedContextEnabled: config.sharedContextEnabled, rosterEnabled: config.rosterEnabled, defaultCwd: config.defaultCwd,
+      allowedRoots: config.allowedCwdRoots, stateFile: config.stateFile, historyArchiveEnabled: config.historyArchiveEnabled };
     this.brainMcp = buildBrainMcp(config);
   }
   private archive(sessionId: string, cwd: string, role: "user" | "assistant", text: string, kind: HistoryKind): void {
@@ -162,6 +163,8 @@ export class AcpProxy {
     if (session.instructionsPending) {
       const instructions = buildSessionInstructions({ ...this.brain, sessionCwd: session.cwd, channel: "acp" });
       if (instructions.customSkipped) log("bot_instructions_skipped");
+      if (instructions.sharedUserSkipped) log("shared_user_skipped");
+      if (instructions.sharedUserTruncated) log("shared_user_truncated");
       if (instructions.memorySkipped) log("memory_skipped");
       if (instructions.memoryTruncated) log("memory_truncated");
       instructionText = instructions.text;
@@ -236,7 +239,7 @@ export function parseProxyArgs(args: string[], env: NodeJS.ProcessEnv = process.
   }
   const mergedEnv = { ...env };
   if (envFile) {
-    const fileEnv = env.WANDA_PROFILE
+    const fileEnv = (env.WANDA_PROFILE?.trim() || env.WANDA_BOT?.trim())
       ? readProfileEnv({ profileDir: dirname(resolve(envFile)), envFile: resolve(envFile) })
       : parseEnv(readFileSync(envFile, "utf8"));
     for (const [key, value] of Object.entries(fileEnv)) if (mergedEnv[key] === undefined) mergedEnv[key] = value;

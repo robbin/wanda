@@ -44,12 +44,17 @@ export function checkSupportingScope(options: MemoryOptions, path: string): void
     !roots.some(root => within(real, root)) || [path, real].some(p => isSensitivePath(p) ||
       isProtectedStatePath(p, states) || states.some(state => within(state, p)))) unsafe();
 }
+export interface SupportingSkillsBase { root: string; parents: string[] }
+function defaultSupportingBase(options: MemoryOptions): SupportingSkillsBase {
+  const cwd = resolve(options.defaultCwd), root = resolve(cwd, ".agents/skills");
+  return { root, parents: [cwd, resolve(cwd, ".agents"), root] };
+}
 /** Pins the managed chain, including missing parents. Never follows a managed symlink. */
-export function supportingDirectories(options: MemoryOptions, name: string, relativePath: string) {
+export function supportingDirectories(options: MemoryOptions, name: string, relativePath: string, base?: SupportingSkillsBase) {
   if (!/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(name) ||
     (relativePath !== "SKILL.md" && !isValidSkillSupportingPath(relativePath))) unsafe();
-  const cwd = resolve(options.defaultCwd), skill = resolve(cwd, ".agents/skills", name);
-  const paths = [cwd, resolve(cwd, ".agents"), resolve(cwd, ".agents/skills"), skill];
+  const resolved = base ?? defaultSupportingBase(options), skill = resolve(resolved.root, name);
+  const paths = [...resolved.parents, skill];
   const parts = relativePath.split("/").slice(0, -1);
   for (let i = 0; i < parts.length; i++) paths.push(resolve(skill, ...parts.slice(0, i + 1)));
   const dirs: Array<{ path: string; stat?: Stats; real: string }> = [];
@@ -70,9 +75,10 @@ export function supportingDirectories(options: MemoryOptions, name: string, rela
   return { verify, complete: dirs.every(d => d.stat !== undefined) };
 }
 export interface SupportingFileSnapshot { path: string; text: string; hash: string; executable: boolean; stat: Stats }
-export function readSupportingFile(options: MemoryOptions, name: string, path: string): SupportingFileSnapshot | undefined {
-  const dirs = supportingDirectories(options, name, path);
-  const target = resolve(options.defaultCwd, ".agents/skills", name, path);
+export function readSupportingFile(options: MemoryOptions, name: string, path: string, base?: SupportingSkillsBase): SupportingFileSnapshot | undefined {
+  const resolved = base ?? defaultSupportingBase(options);
+  const dirs = supportingDirectories(options, name, path, resolved);
+  const target = resolve(resolved.root, name, path);
   checkSupportingScope(options, target);
   if (!dirs.complete || !optionalStat(target)) { dirs.verify(); return; }
   const { data, stat } = readSafe(target, 128 * 1024);
@@ -85,10 +91,11 @@ export function readSupportingFile(options: MemoryOptions, name: string, path: s
   return { path, text, hash: hash(data), executable: !!(stat.mode & 0o111), stat };
 }
 /** Bounded complete inventory; strict mode also refuses all unowned top-level data. */
-export function enumerateSkillSupportingFiles(options: MemoryOptions, name: string, strict = false): SupportingFileSnapshot[] {
-  const dirs = supportingDirectories(options, name, "SKILL.md");
+export function enumerateSkillSupportingFiles(options: MemoryOptions, name: string, strict = false, base?: SupportingSkillsBase): SupportingFileSnapshot[] {
+  const resolved = base ?? defaultSupportingBase(options);
+  const dirs = supportingDirectories(options, name, "SKILL.md", resolved);
   if (!dirs.complete) return [];
-  const root = resolve(options.defaultCwd, ".agents/skills", name), result: SupportingFileSnapshot[] = [];
+  const root = resolve(resolved.root, name), result: SupportingFileSnapshot[] = [];
   const seen = new Set<string>();
   let visited = 0;
   const walk = (relative: string) => {
@@ -111,7 +118,7 @@ export function enumerateSkillSupportingFiles(options: MemoryOptions, name: stri
         walk(child);
       } else {
         if (result.length >= MAX_SKILL_SUPPORTING_FILES) unsafe();
-        const file = readSupportingFile(options, name, child);
+        const file = readSupportingFile(options, name, child, resolved);
         if (!file) unsafe();
         result.push(file);
       }

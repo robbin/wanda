@@ -8,6 +8,7 @@ import { UiError, UiErrorCode, type LocalePreference } from "./i18n.js";
 import { registerSecret } from "./logger.js";
 import { SKILL_NAME_PATTERN } from "./bridge/skills/skills.js";
 import { isValidInboxRelativePath, validateInboxPrefixChain } from "./bridge/knowledge/fs.js";
+import { inferWandaHome } from "./profiles.js";
 import type { PermissionPolicy } from "./backend/permission-policy.js";
 
 export function expandPath(path: string, home = homedir()): string {
@@ -89,6 +90,8 @@ const envSchema = z.object({
   CRON_MAX_CONCURRENCY: z.string().regex(/^[1-3]$/).transform(Number).default(1),
   HISTORY_ARCHIVE_ENABLED: z.enum(["true", "false"]).default("true"),
   WANDA_MCP_ENABLED: z.enum(["true", "false"]).default("true"),
+  SHARED_CONTEXT_ENABLED: z.enum(["true", "false"]).default("true"),
+  ROSTER_ENABLED: z.enum(["true", "false"]).default("true"),
   SKILL_NUDGE_MIN_TOOLS: z.string().regex(/^\d+$/).transform(Number)
     .pipe(z.number().int().refine(value => value === 0 || (value >= 3 && value <= 50))).default(6),
   CONTEXT_WARN_PERCENT: z.string().regex(/^\d+$/).transform(Number)
@@ -128,6 +131,7 @@ const envSchema = z.object({
 const brainEnvSchema = envSchema.pick({
   DEFAULT_CWD: true, KNOWLEDGE_ROOT: true, KNOWLEDGE_SKILLS: true, KNOWLEDGE_INBOX: true, STATE_FILE: true, ALLOWED_CWD_ROOTS: true, AGY_BINARY: true,
   HISTORY_ARCHIVE_ENABLED: true, AUTO_SEED_SKILL_MANAGER: true, WANDA_MCP_ENABLED: true,
+  SHARED_CONTEXT_ENABLED: true, ROSTER_ENABLED: true,
   AGENT_BACKEND: true, PI_BINARY: true, PI_MODEL: true, PI_THINKING: true,
 }).extend({ ACP_PROXY_SOURCE: z.string().regex(/^[a-zA-Z0-9._-]{1,32}$/).default("paseo") });
 
@@ -136,6 +140,9 @@ export interface BrainConfig {
   knowledgeRoot?: string;
   knowledgeSkills?: string[];
   knowledgeInbox?: string;
+  wandaHome?: string;
+  sharedContextEnabled?: boolean;
+  rosterEnabled?: boolean;
   defaultCwd: string; stateFile: string; allowedCwdRoots: string[]; agyBinary: string;
   historyArchiveEnabled: boolean; autoSeedSkillManager: boolean; proxySource: string; mcpEnabled: boolean;
 }
@@ -143,6 +150,7 @@ export function loadBrainConfig(env: NodeJS.ProcessEnv = process.env, home = hom
   const parsed = brainEnvSchema.safeParse(env);
   if (!parsed.success) throw new Error("Invalid brain configuration (values omitted)");
   const e = parsed.data, stateFile = expandPath(e.STATE_FILE, home), defaultCwd = expandPath(e.DEFAULT_CWD, home);
+  const wandaHome = inferWandaHome(stateFile, env.WANDA_HOME?.trim() ? expandPath(env.WANDA_HOME.trim(), home) : undefined, defaultCwd);
   const knowledgeSkills = configuredKnowledgeSkills(e.KNOWLEDGE_SKILLS, e.KNOWLEDGE_ROOT);
   const roots = e.ALLOWED_CWD_ROOTS.trim()
     ? e.ALLOWED_CWD_ROOTS.split(",").map(p => canonicalPath(expandPath(p.trim(), home))) : [canonicalPath(home)];
@@ -155,6 +163,9 @@ export function loadBrainConfig(env: NodeJS.ProcessEnv = process.env, home = hom
     ...(knowledgeRoot ? { knowledgeRoot } : {}),
     ...(knowledgeSkills !== undefined ? { knowledgeSkills } : {}),
     ...(knowledgeInbox ? { knowledgeInbox } : {}),
+    ...(wandaHome ? { wandaHome } : {}),
+    sharedContextEnabled: e.SHARED_CONTEXT_ENABLED === "true",
+    rosterEnabled: e.ROSTER_ENABLED === "true",
     defaultCwd: options.readOnly && !existsSync(defaultCwd)
       ? canonicalPath(defaultCwd) : validateCwd(defaultCwd, roots, stateFile, home),
     stateFile, allowedCwdRoots: roots, agyBinary: e.AGY_BINARY,
@@ -182,6 +193,9 @@ export interface Config {
   knowledgeRoot?: string;
   knowledgeSkills?: string[];
   knowledgeInbox?: string;
+  wandaHome?: string;
+  sharedContextEnabled?: boolean;
+  rosterEnabled?: boolean;
   cronEnabled: boolean; cronMaxConcurrency: number;
   locale: LocalePreference;
   autoSeedSkillManager: boolean;
@@ -205,6 +219,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
   if (!ids.every(Number.isSafeInteger)) throw new Error("白名单 ID 无效");
   const stateFile = expandPath(e.STATE_FILE, home);
   const defaultCwd = expandPath(e.DEFAULT_CWD, home);
+  const wandaHome = inferWandaHome(stateFile, env.WANDA_HOME?.trim() ? expandPath(env.WANDA_HOME.trim(), home) : undefined, defaultCwd);
   const roots = e.ALLOWED_CWD_ROOTS.trim()
     ? e.ALLOWED_CWD_ROOTS.split(",").map(p => canonicalPath(expandPath(p.trim(), home))) : [canonicalPath(home)];
   // Check isolation before any mkdir, including a state-file symlink.
@@ -213,7 +228,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
   const knowledgeRoot = configuredKnowledgeRoot(e.KNOWLEDGE_ROOT, defaultCwd, roots, stateFile, home, options.readOnly);
   const knowledgeInbox = configuredKnowledgeInbox(e.KNOWLEDGE_INBOX, e.KNOWLEDGE_ROOT, knowledgeRoot, stateFile);
   if (!options.readOnly) mkdirSync(defaultCwd, { recursive: true, mode: 0o700 });
-  return { ...(knowledgeRoot ? { knowledgeRoot } : {}), ...(knowledgeSkills !== undefined ? { knowledgeSkills } : {}), ...(knowledgeInbox ? { knowledgeInbox } : {}), skillNudgeMinTools: e.SKILL_NUDGE_MIN_TOOLS, mcpEnabled: e.WANDA_MCP_ENABLED === "true", cronEnabled: e.CRON_ENABLED === "true", cronMaxConcurrency: e.CRON_MAX_CONCURRENCY, autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true", historyArchiveEnabled: e.HISTORY_ARCHIVE_ENABLED === "true", contextWarnPercent: e.CONTEXT_WARN_PERCENT, messageBatchMs: e.MESSAGE_BATCH_MS, albumDebounceMs: e.ALBUM_DEBOUNCE_MS, locale: e.BOT_LOCALE, token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids),
+  return { ...(knowledgeRoot ? { knowledgeRoot } : {}), ...(knowledgeSkills !== undefined ? { knowledgeSkills } : {}), ...(knowledgeInbox ? { knowledgeInbox } : {}), ...(wandaHome ? { wandaHome } : {}), sharedContextEnabled: e.SHARED_CONTEXT_ENABLED === "true", rosterEnabled: e.ROSTER_ENABLED === "true", skillNudgeMinTools: e.SKILL_NUDGE_MIN_TOOLS, mcpEnabled: e.WANDA_MCP_ENABLED === "true", cronEnabled: e.CRON_ENABLED === "true", cronMaxConcurrency: e.CRON_MAX_CONCURRENCY, autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true", historyArchiveEnabled: e.HISTORY_ARCHIVE_ENABLED === "true", contextWarnPercent: e.CONTEXT_WARN_PERCENT, messageBatchMs: e.MESSAGE_BATCH_MS, albumDebounceMs: e.ALBUM_DEBOUNCE_MS, locale: e.BOT_LOCALE, token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids),
     defaultCwd: options.readOnly && !existsSync(defaultCwd)
       ? canonicalPath(defaultCwd) : validateCwd(defaultCwd, roots, stateFile, home), stateFile,
     allowedCwdRoots: roots, agyBinary: e.AGY_BINARY,

@@ -8,8 +8,16 @@ Design principle: rely on native local agent CLIs as the underlying runtime to r
 
 ## P0: Runtime Foundation & High-Frequency Daily UX
 
-Focusing on everyday mobile ergonomics, clean layered personal memory, and explicit privacy boundaries.
+Focusing on the shared multi-bot foundation, high-signal layered personal memory, everyday mobile ergonomics, and explicit privacy boundaries.
 
+- [ ] `/review` anti-entropy upgrades, time anchors & user-quote verification (Phase 2)
+  - Lightweight time semantics & expiry cleanup: adopt `(as of YYYY-MM-DD)` time anchors for mutable fact snapshots and `· until YYYY-MM-DD` expiry suffixes for time-bounded entries; scan existing memory during `/review` to proactively propose `remove` or update actions for expired `until` entries.
+  - Pointer over copy: when a conversation references knowledge-vault notes, repo `AGENTS.md`, or skill files, propose storing a path pointer instead of duplicating summaries as a second source of truth.
+  - Coordinated cleanup for retired/migrated entities: when new events mark a bot, tool, domain, or workflow as deleted, retired, or migrated, scan existing memory for stale references to the old entity and bundle cleanup into a single `batch` proposal.
+  - Filter transient receipts & verify user quotes: forbid persisting one-off verification codes, transaction reference IDs, receipts, or unnecessary account/license IDs into long-term memory; distinguish user utterances from assistant replies and flag numbers, paths, URLs, or key facts that appear only in assistant inferences without grounding in user quotes or prior memory.
+- [ ] Topic/project memory (`memory/<topic>.md`) & lightweight pre-write backups (Phase 3)
+  - Extend the shared-base + `BOT.md` + `MEMORY.md` architecture with `workspace/memory/<topic>.md` (confirmed background for long-running projects, clients, courses, infrastructure, or domains, with a minimal index and optional `· until YYYY-MM-DD` expiry, loaded on demand by cwd, topic binding, or explicit mention without duplicating repo docs or crowding the 16 KiB core budget, and lockable against overwrites).
+  - Lightweight change backups: before modifying `MEMORY.md` or topic notes, keep the last few plain-text snapshots under `state/` outside the workspace for quick recovery without introducing a heavy ledger mechanism.
 - [ ] Mobile micro-interaction polish
   - Quick failure recovery buttons: on upstream 503/429 or unexpected aborts, clearly distinguish user-initiated `/cancel` from silent upstream aborts; never silently auto-replay—render context-bound, single-use, expiring "Resend" and "Switch model & retry" buttons, with an explicit duplicate-execution warning whenever the turn already observed side effects (file writes, shell commands).
   - Workspace directory bookmarks: configure frequently used directories so `/cwd` offers inline buttons for one-tap switching on mobile without typing long paths.
@@ -18,10 +26,6 @@ Focusing on everyday mobile ergonomics, clean layered personal memory, and expli
 - [ ] Knowledge vault ergonomics (multimodal quick capture & batch-cleanup undo safety net)
   - Multimodal `/note` & `knowledge_capture`: preserve the zero-token capture path while accepting images, PDFs, and common attachments from Telegram, storing them under the inbox `assets/` subdirectory and writing a linked Markdown note card with source metadata.
   - Lightweight undo safety net for batch vault cleanup: when `<KNOWLEDGE_ROOT>` is a Git repository, offer lightweight pre-cleanup snapshot reminders or quick restore hooks before large renames or inbox triage, with zero intrusion on non-Git vaults.
-- [ ] Topic/project memory (`memory/<topic>.md`), lightweight backups & quote verification
-  - Preserve the restrained three-file plain-text split without adding `USER.md`: `BOT.md` (user-curated "know me", stable preferences, global constraints) + `MEMORY.md` (16 KiB cross-context facts) + `workspace/memory/<topic>.md` (confirmed background for long-running projects, clients, courses, or domains, with a minimal index and optional `· until YYYY-MM-DD` expiry, loaded on demand by cwd, topic binding, or explicit mention without duplicating repo docs or crowding the per-turn budget, and lockable against overwrites).
-  - Lightweight change backups: before modifying `MEMORY.md` or topic notes, keep the last few plain-text snapshots under `state/` outside the workspace for quick recovery without introducing a heavy ledger mechanism.
-  - User-quote verification in `/review`: distinguish user utterances from assistant replies; flag numbers, paths, URLs, or key facts that appear only in assistant inferences without grounding in user quotes or prior memory, reducing inferred speculation from crystallizing into fact.
 - [ ] Session-level privacy mode
   - Support `/new --private` (and a per-topic toggle) that explicitly skips `history/`, `/review`, and skill-extraction prompts so the user decides what enters personal assets.
   - Honest boundary copy: clearly state that Wanda privacy mode governs Wanda's own asset layer only and does not stop underlying CLIs, Telegram, or model providers from retaining logs.
@@ -58,9 +62,6 @@ Prioritizing heterogeneous multi-bot delegation, shared resource queueing, and c
 - [ ] Cross-bot shared resource queueing (paired with Multi-profile / Relay)
   - Lightweight exclusive resource declarations for Wanda-scheduled collaborative tasks (e.g., local Chrome CDP browser, shared knowledge subdirectories, or specific files)—explicitly not an OS-level global file lock.
   - Automatically queues conflicting tasks, displays the current holder to the user, and resumes queued work in order once the holder completes or cancels.
-- [ ] Cross-profile shared skill library (Multi-profile follow-up)
-  - Introduce `~/.wanda/shared/skills/` cleanly separated from each profile's private `.agents/skills/` so general skills do not need to be duplicated across profiles.
-  - Minimal override semantics: shared skills are available to all profiles by default, and a same-named skill in a profile's private directory shadows the shared copy—no content-addressed versioning, pinning, or package-manager machinery.
 - [ ] Long-term observability, lightweight `/stats` panel & runaway circuit breakers
   - Collect bounded, redacted local metrics (`0600`) across profiles, Cron jobs, channels (Telegram/Paseo), topics, and skills covering run counts, latency, success rates, and error categories.
   - Unattended runaway circuit breaker: per-profile/per-job daily automated run caps; hitting a cap pauses only unattended runs and notifies the user while keeping interactive chat unrestricted—skipping complex usage-based billing estimates.
