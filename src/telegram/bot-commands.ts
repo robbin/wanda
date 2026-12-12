@@ -7,7 +7,7 @@ import { loadLongTermMemory, MAX_MEMORY_BYTES } from "../bridge/memory/memory.js
 import { parseOutboundRequest } from "../bridge/outbound-files.js";
 import { listBotSkills, readBotSkill, skillDescription, SKILL_MANAGER_NAME } from "../bridge/skills/skills.js";
 import type { FrontendProvider } from "../bridge/state-store.js";
-import { commands, help, resolveLocale, type Locale, type MessageKey } from "../i18n.js";
+import { backendMessageKeys, commands, help, resolveLocale, type Locale, type MessageKey } from "../i18n.js";
 import { log, redact, redactSecrets } from "../logger.js";
 import type { BotMemoryAction, BotMenu, BotSessionMenu } from "./bot-events.js";
 import type { BotServices } from "./bot.js";
@@ -190,7 +190,8 @@ export function registerBotCommands(deps: BotCommandsDeps) {
   }));
 
   bot.command("usage", safe(async ctx => {
-    if (manager.backendCapabilities().usageQuery === "session_stats") {
+    const { usageQuery } = manager.backendCapabilities();
+    if (usageQuery === "session_stats") {
       let stats;
       try { stats = await manager.getSessionStats(key(ctx), { signal: shutdownSignal }); }
       catch { if (!shutdownSignal.aborted) await reply(ctx, ct(ctx, "piUsageFailed")); return; }
@@ -207,14 +208,22 @@ export function registerBotCommands(deps: BotCommandsDeps) {
       }));
       return;
     }
-    // Manual queries and quota probes share the same subscription-only process.
-    const result = await sharedUsage();
-    await reply(ctx, formatUsageResult(result, manager.locale(key(ctx))) +
-      (manager.activeProvider() === "gemini_api" ? "\n\n" + ct(ctx, "providerUsageHint") : ""));
+    if (usageQuery === "quota") {
+      // Manual queries and quota probes share the same subscription-only process.
+      const result = await sharedUsage();
+      await reply(ctx, formatUsageResult(result, manager.locale(key(ctx))) +
+        (manager.activeProvider() === "gemini_api" ? "\n\n" + ct(ctx, "providerUsageHint") : ""));
+      return;
+    }
+    usageQuery satisfies "none";
+    await reply(ctx, ct(ctx, "notProvided"));
   }));
 
   bot.command("provider", safe(async ctx => {
-    if (!manager.backendCapabilities().providerFallback) { await reply(ctx, ct(ctx, "piProviderUnsupported")); return; }
+    if (!manager.backendCapabilities().providerFallback) {
+      await reply(ctx, ct(ctx, backendMessageKeys(manager.backendKind()).providerUnsupported));
+      return;
+    }
     const chatKey = key(ctx), arg = argument(ctx);
     if (arg) {
       const provider = parseProviderArgument(arg);
@@ -332,16 +341,17 @@ export function registerBotCommands(deps: BotCommandsDeps) {
   }));
 
   bot.command("status", safe(async ctx => {
-    const b = backend(), snapshot = manager.snapshot(key(ctx)), t = snapshot.turn, pi = manager.backendKind() === "pi";
+    const b = backend(), snapshot = manager.snapshot(key(ctx)), t = snapshot.turn;
+    const ui = backendMessageKeys(manager.backendKind());
     const knowledgeSkills = manager.memoryOptions().knowledgeSkills;
-    await reply(ctx, ct(ctx, pi ? "piStatus" : "status", { version: b.version,
-      connection: ct(ctx, pi ? b.connected ? "piPoolReady" : "piPoolStopped" : b.connected ? "connected" : "disconnected"),
+    await reply(ctx, ct(ctx, ui.status, { version: b.version,
+      connection: ct(ctx, b.connected ? ui.connected : ui.disconnected),
       pid: b.pid ?? ct(ctx, "none"), summary: summary(key(ctx)),
       task: t ? ct(ctx, "taskDetails", { state: ct(ctx, t.canceling ? "canceling" : "running"),
         seconds: Math.max(0, Math.round((Date.now() - t.startedAt) / 1000)), steer: t.steerCount }) : ct(ctx, "idle"),
       approvals: t?.pendingApprovals.size ?? 0, questions: t?.pendingQuestions.size ?? 0,
       context: formatContextUsage(snapshot.contextUsage, manager.locale(key(ctx))) }) + "\n" +
-      (pi ? "" : ct(ctx, "providerStatus", { provider: providerName(key(ctx)) }) +
+      (!manager.backendCapabilities().providerFallback ? "" : ct(ctx, "providerStatus", { provider: providerName(key(ctx)) }) +
         (manager.activeProvider() === "gemini_api" ? "\n" + ct(ctx, "providerBackground") : "") + "\n") +
       ct(ctx, "permissionPolicyStatus", { policy: manager.permissionPolicy() }) + "\n" + topicStatus(ctx) +
       (config.knowledgeRoot ? "\n" + ct(ctx, "knowledgeRoot", { path: config.knowledgeRoot }) : "") +

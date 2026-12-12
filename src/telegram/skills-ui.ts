@@ -6,6 +6,7 @@ import { auditBotSkills, formatSkillAuditReport } from "../bridge/skills/audit.j
 import { readSkillUsage } from "../bridge/skills/usage.js";
 import { listBotSkills, readBotSkill, skillDescription } from "../bridge/skills/skills.js";
 import { parseChatKey } from "./topics.js";
+import { sessionBackend } from "../bridge/state-store.js";
 import type { BridgeEvent } from "../bridge/session/manager.js";
 import { log, redactSecrets } from "../logger.js";
 import { checkAbort, splitText, splitPlainText, renderTables } from "./formatter.js";
@@ -302,7 +303,7 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
         const locale = resolveLocale(ctx.from?.language_code, host.config.locale ?? "auto", host.manager.locale(chatKey));
         if (action[1] === "draft") {
           const snapshot = host.manager.snapshot(chatKey), sessionId = snapshot.state.activeSessionId;
-          if (!sessionId || (snapshot.state.activeSessionBackend ?? "agy") !== host.manager.backendKind() ||
+          if (!sessionId || sessionBackend(snapshot.state) !== host.manager.backendKind() ||
             (snapshot.state.activeSessionProvider ?? "subscription") !== host.manager.activeProvider()) {
             await host.reply(ctx, host.ct(ctx, "skillDraftNoSession")); return;
           }
@@ -371,7 +372,7 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
       const live = () => {
         const { state } = host.manager.snapshot(chatKey);
         return !host.shutdownSignal.aborted && !host.isTopicDeleted(chatKey) && action.expires > Date.now() &&
-          state.activeSessionId === action.sessionId && (state.activeSessionBackend ?? "agy") === host.manager.backendKind() &&
+          state.activeSessionId === action.sessionId && sessionBackend(state) === host.manager.backendKind() &&
           (state.activeSessionProvider ?? "subscription") === host.manager.activeProvider();
       };
       if (!live()) { await ack(host.ct(ctx, "skillNudgeExpired")); return; }

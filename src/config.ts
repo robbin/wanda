@@ -7,6 +7,7 @@ import { isProtectedStatePath, protectedStatePaths, validateInboxPrefixChain } f
 import { UiError, UiErrorCode, type LocalePreference } from "./i18n.js";
 import { registerSecret } from "./logger.js";
 import { inferWandaHome } from "./profiles.js";
+import { AGENT_BACKENDS, DEFAULT_BACKEND, type AgentBackendKind } from "./backend/types.js";
 import type { PermissionPolicy } from "./backend/permission-policy.js";
 
 export { expandPath, canonicalPath, within };
@@ -90,7 +91,7 @@ const envSchema = z.object({
   KNOWLEDGE_INBOX: z.string().trim().default(""),
   STATE_FILE: z.string().default("~/.wanda/state/state.json"),
   ALLOWED_CWD_ROOTS: z.string().default(""),
-  AGENT_BACKEND: z.enum(["agy", "pi"]).default("agy"),
+  AGENT_BACKEND: z.enum(AGENT_BACKENDS).default(DEFAULT_BACKEND),
   PI_BINARY: z.string().trim().min(1).default("pi"),
   PI_MODEL: z.string().trim().default(""),
   PI_THINKING: z.enum(["", "off", "minimal", "low", "medium", "high", "xhigh", "max"]).default(""),
@@ -121,7 +122,7 @@ const brainEnvSchema = envSchema.pick({
 }).extend({ ACP_PROXY_SOURCE: z.string().regex(/^[a-zA-Z0-9._-]{1,32}$/).default("paseo") });
 
 export interface BrainConfig {
-  agentBackend?: "agy" | "pi"; piBinary?: string; piModel?: string; piThinking?: Config["piThinking"];
+  agentBackend?: AgentBackendKind; piBinary?: string; piModel?: string; piThinking?: Config["piThinking"];
   knowledgeRoot?: string;
   knowledgeSkills?: string[];
   knowledgeInbox?: string;
@@ -170,7 +171,7 @@ export function sanitizeChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.P
 
 export interface Config {
   toolLoopGuardEnabled?: boolean; bgTimeoutSeconds?: number;
-  agentBackend?: "agy" | "pi"; piBinary?: string; piModel?: string;
+  agentBackend?: AgentBackendKind; piBinary?: string; piModel?: string;
   piThinking?: "" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   piApprovalMode?: "default" | "accept-edits" | "auto" | "plan";
   permissionPolicy?: PermissionPolicy;

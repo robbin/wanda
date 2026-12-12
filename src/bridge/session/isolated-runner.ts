@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { classifyExecutorFailureForBackend } from "../../backend/quirks.js";
 import {
   BackendRpcError as AcpRpcError, sessionSchema,
-  type AcpConfigOption, type AgentBackendKind, type CompatibleAgentBackend,
+  type AcpConfigOption, type BackendCapabilities, type CompatibleAgentBackend,
 } from "../../backend/types.js";
 import { UiError, UiErrorCode, type CardStatus } from "../../i18n.js";
 import { log, redactSecrets, redactStreamingSecrets } from "../../logger.js";
@@ -56,7 +56,7 @@ export interface IsolatedRunnerHost {
   subscriptionClient: CompatibleAgentBackend;
   client(): CompatibleAgentBackend;
   provider(): FrontendProvider;
-  backendKind(): AgentBackendKind;
+  backendCapabilities(): Readonly<BackendCapabilities>;
   isFrontendClient(client: CompatibleAgentBackend): boolean;
   isStopping(): boolean;
   isSwitching(): boolean;
@@ -260,7 +260,7 @@ export class IsolatedRunner {
         }).catch(() => log("tool_loop_hint_skipped"));
         else void client.prompt(sessionId, toolLoopHint(action), rpcOptions).promise.catch(() => log("tool_loop_hint_skipped"));
       } catch { log("tool_loop_hint_skipped"); }
-    }, autoApprovePermissions: !side && (options.mode === "full" || (this.host.backendKind() === "pi" && approvalMode === "auto")), text: "",
+    }, autoApprovePermissions: !side && (options.mode === "full" || (this.host.backendCapabilities().autoApproveIsolatedAutoMode && approvalMode === "auto")), text: "",
       maxOutputChars: options.maxOutputChars ?? MAX_TURN_TEXT_CHARS, textTruncated: false, abort: (reason, kind) => abort(reason, kind) };
     const abort = (reason: "timeout" | "cancelled" | "error", kind?: IsolatedTaskResult["errorKind"]) => {
       if (aborted) return;
@@ -330,7 +330,7 @@ export class IsolatedRunner {
         check();
         if (result.stopReason === "cancelled") abort("cancelled");
         else if (result.stopReason === "end_turn") {
-          const failure = classifyExecutorFailureForBackend(client.capabilities?.kind, run.text);
+          const failure = classifyExecutorFailureForBackend(client.capabilities, run.text);
           if (failure) { status = "error"; errorKind = failure; }
         }
       } catch (error) { failed(error); } // Also contain late failures after interruption wins the race; never expose their bodies.

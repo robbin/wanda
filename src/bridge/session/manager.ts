@@ -7,7 +7,7 @@ export const MEMORY_FLUSH_PROMPT = "[Memory Flush] Before compaction, review thi
 import { basename } from "node:path";
 import { parentChatKey, parseChatKey } from "../chat-key.js";
 import {
-  AGY_CAPABILITIES, BackendRpcError as AcpRpcError,
+  capabilitiesFor, BackendRpcError as AcpRpcError,
   type AcpConfigOption, type AgentBackendKind, type CompactResult, type CompatibleAgentBackend,
   type PromptContentBlock, type PromptResult,
   type RpcId, type SessionInfo, type SessionUpdate, type SessionUsageStats,
@@ -16,7 +16,7 @@ import type { PermissionPolicy } from "../../backend/permission-policy.js";
 import { Watch } from "./watch.js";
 import { validateCwd, type Config } from "../../config.js";
 import { redact, log } from "../../logger.js";
-import { StateStore, type FrontendProvider } from "../state-store.js";
+import { sessionBackend, StateStore, type FrontendProvider } from "../state-store.js";
 import { buildHandoff } from "./handoff.js";
 import { TurnTracker, turnText, rawTurnText, type ActiveTurn } from "./turn-tracker.js";
 import { t, UiError, UiErrorCode, documentPrompt, resolveLocale, type Locale, type CardStatus } from "../../i18n.js";
@@ -76,7 +76,7 @@ export class SessionManager {
   private background(id: string): BackgroundTaskTracker | undefined {
     let tasks = this.backgroundTasks.get(id);
     if (!tasks) {
-      tasks = createBackgroundTaskTracker(this.backendKind());
+      tasks = createBackgroundTaskTracker(this.backendCapabilities());
       if (tasks) this.backgroundTasks.set(id, tasks);
     }
     return tasks;
@@ -130,8 +130,8 @@ export class SessionManager {
     try { await client.dispose(); } finally { this.apiClient = undefined; }
   }
   activeProvider(): FrontendProvider { return this.provider; }
-  backendKind(): AgentBackendKind { return (this.subscriptionClient.capabilities ?? AGY_CAPABILITIES).kind; }
-  backendCapabilities() { return this.subscriptionClient.capabilities ?? AGY_CAPABILITIES; }
+  backendKind(): AgentBackendKind { return this.backendCapabilities().kind; }
+  backendCapabilities() { return capabilitiesFor(this.subscriptionClient.capabilities); }
   permissionPolicy(): PermissionPolicy { return this.config.permissionPolicy ?? "relaxed"; }
   constructor(readonly subscriptionClient: CompatibleAgentBackend, private store: StateStore,
     private config: Pick<Config, "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "wandaHome" | "sharedContextEnabled" | "rosterEnabled" | "locale" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "skillNudgeMinTools" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "permissionPolicy">> & RecoveryOptions & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number },
@@ -169,22 +169,14 @@ export class SessionManager {
     this.watch = new Watch({ cancelTimeoutMs: config.cancelTimeoutMs, quietNoticeMs: config.quietNoticeMs,
       stallTimeoutMs: config.stallRecoveryEnabled === true ? config.stallTimeoutMs ?? 300_000 : 0,
       onStall: id => { const match = this.findSession(id); if (match) this.recovery.stall(match[0], id); },
-      onTimeout: id => {
-        if (this.backendKind() === "pi") {
-          this.backendDisconnected(this.client, "cancel_timeout", id);
-          void this.client.closeSession(id).catch(() => {});
-        } else {
-          for (const [key, r] of this.runtimes) this.recovery.invalidate(key, r.state.activeSessionId, true);
-          void this.client.forceReset("cancel_timeout").catch(() => {});
-        }
-      },
+      onTimeout: id => this.resetAfterCancel(id, "cancel_timeout"),
       onQuiet: id => { const match = this.findSession(id); if (match) this.emit({ kind: "notice", chatKey: match[0],
         code: config.stallRecoveryEnabled === true ? "quietRecoveryNotice" : "quietNotice" }); },
     });
     this.watch.start();
     this.interactions = new InteractionCoordinator({
       client: () => this.client,
-      backendKind: () => this.backendKind(),
+      backendCapabilities: () => this.backendCapabilities(),
       permissionPolicy: () => this.permissionPolicy(),
       config: () => this.config,
       runtime: chatKey => this.runtime(chatKey),
@@ -205,7 +197,7 @@ export class SessionManager {
       subscriptionClient,
       client: () => this.client,
       provider: () => this.provider,
-      backendKind: () => this.backendKind(),
+      backendCapabilities: () => this.backendCapabilities(),
       isFrontendClient: client => this.isFrontendClient(client),
       isStopping: () => this.stopping,
       isSwitching: () => !!this.switching,
@@ -246,7 +238,7 @@ export class SessionManager {
       config: () => this.config,
       client: () => this.client,
       provider: () => this.provider,
-      backendKind: () => this.backendKind(),
+      backendCapabilities: () => this.backendCapabilities(),
       isStopping: () => this.stopping,
       isSwitching: () => !!this.switching,
       hasIsolatedRun: (client, sessionId) => !!this.isolatedRun(client, sessionId),
@@ -286,12 +278,12 @@ export class SessionManager {
     if (r) r.idleMs = 0;
   }
   private ownsSession(r: Runtime): boolean {
-    return (r.state.activeSessionBackend ?? "agy") === this.backendKind() &&
+    return sessionBackend(r.state) === this.backendKind() &&
       (r.state.activeSessionProvider ?? "subscription") === this.provider;
   }
   private canHibernate(chatKey: string, r: Runtime): boolean {
     return !this.stopping && !this.switching && r.loaded && !!r.state.activeSessionId && this.ownsSession(r) &&
-      !(this.backendKind() === "agy" && this.backgroundTasks.get(r.state.activeSessionId)?.counts().transport) &&
+      !(this.backendCapabilities().backgroundTaskTransport && this.backgroundTasks.get(r.state.activeSessionId)?.counts().transport) &&
       !r.queueDrain && !(r.taskQueue.length && !r.queuePaused) && !r.tracker.activeTurn && !r.compactFlushPending && !r.instructionsInFlight && !this.asyncOutput.hasPending(chatKey) && !this.recovery.isActive(chatKey) &&
       !this.interactions.hasForegroundPending(chatKey);
   }
@@ -360,7 +352,7 @@ export class SessionManager {
   private attachClient(client: CompatibleAgentBackend): void {
     this.clientSubscriptions.set(client, [
       client.onSessionUpdate((id, update) => {
-        if (this.stopping || isRelayedToolUpdateForBackend(client.capabilities?.kind, update)) return;
+        if (this.stopping || isRelayedToolUpdateForBackend(client.capabilities, update)) return;
         const isolated = this.isolatedRun(client, id);
         const match = client === this.client && !isolated ? this.findSession(id) : undefined;
         if (!match) {
@@ -631,7 +623,7 @@ export class SessionManager {
     return [...this.runtimes].find(([, r]) => r.loaded && r.state.activeSessionId === id);
   }
   private busy(r: Runtime): boolean {
-    return !!((this.backendKind() === "agy" && r.state.activeSessionId && this.backgroundTasks.get(r.state.activeSessionId)?.size) || r.tracker.activeTurn?.activeToolsOverflow || r.tracker.activeTurn?.activeTools.size || r.tracker.activeTurn?.pendingApprovals.size || r.tracker.activeTurn?.pendingQuestions.size);
+    return !!((this.backendCapabilities().backgroundTaskTransport && r.state.activeSessionId && this.backgroundTasks.get(r.state.activeSessionId)?.size) || r.tracker.activeTurn?.activeToolsOverflow || r.tracker.activeTurn?.activeTools.size || r.tracker.activeTurn?.pendingApprovals.size || r.tracker.activeTurn?.pendingQuestions.size);
   }
   private recoveryRuntime(chatKey: string, id: string): Runtime | undefined {
     const r = this.runtimes.get(chatKey);
@@ -885,7 +877,7 @@ export class SessionManager {
       // Do not let a late response from a reset/closed turn repopulate usage.
       if (r.tracker.activeTurn === turn && result.usage !== undefined) r.lastTurnUsage = result.usage;
       const failure = r.tracker.activeTurn === turn && result.stopReason === "end_turn"
-        ? classifyExecutorFailureForBackend(this.backendKind(), rawTurnText(turn)) : undefined;
+        ? classifyExecutorFailureForBackend(this.backendCapabilities(), rawTurnText(turn)) : undefined;
       if (failure === "rate_limited") turn.failureKind = "rate_limited";
       r.tracker.settle(rpcId, failure !== undefined, result.stopReason === "cancelled");
     }, error => {
@@ -1041,6 +1033,17 @@ export class SessionManager {
     const r = this.runtimes.get(chatKey); if (r) this.pauseQueue(chatKey, r);
     return this.control(chatKey, () => this.cancelRuntime(chatKey, this.runtime(chatKey), "user"));
   }
+  private resetAfterCancel(sessionId: string, reason: "cancel_timeout" | "cancel_failed"): void {
+    if (this.backendCapabilities().cancelResetScope === "session") {
+      this.backendDisconnected(this.client, reason, sessionId);
+      void this.client.closeSession(sessionId).catch(() => {});
+      return;
+    }
+    if (reason === "cancel_timeout") {
+      for (const [key, r] of this.runtimes) this.recovery.invalidate(key, r.state.activeSessionId, true);
+    }
+    void this.client.forceReset(reason).catch(() => {});
+  }
   private async cancelRuntime(chatKey: string, r: Runtime, source?: "user" | "recovery"): Promise<boolean> {
     const turn = r.tracker.activeTurn;
     if (!turn) return false;
@@ -1050,12 +1053,7 @@ export class SessionManager {
     this.watch.cancel(turn.sessionId); // Arm before attempting a potentially backpressured write.
     this.invalidateApprovals(chatKey, { code: "cancelled" });
     this.invalidateQuestions(chatKey, { code: "cancelled" });
-    void this.client.cancel(turn.sessionId).catch(() => {
-      if (this.backendKind() === "pi") {
-        this.backendDisconnected(this.client, "cancel_failed", turn.sessionId);
-        void this.client.closeSession(turn.sessionId).catch(() => {});
-      } else void this.client.forceReset("cancel_failed").catch(() => {});
-    });
+    void this.client.cancel(turn.sessionId).catch(() => this.resetAfterCancel(turn.sessionId, "cancel_failed"));
     await r.tracker.done;
     return true;
   }

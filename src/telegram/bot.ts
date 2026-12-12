@@ -22,7 +22,7 @@ import { redactTelegramText } from "./provider-actions.js";
 import { AttachmentError, downloadAttachment, imagePrompt, IMAGE_MIME_TYPES, MAX_INLINE_IMAGE_BYTES, type AttachmentSource } from "./attachments.js";
 import { InboundBatcher, type InboundEntry } from "./inbound-batcher.js";
 import { applyMessageContext, extractMessageContext, hasForwardOrigin } from "./context.js";
-import { commands, t, resolveLocale, UiError, formatUiError, skillUsePrompt, type MessageKey } from "../i18n.js";
+import { backendMessageKeys, commands, t, resolveLocale, UiError, formatUiError, skillUsePrompt, type MessageKey } from "../i18n.js";
 import { DeletedTopicError, MAX_OUTPUT_QUEUE_PER_CHAT, MAX_PENDING_DELIVERIES, type SkillFlight, type TelegramBotConfig, type TelegramUiHost } from "./ui-host.js";
 import { createBusyUi } from "./busy-ui.js";
 import { createReviewUi } from "./review-ui.js";
@@ -195,9 +195,9 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   };
   const sendPlainChunks = (chatKey: string, text: string, keyboard?: InlineKeyboard, signal?: AbortSignal) => sendChunks(chatKey, text, keyboard, splitPlainText, signal);
   const reply = (ctx: Context, text: string, keyboard?: InlineKeyboard) => sendChunks(key(ctx), text, keyboard);
-  const genericErrorKey = () => manager.backendKind() === "pi" ? "piGenericError" as const : "genericError" as const;
-  const noticeKey = (code: MessageKey): MessageKey => manager.backendKind() !== "pi" ? code
-    : code === "authNotice" ? "piAuthNotice" : code === "resetNotice" ? "piResetNotice" : code;
+  const genericErrorKey = () => backendMessageKeys(manager.backendKind()).genericError;
+  const noticeKey = (code: MessageKey): MessageKey => code === "authNotice" || code === "resetNotice"
+    ? backendMessageKeys(manager.backendKind())[code] : code;
   const safe = (handler: (ctx: Context) => Promise<unknown>) => async (ctx: Context) => {
     try { await handler(ctx); }
     catch (error) {

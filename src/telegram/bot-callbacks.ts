@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { MEMORY_FILENAME } from "../bridge/memory/memory.js";
-import type { FrontendProvider } from "../bridge/state-store.js";
+import { sessionBackend, type FrontendProvider } from "../bridge/state-store.js";
 import { memoryConsolidationPrompt } from "../i18n.js";
 import { log } from "../logger.js";
 import type { BotMemoryAction, BotMenu, BotSessionMenu } from "./bot-events.js";
@@ -76,7 +76,7 @@ export function registerBotCallbacks(deps: BotCallbacksDeps): void {
       const token = memory[1]!, action = memoryActions.get(token), messageId = ctx.callbackQuery!.message?.message_id;
       const snapshot = manager.snapshot(chatKey);
       if (!action || action.chatKey !== chatKey || action.messageId !== messageId || action.expires <= Date.now() ||
-        (snapshot.state.activeSessionBackend ?? "agy") !== manager.backendKind() ||
+        sessionBackend(snapshot.state) !== manager.backendKind() ||
         (snapshot.state.activeSessionProvider ?? "subscription") !== manager.activeProvider() ||
         action.sessionId !== snapshot.state.activeSessionId || shutdownSignal.aborted || isTopicDeleted(chatKey)) {
         // A forged cross-topic/message callback must never remove the valid card's button.

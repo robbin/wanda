@@ -1,3 +1,5 @@
+import { DEFAULT_BACKEND, type AgentBackendKind } from "./backend/types.js";
+
 export type Locale = "zh" | "en";
 export type LocalePreference = "auto" | Locale;
 export function resolveLocale(languageCode?: string, preference: LocalePreference = "auto", fallback: Locale = "en"): Locale {
@@ -764,10 +766,24 @@ export function localizeRedactions(value: string, locale: Locale): string {
   return value.replace(/\[(URL|credential|sensitive field|sensitive argument) hidden\]/g,
     (_, marker: keyof typeof keys) => t(locale, keys[marker]));
 }
-export function formatUiError(code: UiErrorCode | AttachmentErrorCode, locale: Locale, backend: "agy" | "pi" = "agy"): string {
+type BackendMessages = Record<"genericError" | "authNotice" | "resetNotice" | "status" | "connected" | "disconnected" | "providerUnsupported", MessageKey>;
+const backendMessages = {
+  agy: {
+    genericError: "genericError", authNotice: "authNotice", resetNotice: "resetNotice",
+    status: "status", connected: "connected", disconnected: "disconnected", providerUnsupported: "providerUnavailable",
+  },
+  pi: {
+    genericError: "piGenericError", authNotice: "piAuthNotice", resetNotice: "piResetNotice",
+    status: "piStatus", connected: "piPoolReady", disconnected: "piPoolStopped", providerUnsupported: "piProviderUnsupported",
+  },
+} as const satisfies Record<AgentBackendKind, BackendMessages>;
+
+export function backendMessageKeys(kind: AgentBackendKind) { return backendMessages[kind]; }
+
+export function formatUiError(code: UiErrorCode | AttachmentErrorCode, locale: Locale, backend: AgentBackendKind = DEFAULT_BACKEND): string {
   // Runtime guard: even a malformed/spoofed local error must never echo its payload.
   const allowed = [...Object.values(UiErrorCode), "attachmentTooLarge", "attachmentDownloadFailed"];
-  return t(locale, allowed.includes(code) ? code : backend === "pi" ? "piGenericError" : "genericError");
+  return t(locale, allowed.includes(code) ? code : backendMessageKeys(backend).genericError);
 }
 export function formatCardStatus(status: CardStatus | undefined, kind: "approval" | "question", locale: Locale): string {
   if (!status) return t(locale, "operationExpired");

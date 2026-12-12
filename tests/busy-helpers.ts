@@ -4,9 +4,10 @@ import { resolve } from "node:path";
 import { temp } from "./helpers.js";
 import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
-import { AGY_CAPABILITIES, PI_CAPABILITIES, type CompatibleAgentBackend } from "../src/backend/types.js";
+import { capabilitiesFor, type AgentBackendKind, type BackendCapabilities, type CompatibleAgentBackend } from "../src/backend/types.js";
 import type { PermissionRequest, PromptResult, SessionUpdate } from "../src/backend/types.js";
-export function busySetup(t: TestContext, kind: "agy" | "pi" = "agy") {
+export function busySetup(t: TestContext, backend: AgentBackendKind | BackendCapabilities | "legacy" = "agy") {
+  const capabilities = backend === "legacy" ? undefined : capabilitiesFor(backend);
   const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json"); mkdirSync(cwd);
   const events: BridgeEvent[] = [], closed: string[] = [], cancelled: string[] = [], compacts: string[] = [], steers: string[] = [];
   const permissions: unknown[] = [], sessions: Array<{ id: string; options: unknown }> = [];
@@ -14,7 +15,7 @@ export function busySetup(t: TestContext, kind: "agy" | "pi" = "agy") {
   const disconnects: Array<(reason: string, id?: string) => void> = [];
   const prompts: Array<{ id: string; text: string; resolve(r: PromptResult): void; reject(e: unknown): void }> = [];
   const client: CompatibleAgentBackend = {
-    capabilities: kind === "pi" ? PI_CAPABILITIES : AGY_CAPABILITIES,
+    ...(capabilities ? { capabilities } : {}),
     ensureConnected: async () => {}, newSession: async (_cwd, options) => {
       const id = `s${sessions.length + 1}`; sessions.push({ id, options }); return { sessionId: id, configOptions: [] };
     }, resumeSession: async id => ({ sessionId: id, configOptions: [] }),
@@ -22,7 +23,7 @@ export function busySetup(t: TestContext, kind: "agy" | "pi" = "agy") {
     prompt: (id, content, options) => {
       const promise = new Promise<PromptResult>((resolve, reject) => prompts.push({ id, text: String(content), resolve, reject }));
       options?.onSent?.(); return { rpcId: prompts.length, promise };
-    }, ...(kind === "pi" ? {
+    }, ...(capabilities?.kind === "pi" ? {
       steer: async (_id: string, text: unknown) => { steers.push(String(text)); return { status: "delivered" as const, disposition: "queued" as const }; },
       compact: async (_id: string, instructions?: string) => { compacts.push(instructions ?? ""); return { tokensBefore: 100 }; },
     } : {}),

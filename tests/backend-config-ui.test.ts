@@ -79,6 +79,18 @@ for (const locale of ["en", "zh"] as const) test("Telegram compact routes native
   assert.match(text, locale === "zh" ? /已压缩/ : /Context compacted/); assert.match(text, /1200.*200/); assert.doesNotMatch(text, /full summary/);
   assert.equal(h.launches(), 0);
 });
+test("Telegram honors usage and fallback capabilities independently of backend branding", async t => {
+  const h = mockTelegram(t, { queryUsage: async () => assert.fail("must not query agy") }, "phase2", { locale: "en" });
+  const caps = h.manager.backendCapabilities();
+  t.mock.method(h.manager, "backendCapabilities", () => ({ ...caps, usageQuery: "none" as const, providerFallback: false }));
+  const lastText = () => String(h.calls.findLast(c => c.method === "sendMessage")?.payload.text);
+  await h.message("/usage");
+  assert.equal(lastText(), text("en", "notProvided"));
+  await h.message("/status");
+  assert.match(lastText(), /Backend: agy/);
+  assert.doesNotMatch(lastText(), /Frontend provider:/);
+  assert.equal(h.launches(), 0);
+});
 test("Pi UI queries active-session usage only, allows review and refuses agy provider fallback", async t => {
   const root = temp(t), review = new ReviewService({ defaultCwd: root, allowedRoots: [root], stateFile: resolve(root, "state/state.json") });
   const run = t.mock.method(review, "run", async () => ({ kind: "ok" as const, noNew: true }));

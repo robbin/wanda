@@ -13,8 +13,8 @@ import {
 } from "../bridge/skills/skills.js";
 import { loadSharedUserProfile } from "../bridge/shared-context.js";
 import { KNOWLEDGE_RG_PATHS, validateInboxPrefixChain } from "../bridge/knowledge/fs.js";
-import { checkAgyVersion } from "../index.js";
-import { checkPiVersion } from "../backend/pi/version.js";
+import { backendCli } from "../backend/registry.js";
+import { capabilitiesFor, DEFAULT_BACKEND, isAgentBackendKind } from "../backend/types.js";
 import { validateGeminiApiProfile } from "../backend/agy/gemini-profile.js";
 import { guardProfileDirectory, inspectServiceEnvBinding, readProfileEnv, requireProfile, type ProfileLayout } from "../profiles.js";
 
@@ -476,11 +476,12 @@ export async function runService(args: string[], deps = createDependencies()): P
       let c: Config | undefined;
       try { c = config(); report("OK", "Configuration and STATE_FILE / DEFAULT_CWD isolation"); }
       catch { report("FAIL", "Configuration or STATE_FILE / DEFAULT_CWD isolation invalid (values suppressed)"); }
-      const pi = c ? c.agentBackend === "pi" : parsed?.AGENT_BACKEND === "pi";
-      if (pi) {
+      const rawBackend = c ? c.agentBackend : parsed?.AGENT_BACKEND;
+      const engine = isAgentBackendKind(rawBackend) ? rawBackend : DEFAULT_BACKEND;
+      if (!capabilitiesFor(engine).providerFallback) {
         report("OK", parsed?.GEMINI_FALLBACK_API_KEY?.trim()
-          ? "Gemini API fallback: ignored on pi backend"
-          : "Gemini API fallback: not applicable on pi backend");
+          ? `Gemini API fallback: ignored on ${engine} backend`
+          : `Gemini API fallback: not applicable on ${engine} backend`);
       } else if (parsed?.GEMINI_FALLBACK_API_KEY?.trim()) {
         report("OK", "Gemini API fallback: configured");
         try {
@@ -608,12 +609,12 @@ export async function runService(args: string[], deps = createDependencies()): P
           }
         }
       }
-      const engine = pi ? "pi" : "agy", minimum = pi ? "1.8.0" : "1.5.15";
-      const binary = pi ? (c?.piBinary ?? (parsed?.PI_BINARY?.trim() || "pi")) : (c?.agyBinary ?? (parsed?.AGY_BINARY || "agy"));
-      if (o.dryRun) output.push(pi ? "Check: pi --version (>= 1.8.0; deferred in doctor dry-run)" : "Check: agy --version (deferred in doctor dry-run)");
+      const cli = backendCli[engine], { minimum } = cli;
+      const binary = cli.binary(c, parsed);
+      if (o.dryRun) output.push(cli.doctorDryRun);
       else {
         try {
-          await (pi ? checkPiVersion : checkAgyVersion)(binary, async binary => {
+          await cli.checkVersion(binary, async binary => {
             clean(binary);
             const executable = binary.includes("/") ? resolve(deps.repoRoot, binary) : binary;
             const result = call(executable, ["--version"]);

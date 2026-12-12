@@ -2,7 +2,7 @@ import { mkdirSync, chmodSync, readFileSync, writeFileSync, renameSync, lstatSyn
 import { dirname } from "node:path";
 import { z } from "zod";
 import type { Locale } from "../i18n.js";
-import type { AgentBackendKind } from "../backend/types.js";
+import { AGENT_BACKENDS, type AgentBackendKind } from "../backend/types.js";
 import { redactSecrets } from "../logger.js";
 export type FrontendProvider = "subscription" | "gemini_api";
 const providerSchema = z.enum(["subscription", "gemini_api"]);
@@ -14,9 +14,13 @@ export interface ChatState {
   apiPreferredModel?: string; apiPreferredEffort?: string;
   preferredModel?: string; preferredEffort?: string; preferredMode?: string; updatedAt: string;
 }
+/** Untagged v1 sessions belong to agy, regardless of the configured default. Never rewrite them on read. */
+export function sessionBackend(state: ChatState): AgentBackendKind {
+  return state.activeSessionBackend ?? "agy";
+}
 export interface PersistedState { version: 1; activeProvider?: FrontendProvider; chats: Record<string, ChatState> }
 const chatSchema = z.object({
-  activeSessionBackend: z.enum(["agy", "pi"]).optional(),
+  activeSessionBackend: z.enum(AGENT_BACKENDS).optional(),
   locale: z.enum(["zh", "en"]).optional(),
   sessionInstructionsPending: z.boolean().optional(),
   activeSessionProvider: providerSchema.optional(),

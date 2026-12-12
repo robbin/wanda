@@ -10,6 +10,7 @@ import {
   operationHasUnsafeControl, preservesTopicFrontmatter, promptFor, proposalId, reviewWarnings,
   type ExpiredMemoryEntry, type ProposalOperation, type ReviewWarningSource, type UnlockedReviewTopic,
 } from "./anti-entropy.js";
+import { DEFAULT_BACKEND, type AgentBackendKind } from "../../backend/types.js";
 import type { BrainConfig } from "../../config.js";
 
 export {
@@ -82,6 +83,13 @@ export interface ReviewOptions extends MemoryOptions, Pick<BrainConfig, "agentBa
 }
 export interface ReviewModelInput { prompt: string; events: ReviewEvent[]; context: ReviewEvent[] }
 export type ReviewModel = (input: ReviewModelInput, signal: AbortSignal) => Promise<unknown>;
+type ReviewRunner = (options: ReviewOptions, env: NodeJS.ProcessEnv | undefined, prompt: string, signal: AbortSignal) => Promise<unknown>;
+const reviewRunners: Record<AgentBackendKind, ReviewRunner> = {
+  agy: (options, env, prompt, signal) => runReviewModel(options.agyBinary ?? "agy", prompt, signal, { env }),
+  pi: (options, env, prompt, signal) => runPiReviewModel(options.piBinary ?? "pi", prompt, signal, {
+    env, model: options.piModel, thinking: options.piThinking,
+  }),
+};
 export type ReviewBatchItem = { proposalId: string; digest: string };
 export type ReviewResult = { kind: "error"; error: string; message: string; readOnly?: boolean;
   failedIndex?: number; failedProposalId?: string } | {
@@ -430,11 +438,10 @@ export class ReviewService {
       let output: unknown;
       try {
         // The production runner must finish group cleanup before resolving/rejecting.
-        output = await (this.dependencies.model ?? ((input, s) => this.options.agentBackend === "pi"
-          ? runPiReviewModel(this.options.piBinary ?? "pi", input.prompt, s, {
-            env: this.dependencies.env, model: this.options.piModel, thinking: this.options.piThinking,
-          })
-          : runReviewModel(this.options.agyBinary ?? "agy", input.prompt, s, { env: this.dependencies.env })))({ prompt, events, context }, combined);
+        const { model, env } = this.dependencies;
+        output = model
+          ? await model({ prompt, events, context }, combined)
+          : await reviewRunners[this.options.agentBackend ?? DEFAULT_BACKEND](this.options, env, prompt, combined);
       } catch { reviewFail(timeout.aborted ? "timeout" : signal?.aborted ? "cancelled" : "model_failed"); }
       if (combined.aborted) reviewFail(timeout.aborted ? "timeout" : "cancelled");
       let candidates: z.infer<typeof candidateSchema>[];

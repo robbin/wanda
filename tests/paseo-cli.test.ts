@@ -157,6 +157,40 @@ test("wanda paseo sync --all uses BPA plugin mode when enabled, wanda-<bot> for 
   );
 });
 
+test("Paseo status distinguishes backend drift from alternate proxy modes and requires exact hook ownership", async t => {
+  const command = ["/usr/local/bin/wanda", "-p", "karen", "acp-proxy", "acp", "--disable-telemetry", "--process-per-session"];
+  const { home, wandaHome, paseoHome, appRoot } = setupSandbox(t, {
+    pluginsEnabled: true, plugins: { "better-paseo-antigravity": { enabled: true } },
+    agents: { providers: {
+      "old-karen": { extends: "acp", command },
+      "wanda-karen": { extends: "other" },
+      "old-loki": { extends: "acp", command: command.map(arg => arg === "karen" ? "loki" : arg) },
+    } },
+  });
+  const map = join(wandaHome, "paseo-providers.json");
+  writeFileSync(map, JSON.stringify({ providers: { "wanda-karen": { profile: "karen" } } }), { mode: 0o600 });
+  const config = join(paseoHome, "config.json"), before = [readFileSync(config), readFileSync(map)];
+  const output: string[] = [];
+  const ctx = { home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
+    wandaBinary: command[0]!, stdout: (line: string) => output.push(line), stderr: (line: string) => output.push(line) };
+  assert.equal(await runCli(["paseo", "status", "--all", "--json"], ctx), 0);
+  const status = JSON.parse(output.join("\n"));
+  assert.deepEqual(status.bots[1], {
+    profile: "karen", backend: "pi", expectedProviderId: "wanda-karen", expectedMode: "pi",
+    configuredProviderId: "old-karen", configuredMode: "acp", status: "backend_mismatch",
+    brainMapped: false, note: "Configured as acp, but bot backend is pi.",
+  });
+  assert.deepEqual(status.bots[2], {
+    profile: "loki", backend: "agy", expectedProviderId: "old-loki", expectedMode: "acp",
+    configuredProviderId: "old-loki", configuredMode: "acp", status: "synced",
+  });
+  assert.deepEqual(status.nextSteps, ["Install and enable paseo-wanda-brain in Paseo so Pi bots receive shared-brain hooks."]);
+  output.length = 0;
+  assert.equal(await runCli(["-p", "karen", "paseo", "sync", "--json"], ctx), 1);
+  assert.match(output.join("\n"), /Refusing to overwrite existing non-Wanda or differently bound Paseo provider/);
+  assert.deepEqual([readFileSync(config), readFileSync(map)], before);
+});
+
 test("non-Wanda executables with acp-proxy args are never taken over or deleted; manual Pi providers are unmapped without deletion (B1)", async (t) => {
   const { home, wandaHome, paseoHome, appRoot } = setupSandbox(t, {
     version: 1,
