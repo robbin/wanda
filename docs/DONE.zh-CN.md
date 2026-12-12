@@ -196,7 +196,8 @@
   - [x] 新增 `versions.json` 版本清单并在 `wanda --version`、`wanda doctor`、Telegram `/status` 与启动日志中展示校验后的版本号；`wanda doctor` 增补 Telegram Bot API 连通性检查。
 - [x] 原生 Claude Code 后端集成（`AGENT_BACKEND=claude`，v2.0.0）
   - [x] 基于原生 `claude -p --input-format/output-format stream-json` 协议接入 Claude Code，保持零 LLM SDK 依赖；覆盖流式对话、分级作用域审批、受限 transcript 读取与脱敏、Brain MCP 挂载、仅限 Bot 归属回执的会话恢复、非插话回合处理、无工具隔离 `/review` 及 Paseo 集成与双语文档。
-- [x] 移动端微交互打磨第一批：Telegram 相册交付、可选回复元数据底栏（`/footer`）与 `/cwd` 工作区书签切换
+- [x] 移动端微交互打磨：Telegram 相册交付、可选回复元数据底栏（`/footer`）、`/cwd` 工作区书签与失败快捷恢复按钮
   - [x] Telegram Media Group 相册交付：沿用既有 `[[send-file: ...]]` 语法，连续 2–10 张外发图片自动打包为相册发送，支持 45 MiB multipart 预算（计入文件名与 JSON 转义后 caption 开销）自动拆组、图文音文档严格保序，以及 400 逐张降级（坏图保真回退为文档，好图仍发图片）。
   - [x] 可选回复元数据底栏（`/footer`）：支持全局默认开关 `REPLY_FOOTER_ENABLED`（默认 `false`）与会话／话题级零 token 切换 `/footer [on|off|status]`（子话题继承，保持 `state.json` version 1）；在 `turn-end` 同步快照耗时、当前模型与思考强度及上下文占用百分比，仅在成功完成的主对话回复末尾以安全转义的 HTML 斜体展示，不写入 `history/` 归档。
   - [x] 常用工作区书签切换（`/cwd` 内联按钮）：支持自动内置书签（Bot 默认目录与可选知识库目录）及可选 `.env` 配置 `CWD_BOOKMARKS`（最多 20 项，双检原始与真实路径的敏感／状态隔离与白名单，非法项跳过并脱敏告警、不阻断启动，`sanitizeChildEnv` 自动剥离）；无参数 `/cwd` 保持既有正文不变并附带一次性整卡消费的 10 分钟内联按钮，运行时复核目标防软链接替换并顺手补齐 `setCwd` 保存失败回滚。
+  - [x] 失败快捷恢复按钮：四后端（`agy`／`pi`／`codex`／`claude`）显式区分主人主动 `/cancel`、安全熔断与上游静默中断；新增独立副作用分类器 `src/backend/replay-risk.ts` 与有界失败输入缓存 `src/bridge/session/failed-inputs.ts`（15 分钟 TTL、64 条、单条 10 MiB、全局 32 MiB）；通过单一受保护事务 `retryFailed` 与统一合并恢复卡片 `src/telegram/retry-ui.ts` 提供一次性「重新发送」（含副作用风险警告）与两阶段「切换模型后重试」，并与现有 429 Gemini API 切换卡片共享消费域、严守既有跨 provider 重跑红线。
