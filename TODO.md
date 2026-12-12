@@ -12,7 +12,6 @@ Focusing on everyday mobile ergonomics, knowledge vault ergonomics, explicit pri
 
 - [ ] Mobile micro-interaction polish
   - Quick failure recovery buttons: on upstream 503/429 or unexpected aborts, clearly distinguish user-initiated `/cancel` from silent upstream aborts; never silently auto-replay—render context-bound, single-use, expiring "Resend" and "Switch model & retry" buttons, with an explicit duplicate-execution warning whenever the turn already observed side effects (file writes, shell commands).
-  - Workspace directory bookmarks: configure frequently used directories so `/cwd` offers inline buttons for one-tap switching on mobile without typing long paths.
 - [ ] Knowledge vault ergonomics (multimodal quick capture & batch-cleanup undo safety net)
   - Multimodal `/note` & `knowledge_capture`: preserve the zero-token capture path while accepting images, PDFs, and common attachments from Telegram, storing them under the inbox `assets/` subdirectory and writing a linked Markdown note card with source metadata.
   - Lightweight undo safety net for batch vault cleanup: when `<KNOWLEDGE_ROOT>` is a Git repository, offer lightweight pre-cleanup snapshot reminders or quick restore hooks before large renames or inbox triage, with zero intrusion on non-Git vaults.
