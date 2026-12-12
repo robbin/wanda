@@ -644,14 +644,14 @@ export function checkBuiltinSkillManager(options: SkillOptions): BuiltinSkillMan
   const digest = createHash("sha256").update(result.text).digest("hex");
   return { kind: LEGACY_BUILTIN_SKILL_MANAGER_HASHES.has(digest) ? "outdated" : "custom" };
 }
-export function buildCrossCwdSkillIndex(options: SkillOptions, sessionCwd?: string): string {
+export function buildCrossCwdSkillIndex(options: SkillOptions, sessionCwd?: string, includeLocal = false): string {
   try {
     if (!sessionCwd) return "";
     const cwd = canonicalPath(sessionCwd);
     const hasShared = !!sharedSkillsLayout(options);
-    if (!options.knowledgeRoot && !hasShared && cwd === canonicalPath(options.defaultCwd)) return "";
+    if (!includeLocal && !options.knowledgeRoot && !hasShared && cwd === canonicalPath(options.defaultCwd)) return "";
     const { skills, truncatedList } = discoverSkills(options);
-    const usable = skills.filter(skill => !skill.skipped && (
+    const usable = skills.filter(skill => !skill.skipped && (includeLocal ? !skill.invalidFrontmatter && !skill.nameMismatch :
       skill.source === "shared" ||
       cwd !== canonicalPath(skill.source === "knowledge" ? options.knowledgeRoot! : options.defaultCwd)
     ));

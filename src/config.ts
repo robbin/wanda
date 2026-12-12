@@ -92,6 +92,10 @@ const envSchema = z.object({
   STATE_FILE: z.string().default("~/.wanda/state/state.json"),
   ALLOWED_CWD_ROOTS: z.string().default(""),
   AGENT_BACKEND: z.enum(AGENT_BACKENDS).default(DEFAULT_BACKEND),
+  CLAUDE_BINARY: z.string().trim().min(1).default("claude"),
+  CLAUDE_MODEL: z.string().trim().max(200).default(""),
+  CLAUDE_EFFORT: z.string().trim().max(64).default(""),
+  CLAUDE_APPROVAL_MODE: z.enum(["default", "accept-edits", "auto", "plan"]).default("default"),
   CODEX_BINARY: z.string().trim().min(1).default("codex"),
   CODEX_MODEL: z.string().trim().max(200).default(""),
   CODEX_EFFORT: z.enum(["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]).default(""),
@@ -123,14 +127,19 @@ const brainEnvSchema = envSchema.pick({
   DEFAULT_CWD: true, KNOWLEDGE_ROOT: true, KNOWLEDGE_SKILLS: true, KNOWLEDGE_INBOX: true, STATE_FILE: true, ALLOWED_CWD_ROOTS: true, AGY_BINARY: true,
   HISTORY_ARCHIVE_ENABLED: true, AUTO_SEED_SKILL_MANAGER: true, WANDA_MCP_ENABLED: true,
   SHARED_CONTEXT_ENABLED: true, ROSTER_ENABLED: true,
+  CLAUDE_BINARY: true, CLAUDE_MODEL: true, CLAUDE_EFFORT: true, CLAUDE_APPROVAL_MODE: true,
   CODEX_BINARY: true, CODEX_MODEL: true, CODEX_EFFORT: true,
   AGENT_BACKEND: true, PI_BINARY: true, PI_MODEL: true, PI_THINKING: true,
 }).extend({ ACP_PROXY_SOURCE: z.string().regex(/^[a-zA-Z0-9._-]{1,32}$/).default("paseo") });
 
+export interface ClaudeConfig {
+  claudeBinary?: string; claudeModel?: string; claudeEffort?: string;
+  claudeApprovalMode?: z.infer<typeof envSchema>["CLAUDE_APPROVAL_MODE"];
+}
 export interface CodexConfig {
   codexBinary?: string; codexModel?: string; codexEffort?: z.infer<typeof envSchema>["CODEX_EFFORT"];
 }
-export interface BrainConfig extends CodexConfig {
+export interface BrainConfig extends CodexConfig, ClaudeConfig {
   agentBackend?: AgentBackendKind; piBinary?: string; piModel?: string; piThinking?: Config["piThinking"];
   knowledgeRoot?: string;
   knowledgeSkills?: string[];
@@ -165,6 +174,7 @@ export function loadBrainConfig(env: NodeJS.ProcessEnv = process.env, home = hom
       ? canonicalPath(defaultCwd) : validateCwd(defaultCwd, roots, stateFile, home),
     stateFile, allowedCwdRoots: roots, agyBinary: e.AGY_BINARY,
     codexBinary: e.CODEX_BINARY, codexModel: e.CODEX_MODEL, codexEffort: e.CODEX_EFFORT,
+    claudeBinary: e.CLAUDE_BINARY, claudeModel: e.CLAUDE_MODEL, claudeEffort: e.CLAUDE_EFFORT, claudeApprovalMode: e.CLAUDE_APPROVAL_MODE,
     agentBackend: e.AGENT_BACKEND, piBinary: e.PI_BINARY, piModel: e.PI_MODEL, piThinking: e.PI_THINKING,
     historyArchiveEnabled: e.HISTORY_ARCHIVE_ENABLED === "true", mcpEnabled: e.WANDA_MCP_ENABLED === "true",
     autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true", proxySource: e.ACP_PROXY_SOURCE,
@@ -179,7 +189,7 @@ export function sanitizeChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.P
   return clean;
 }
 
-export interface Config extends CodexConfig {
+export interface Config extends CodexConfig, ClaudeConfig {
   codexServiceTier?: z.infer<typeof envSchema>["CODEX_SERVICE_TIER"];
   codexApprovalMode?: z.infer<typeof envSchema>["CODEX_APPROVAL_MODE"];
   toolLoopGuardEnabled?: boolean; bgTimeoutSeconds?: number;
@@ -230,6 +240,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
     defaultCwd: options.readOnly && !existsSync(defaultCwd)
       ? canonicalPath(defaultCwd) : validateCwd(defaultCwd, roots, stateFile, home), stateFile,
     allowedCwdRoots: roots, agyBinary: e.AGY_BINARY,
+    claudeBinary: e.CLAUDE_BINARY, claudeModel: e.CLAUDE_MODEL, claudeEffort: e.CLAUDE_EFFORT, claudeApprovalMode: e.CLAUDE_APPROVAL_MODE,
     agentBackend: e.AGENT_BACKEND, piBinary: e.PI_BINARY, piModel: e.PI_MODEL,
     codexBinary: e.CODEX_BINARY, codexModel: e.CODEX_MODEL, codexEffort: e.CODEX_EFFORT,
     codexServiceTier: e.CODEX_SERVICE_TIER, codexApprovalMode: e.CODEX_APPROVAL_MODE,

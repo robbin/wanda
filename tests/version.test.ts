@@ -28,6 +28,7 @@ test("repository versions.json is valid and matches package.json and runtime req
   assert.ok(manifest.requirements, "versions.json should include requirements");
   assert.equal(manifest.requirements.node, pkg.engines?.node);
   assert.equal(manifest.requirements.backends.agy, `>=${backendCli.agy.minimum}`);
+  assert.equal(manifest.requirements.backends.claude, `>=${backendCli.claude.minimum}`);
   assert.equal(manifest.requirements.backends.codex, `>=${backendCli.codex.minimum}`);
   assert.equal(manifest.requirements.backends.pi, `>=${backendCli.pi.minimum}`);
   assert.equal(manifest.requirements.paseo, paseoPlugin.requirements?.paseo);

@@ -2,7 +2,7 @@
 
 English | [简体中文](./paseo.zh-CN.md) · [Back to README](../README.md) · [Usage Guide](./usage-guide.md) · [Detailed Reference](./reference.md)
 
-Connect every local Wanda bot—whether powered by Google Antigravity (`agy`) / Pi Agent (`pi`) / Codex CLI (`codex`)—as a dedicated desktop provider in [Paseo](https://paseo.sh). Desktop sessions in Paseo and mobile threads in Telegram share the exact same brain (`shared/USER.md`, `BOT.md`, `MEMORY.md`, `memory/<topic>.md`, filtered skills index, `wanda-brain` MCP tools, and redacted monthly `history/YYYY-MM.jsonl`), while sessions stay cleanly isolated and Telegram credentials never touch Paseo.
+Connect every local Wanda bot—whether powered by Google Antigravity (`agy`) / Pi Agent (`pi`) / Claude Code (`claude`) / Codex CLI (`codex`)—as a dedicated desktop provider in [Paseo](https://paseo.sh). Desktop sessions in Paseo and mobile threads in Telegram share the exact same brain (`shared/USER.md`, `BOT.md`, `MEMORY.md`, `memory/<topic>.md`, filtered skills index, `wanda-brain` MCP tools, and redacted monthly `history/YYYY-MM.jsonl`), while sessions stay cleanly isolated and Telegram credentials never touch Paseo.
 
 ## How It Works (Two Clean Paths)
 
@@ -14,14 +14,15 @@ Wanda automatically picks the right integration path for each bot based on its `
 | `agy` (without `better-paseo-antigravity`) | `wanda` / `wanda-<bot>` (`"extends": "acp"`) | Launches `wanda -p <profile> acp-proxy acp ...` via Paseo's built-in generic ACP |
 | `pi` | `wanda-<bot>` (`"extends": "pi"`) | Native Pi engine + single bundled [`paseo-wanda-brain`](../plugins/paseo-wanda-brain/README.md) hook plugin mapped via `~/.wanda/paseo-providers.json` |
 | `codex` | `wanda-<bot>` (`"extends": "codex"`) | Native Codex engine, the same `paseo-wanda-brain` mapping, runtime model discovery |
+| `claude` | `wanda-<bot>` (`"extends": "claude"`) | Native Claude Code engine, `paseo-wanda-brain` mapping and runtime model discovery |
 
-Why two paths? `wanda acp-proxy` speaks `agy acp` natively; Pi Agent and Codex run natively inside Paseo, so one thin server-only hook plugin (`paseo-wanda-brain`) attaches Wanda's shared brain without duplicating security or redaction logic—delegating directly to `wanda brain-context` and `wanda history append`.
+Why two paths? `wanda acp-proxy` speaks `agy acp` natively; Pi Agent, Claude Code and Codex run natively inside Paseo, so one thin server-only hook plugin (`paseo-wanda-brain`) attaches Wanda's shared brain without duplicating security or redaction logic—delegating directly to `wanda brain-context` and `wanda history append`.
 
 ## Prerequisites
 
 - macOS or Linux host with Wanda `>= 1.3.0` installed (`wanda --version`)
 - [Paseo](https://paseo.sh) `>= 0.20.2` installed locally
-- For Pi or Codex bots (or any bot using `paseo-wanda-brain`): enable plugins in Paseo first (`Settings -> Plugins -> Enable plugins`, i.e. `"pluginsEnabled": true` in `~/.paseo/config.json`)
+- For Pi, Claude Code or Codex bots (or any bot using `paseo-wanda-brain`): enable plugins in Paseo first (`Settings -> Plugins -> Enable plugins`, i.e. `"pluginsEnabled": true` in `~/.paseo/config.json`)
 - Optional (recommended for `agy` bots): `better-paseo-antigravity >= 0.12.0` enabled in Paseo for dynamic named slots and plan-quota reporting
 
 ## Quick Start (One Command)
@@ -35,7 +36,7 @@ wanda paseo status --all
 # 2. Preview planned changes without touching any files
 wanda paseo sync --all --dry-run
 
-# 3. Sync all bots, install the bundled paseo-wanda-brain plugin if Pi or Codex bots need it, and reload Paseo
+# 3. Sync all bots, install the bundled paseo-wanda-brain plugin if Pi, Claude Code or Codex bots need it, and reload Paseo
 wanda paseo sync --all --install-plugin --reload
 ```
 
@@ -74,12 +75,13 @@ wanda paseo status --all --json
 
 ### What `wanda paseo sync` Actually Does
 
-1. Discovers `~/.wanda` (`default`) and every valid bot under `~/.wanda/bots/<name>/`, inspecting `AGENT_BACKEND` (`agy`, `pi` or `codex`) and `PI_MODEL`.
+1. Discovers `~/.wanda` (`default`) and every valid bot under `~/.wanda/bots/<name>/`, inspecting `AGENT_BACKEND` (`agy`, `pi`, `claude` or `codex`) and `PI_MODEL`.
 2. Checks Paseo's `~/.paseo/config.json` for `pluginsEnabled`, `better-paseo-antigravity`, and `paseo-wanda-brain`, and reads `~/.wanda/paseo-providers.json` with strict symlink and POSIX permission checks.
 3. Plans provider entries without touching unrelated providers or overwriting non-Wanda collisions:
    - `agy` bots always include explicit `-p <profile>` (including `-p default`) on the launch command so ambient `WANDA_PROFILE`/`WANDA_BOT` env vars never cause drift.
    - `pi` bots inherit `models` from Paseo's native `pi` provider on creation (marking the bot's `PI_MODEL` as default when present) while preserving custom model edits on updates.
    - `codex` bots never copy `codex.models` or pin `CODEX_MODEL` in Paseo. Later syncs preserve manually configured `models`. Check `status` before switching backends; mismatched `extends` or profile bindings are not taken over.
+   - `claude` likewise does not copy models or pin `CLAUDE_MODEL`. Paseo keeps its own permissions and its sessions are not listed by Telegram `/sessions`.
 4. Preflights all external gates (`--install-plugin`, `--reload`, `pluginsEnabled`, default daemon guard) before writing any file.
 5. Writes files atomically under a cooperative lock (`~/.wanda/paseo-sync.lock`) in convergence order (`sync`: `~/.wanda/paseo-providers.json` then `~/.paseo/config.json`; `unlink`: reversed), recording Wanda-created entries in `managedProviders` scoped to the canonical `paseoHome`.
 6. Installs `paseo-wanda-brain` (when `--install-plugin` is passed and needed) and reloads `better-paseo-antigravity` + Paseo config (when `--reload` is passed).
@@ -178,7 +180,7 @@ Notes:
 
 - Do not add `"extends": "acp"` to `better-paseo-antigravity-*` entries. Without `better-paseo-antigravity`, use `"extends": "acp"` under a normal ID such as `wanda` or `wanda-loki`.
 - After adding or removing `better-paseo-antigravity-*` slots, run `paseo plugin reload better-paseo-antigravity && paseo reload`.
-- Do not attach a second MCP server named `wanda-brain` to a bound Pi or Codex provider, or Paseo will reject the duplicate server name at session open.
+- Do not attach a second MCP server named `wanda-brain` to a bound Pi, Claude Code or Codex provider, or Paseo will reject the duplicate server name at session open.
 - Never launch `wanda acp-proxy` via `pnpm`, whose banners can corrupt ACP stdout.
 - Point `AGY_BINARY` to the official `agy` binary—never back to `wanda acp-proxy`.
 
@@ -189,7 +191,7 @@ Notes:
 - `paseo-wanda-brain` never reads bot `.env` files and spawns `wanda` with a minimal OS/runtime environment allowlist (zero host credential leakage).
 - Session bindings and canonical brain directories (`defaultCwd`) are frozen at `agent.open.before` and re-verified before every archived message; revoking `archiveHistory`, removing a mapping, changing `DEFAULT_CWD`, or swapping the directory with a symlink stops archiving immediately.
 - Bot-level `HISTORY_ARCHIVE_ENABLED=false` and `WANDA_MCP_ENABLED=false` always take precedence over mapping flags.
-- Manual Paseo providers not created by Wanda are never deleted by `wanda paseo unlink` (for manual Pi or Codex providers, only the `~/.wanda/paseo-providers.json` mapping is removed).
+- Manual Paseo providers not created by Wanda are never deleted by `wanda paseo unlink` (for manual Pi, Claude Code or Codex providers, only the `~/.wanda/paseo-providers.json` mapping is removed).
 
 ## Troubleshooting
 

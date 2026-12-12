@@ -10,7 +10,13 @@ You do not need to memorize combinations for daily use—three rules cover almos
 - Want zero prompts temporarily (even for redlines): send `/mode auto` in Telegram.
 - For read-only analysis without writes or other commands, send `/mode plan`.
 
-All three backends favor ordinary work under `relaxed`. Keep `/mode default` for everyday edits; you do not need `auto`.
+All four backends favor ordinary work under `relaxed`. Keep `/mode default` for everyday edits; you do not need `auto`.
+
+## Claude Code approval boundaries
+
+- `CLAUDE_APPROVAL_MODE` sets the initial mode; a saved Claude mode wins. Outside plan, native mode stays `default`. Session `permissions.ask` rules route decisions over stdio to Wanda. Grants are once-only; three consecutive denials interrupt the turn. External MCP, subagents and background execution tools are unavailable.
+- `default` and `accept-edits` follow the matrix and redlines below. In `auto`, Wanda allows known valid tools (even redlines), not Claude's classifier, `acceptEdits` or `bypassPermissions`. Unknown, malformed and unscoped calls remain denied. Unattended runs never send cards and deny all questions.
+- `plan`, `/btw` and non-full Cron expose only `Read,Glob,Grep` and read-only Brain tools. No shell, edits, web or exit-plan tools. Crossing the plan boundary requires an idle restart and resume. This restricts tools, not filesystem access: searches can still encounter secrets. User and managed settings must be trusted.
 
 ## Codex approval boundaries
 
@@ -23,7 +29,7 @@ All three backends favor ordinary work under `relaxed`. Keep `/mode default` for
 
 ## Two Layers: Policy vs. Mode
 
-On `agy`, Pi and Codex, the profile policy and the current session mode are separate settings:
+On `agy`, Pi, Claude Code and Codex, the profile policy and the current session mode are separate settings:
 
 ### 1. Profile Policy (`PERMISSION_POLICY` in `.env`, 2 levels)
 
@@ -115,7 +121,7 @@ Outside `auto` mode, matching any redline below always requires explicit once-on
 - `/btw` (quick ask): always uses an isolated `plan` session. Safe reads, including verified Codex local reads, are allowed; writes and other commands are declined.
 - `/bg` (background task): inherits the chat's `/mode` and `PERMISSION_POLICY`; ordinary work runs silently under `relaxed`, redlines pop up `[Background Task #id]` once-only cards, and an independent 3-denial breaker stops only that background job without disturbing foreground turns.
 - agy / Pi Cron (scheduled tasks): runs in unattended isolated sessions defaulting to `full` (mapped to `auto`); schedule creation/updates remain gated by 64-char SHA-256 digest review.
-- Codex Cron: omitted mode, `auto`, and manually triggered unapproved jobs run as `plan`. Only explicit `mode: "full"` with the current digest approved disables approvals. Old grants from other backends do not count. `/bg` inherits the foreground mode; `/btw` always uses `plan`.
+- Codex / Claude Code Cron: omitted mode, `auto`, and manually triggered unapproved jobs run as `plan`. Only explicit `mode: "full"` with the current digest approved disables approvals. Old grants from other backends do not count. `/bg` inherits the foreground mode; `/btw` always uses `plan`.
 
 ## Honest Boundary
 

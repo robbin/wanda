@@ -90,6 +90,22 @@ export class InteractionCoordinator {
       [...this.questions.values()].some(q => q.chatId === chatKey);
   }
 
+  /** A native cancellation retires just this card, without replying to the withdrawn request. */
+  withdraw(id: string, rpcId: PermissionRequest["rpcId"]): void {
+    for (const [token, approval] of this.approvals) if (approval.sessionId === id && approval.request.rpcId === rpcId) {
+      this.approvals.delete(token); approval.status = { code: "cancelled" };
+      if (!approval.bgTaskId) this.host.runtime(approval.chatId).tracker.activeTurn?.pendingApprovals.delete(token);
+      this.host.emit({ kind: "approval-end", chatKey: approval.chatId, approval });
+    }
+    for (const [token, question] of this.questions) if (question.sessionId === id && question.request.rpcId === rpcId) {
+      this.questions.delete(token); question.status = { code: "cancelled" };
+      this.host.runtime(question.chatId).tracker.activeTurn?.pendingQuestions.delete(token);
+      this.host.emit({ kind: "question-end", chatKey: question.chatId, question });
+    }
+    const match = this.host.findSession(id);
+    if (match) this.host.watchActivity(id, this.host.busy(match[1]));
+  }
+
   handleQuestion(req: ElicitationRequest): void {
     const match = this.host.findSession(req.sessionId);
     const form = req.mode === "form" ? parseQuestionForm(req.requestedSchema) : undefined;
@@ -373,6 +389,7 @@ function formatApprovalText(toolCall: PermissionRequest["toolCall"]): string {
   const allowedSummaryKeys = isPiCapture
     ? ["command", "commandline", "cmd", "path", "file_path", "filepath", "cwd", "url", "mode", "title", "contentlength"]
     : ["command", "commandline", "cmd", "path", "file_path", "filepath", "cwd", "url"];
+  if (toolCall.title === "Claude: WebSearch") allowedSummaryKeys.push("query");
   let summary = input && typeof input === "object" ? Object.entries(input)
     .filter(([key, value]) => allowedSummaryKeys.includes(key.toLowerCase()) && typeof value === "string")
     .map(([key, value]) => key + ": " + (key.toLowerCase() === "title" && containsHighRiskSecret(String(value)) ? "[REDACTED]" : redact(String(value)))).join("\n") : "";

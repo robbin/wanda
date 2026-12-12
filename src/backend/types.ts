@@ -62,7 +62,7 @@ export function unwrapMcpTool(update: Readonly<Record<string, unknown>>): {
   return { server: ServerName, tool: ToolName, qualifiedName: `${ServerName}.${ToolName}`, arguments: Arguments ?? {} };
 }
 
-export const AGENT_BACKENDS = ["agy", "pi", "codex"] as const;
+export const AGENT_BACKENDS = ["agy", "pi", "codex", "claude"] as const;
 export type AgentBackendKind = typeof AGENT_BACKENDS[number];
 export const DEFAULT_BACKEND = "agy" satisfies AgentBackendKind;
 export function isAgentBackendKind(value: unknown): value is AgentBackendKind {
@@ -106,7 +106,16 @@ export const CODEX_CAPABILITIES = Object.freeze({
   requiresApprovedFull: true, scopedApprovalMode: true,
 } satisfies BackendCapabilities);
 
+export const CLAUDE_CAPABILITIES = Object.freeze({
+  kind: "claude", steer: false, followUp: false, permissionApproval: true, elicitation: true,
+  compact: true, imageInput: true, sessionResume: true, sessionList: true, usageQuery: "session_stats", providerFallback: false,
+  cancelResetScope: "session", listSessionsScope: "cwd", backgroundTaskTransport: false,
+  acpPermissionPolicy: false, autoApproveIsolatedAutoMode: true, agyQuirks: false,
+  requiresApprovedFull: true, scopedApprovalMode: true,
+} satisfies BackendCapabilities);
+
 const capabilitiesByKind = {
+  claude: CLAUDE_CAPABILITIES,
   codex: CODEX_CAPABILITIES,
   agy: AGY_CAPABILITIES,
   pi: PI_CAPABILITIES,
@@ -142,7 +151,8 @@ export type SteerResult =
 export interface CompactResult { summary?: string; tokensBefore?: number; estimatedTokensAfter?: number; skippedReason?: "nothing_to_compact" | "already_compacted" }
 export interface SessionUsageStats {
   sessionFile?: string; sessionId: string;
-  userMessages: number; assistantMessages: number; toolCalls: number; toolResults: number; totalMessages: number;
+  subscriptionType?: string; rateLimits?: AccountRateLimits;
+  userMessages?: number; assistantMessages?: number; toolCalls?: number; toolResults?: number; totalMessages?: number;
   tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
   cost: number;
   contextUsage?: { tokens: number | null; contextWindow: number; percent: number | null };
@@ -177,6 +187,7 @@ export interface AgentBackend {
   onPermissionRequest(handler: (req: PermissionRequest) => void): () => void;
   onElicitationRequest(handler: (req: ElicitationRequest) => void): () => void;
   respondElicitation(rpcId: RpcId, result: ElicitationResult): Promise<void>;
+  onRequestCancelled?(handler: (sessionId: string, rpcId: RpcId) => void): () => void;
   onDisconnect(handler: (reason: string, sessionId?: string) => void): () => void;
   forceReset(reason: string): Promise<void>;
   dispose(): Promise<void>;

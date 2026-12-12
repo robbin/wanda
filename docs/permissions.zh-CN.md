@@ -10,7 +10,13 @@
 - 临时想彻底放飞、连红线也不弹窗：在 Telegram 发 `/mode auto`。
 - 只需读取和分析，不允许写入或执行其他命令：发 `/mode plan`。
 
-三个后端在默认 `relaxed` 策略下都尽量放行普通操作。日常用 `/mode default` 即可，不必为了编辑文件改用 `auto`。
+四个后端在默认 `relaxed` 策略下都尽量放行普通操作。日常用 `/mode default` 即可，不必为了编辑文件改用 `auto`。
+
+## Claude Code 的审批边界
+
+- `CLAUDE_APPROVAL_MODE` 设置初始模式，保存的本后端模式优先。非计划模式一律使用 Claude 原生 `default`，通过会话级 `permissions.ask` 和 stdio 交给 Wanda 决策。审批只限本次，连续拒绝三次中断本回合。外部 MCP、子代理和后台执行工具不开放。
+- `default` 和 `accept-edits` 遵循下表的策略与红线。`auto` 由 Wanda 放行有效的已知工具（包括红线），不用 Claude 分类器、`acceptEdits` 或 `bypassPermissions`。未知、畸形或不属于当前回合的请求仍拒绝。无人值守任务不发卡片，提问一律拒绝。
+- `plan`、`/btw` 和未获全权限的定时任务只开放 `Read,Glob,Grep` 与 Brain 只读工具，禁止 shell、写入、联网工具和退出计划。仅空闲时可跨计划边界切换，切换会重启并恢复。本限制约束工具，不隔离文件系统；搜索可能触及敏感内容，用户级或托管设置仍须可信。
 
 ## Codex 的审批边界
 
@@ -23,7 +29,7 @@
 
 ## 两层设计：为什么分为策略与模式
 
-`agy`、Pi 和 Codex 都将 profile 级策略与会话执行模式分开设置：
+`agy`、Pi、Claude Code 和 Codex 都将 profile 级策略与会话执行模式分开设置：
 
 ### 1. Profile 级策略（`.env` 中的 `PERMISSION_POLICY`，共 2 档）
 
@@ -34,7 +40,7 @@
 
 ### 2. 会话级模式（Telegram 中的 `/mode`，共 4 档）
 
-映射底层 Agent CLI（`agy` / `pi` / `codex`）的会话执行模式，方便在手机上按当前任务临时切换：
+映射底层 Agent CLI（`agy` / `pi` / `claude` / `codex`）的会话执行模式，方便在手机上按当前任务临时切换：
 
 - `default`：默认交互模式（配合默认 `relaxed` 就是“宽松守红线”）。
 - `accept-edits`：在 `relaxed` 下与 `default` 等价；在 `strict` 下自动放行普通文件编辑，但命令和外部 MCP 仍需审批。
@@ -115,7 +121,7 @@
 - `/btw`（快问）：固定以只读 `plan` 隔离会话运行。允许安全的只读操作（包括 Codex 经校验的本地读取），拒绝写入及其他命令。
 - `/bg`（后台任务）：继承当前聊天的 `/mode` 与 `PERMISSION_POLICY`，在 `relaxed` 下常规操作直接执行，命中红线时在 Telegram 弹出带 `[后台任务 #id]` 标识的单次确认卡片；拥有独立的 3 次连续拒绝熔断，触发后只中止该后台任务，不影响前台对话。
 - agy / Pi Cron（定时任务）：隔离无交互会话执行，默认任务模式为 `full`（映射 `auto`）；定时任务本身的创建与变更仍强制走 64 位 SHA-256 摘要审批。
-- Codex Cron：省略模式、指定 `auto` 或手动触发未批准的任务均按 `plan` 执行。只有显式 `mode: "full"` 且当前摘要已批准才会关闭审批，其他后端的旧授权无效。`/bg` 继承前台模式，`/btw` 强制 `plan`。
+- Codex / Claude Code Cron：省略模式、指定 `auto` 或手动触发未批准的任务均按 `plan` 执行。只有显式 `mode: "full"` 且当前摘要已批准才会关闭审批，其他后端的旧授权无效。`/bg` 继承前台模式，`/btw` 强制 `plan`。
 
 ## 边界说明
 

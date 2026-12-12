@@ -4,7 +4,7 @@ import { memoryWrite, validMemoryWrite, previewMemoryWrite, type MemoryOperation
 import { isTopicLocked, listTopicMemories, topicMemoryLocation, validTopicSlug } from "../memory/topics.js";
 import { ReviewFiles, ReviewError, hash, reviewFail } from "./files.js";
 import { anchorSchema, emptyReviewState, reviewStateSchema, reviewIncrement, reviewClean, REVIEW_LIMITS, UNSAFE_DISPLAY_CONTROL_RE, type ReviewEvent } from "./history.js";
-import { runCodexReviewModel, runPiReviewModel, runReviewModel } from "./runner.js";
+import { runClaudeReviewModel, runCodexReviewModel, runPiReviewModel, runReviewModel } from "./runner.js";
 import {
   canonicalReview, entryCoveredByOperations, findExpiredMemoryEntries, hasUnsafeDisplayControl, hasUnsafeOperationControl,
   operationHasUnsafeControl, preservesTopicFrontmatter, promptFor, proposalId, reviewWarnings,
@@ -78,7 +78,7 @@ const storeSchema = z.object({ version: z.literal(1), proposals: z.array(proposa
     proposalIds: z.array(hex).max(REVIEW_LIMITS.proposals) }).strict().optional(),
 }).strict();
 type Store = z.infer<typeof storeSchema>;
-export interface ReviewOptions extends MemoryOptions, Pick<BrainConfig, "agentBackend" | "piBinary" | "piModel" | "piThinking" | "codexBinary" | "codexModel" | "codexEffort"> {
+export interface ReviewOptions extends MemoryOptions, Pick<BrainConfig, "agentBackend" | "piBinary" | "piModel" | "piThinking" | "claudeBinary" | "claudeModel" | "claudeEffort" | "codexBinary" | "codexModel" | "codexEffort"> {
   historyArchiveEnabled?: boolean; agyBinary?: string;
 }
 export interface ReviewModelInput { prompt: string; events: ReviewEvent[]; context: ReviewEvent[] }
@@ -86,6 +86,9 @@ export type ReviewModel = (input: ReviewModelInput, signal: AbortSignal) => Prom
 type ReviewRunner = (options: ReviewOptions, env: NodeJS.ProcessEnv | undefined, prompt: string, signal: AbortSignal) => Promise<unknown>;
 const reviewRunners: Record<AgentBackendKind, ReviewRunner> = {
   agy: (options, env, prompt, signal) => runReviewModel(options.agyBinary ?? "agy", prompt, signal, { env }),
+  claude: (options, env, prompt, signal) => runClaudeReviewModel(options.claudeBinary ?? "claude", prompt, signal, {
+    env, model: options.claudeModel, effort: options.claudeEffort,
+  }),
   codex: (options, env, prompt, signal) => runCodexReviewModel(options.codexBinary ?? "codex", prompt, signal, {
     env, model: options.codexModel, effort: options.codexEffort,
   }),

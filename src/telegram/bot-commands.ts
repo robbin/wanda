@@ -1,5 +1,6 @@
 import { basename } from "node:path";
 import { InlineKeyboard, type Context } from "grammy";
+import type { AccountRateLimits } from "../backend/types.js";
 import { formatUsageResult, type UsageResult } from "../backend/agy/usage.js";
 import { searchHistory } from "../bridge/memory/history.js";
 import { knowledgeCapture, type KnowledgeCaptureInput } from "../bridge/knowledge/capture.js";
@@ -201,13 +202,8 @@ export function registerBotCommands(deps: BotCommandsDeps) {
   }));
 
   bot.command("usage", safe(async ctx => {
-    const { usageQuery } = manager.backendCapabilities();
-    if (usageQuery === "rate_limits") {
-      let limits;
-      try { limits = await manager.getRateLimits({ signal: shutdownSignal }); }
-      catch { if (!shutdownSignal.aborted) await reply(ctx, ct(ctx, "codexUsageFailed")); return; }
-      if (shutdownSignal.aborted) return;
-      const lines = [ct(ctx, "codexUsage")];
+    const { usageQuery, kind } = manager.backendCapabilities();
+    const addWindows = (lines: string[], limits: AccountRateLimits) => {
       for (const w of [limits.primary, limits.secondary]) {
         if (!w) continue;
         const minutes = w.windowDurationMins;
@@ -216,6 +212,14 @@ export function registerBotCommands(deps: BotCommandsDeps) {
         lines.push(ct(ctx, "codexWindow", { window, used: Number(w.usedPercent.toFixed(1)),
           reset: w.resetsAt == null ? ct(ctx, "notProvided") : new Date(w.resetsAt * 1000).toISOString().replace("T", " ").slice(0, 16) + " UTC" }));
       }
+    };
+    if (usageQuery === "rate_limits") {
+      let limits;
+      try { limits = await manager.getRateLimits({ signal: shutdownSignal }); }
+      catch { if (!shutdownSignal.aborted) await reply(ctx, ct(ctx, "codexUsageFailed")); return; }
+      if (shutdownSignal.aborted) return;
+      const lines = [ct(ctx, "codexUsage")];
+      addWindows(lines, limits);
       const credits = limits.credits;
       if (credits) lines.push(ct(ctx, "codexCredits", {
         balance: credits.unlimited ? ct(ctx, "codexUnlimited") : credits.balance ?? (credits.hasCredits ? ct(ctx, "notProvided") : "0"),
@@ -231,14 +235,21 @@ export function registerBotCommands(deps: BotCommandsDeps) {
       if (shutdownSignal.aborted) return;
       if (!stats) { await reply(ctx, ct(ctx, "piUsageNoSession")); return; }
       const snapshot = manager.snapshot(key(ctx)), context = stats.contextUsage;
-      await reply(ctx, ct(ctx, "piUsage", {
+      const lines = [ct(ctx, "sessionUsage", {
+        backend: kind === "claude" ? "Claude Code" : "Pi",
         model: snapshot.options.find(o => o.id === "model")?.currentValue || ct(ctx, "notProvided"),
         thinking: snapshot.options.find(o => o.id === "thought_level")?.currentValue || ct(ctx, "notProvided"),
         contextTokens: context?.tokens ?? "?", contextWindow: context?.contextWindow ?? "?",
         percent: context?.percent == null ? "?" : context.percent.toFixed(1),
-        ...stats.tokens, cost: stats.cost.toFixed(4), messages: stats.totalMessages,
-        user: stats.userMessages, assistant: stats.assistantMessages, tools: stats.toolCalls, results: stats.toolResults,
+        ...stats.tokens, cost: stats.cost.toFixed(4),
+      })];
+      if (stats.totalMessages !== undefined) lines.push(ct(ctx, "sessionMessages", {
+        messages: stats.totalMessages, user: stats.userMessages ?? "?", assistant: stats.assistantMessages ?? "?",
+        tools: stats.toolCalls ?? "?", results: stats.toolResults ?? "?",
       }));
+      if (stats.subscriptionType) lines.push(ct(ctx, "subscriptionType", { type: stats.subscriptionType }));
+      if (stats.rateLimits) addWindows(lines, stats.rateLimits);
+      await reply(ctx, lines.join("\n"));
       return;
     }
     if (usageQuery === "quota") {

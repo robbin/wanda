@@ -157,10 +157,10 @@ test("wanda paseo sync --all uses BPA plugin mode when enabled, wanda-<bot> for 
   );
 });
 
-test("Codex sync uses exact native extends, never copies static models and preserves manual overrides", async t => {
+for (const backend of ["codex", "claude"]) test(backend + " sync uses exact native extends, never copies static models and preserves manual overrides", async t => {
   const { home, wandaHome, paseoHome, appRoot } = setupSandbox(t, {
     pluginsEnabled: true, plugins: { "paseo-wanda-brain": { enabled: true } },
-    agents: { providers: { codex: { models: [{ id: "base" }] }, pi: { models: [{ id: "pi" }] } } },
+    agents: { providers: { [backend]: { models: [{ id: "base" }] }, pi: { models: [{ id: "pi" }] } } },
   });
   const env = join(wandaHome, "bots", "karen", ".env"), path = join(paseoHome, "config.json");
   const read = () => JSON.parse(readFileSync(path, "utf8"));
@@ -172,10 +172,10 @@ test("Codex sync uses exact native extends, never copies static models and prese
     }), code);
     return code ? { error: out.join("\n") } : JSON.parse(out.join("\n"));
   };
-  writeFileSync(env, "AGENT_BACKEND=codex\nCODEX_MODEL=custom\n");
-  assert.equal((await run("sync")).changes[0].mode, "codex");
+  writeFileSync(env, `AGENT_BACKEND=${backend}\n${backend.toUpperCase()}_MODEL=custom\n`);
+  assert.equal((await run("sync")).changes[0].mode, backend);
   const config = read(), provider = config.agents.providers["wanda-karen"];
-  assert.equal(provider.extends, "codex"); assert.ok(!("models" in provider));
+  assert.equal(provider.extends, backend); assert.ok(!("models" in provider));
   assert.equal((await run("status")).bots[0].brainMapped, true);
   provider.models = [{ id: "manual" }]; writeFileSync(path, JSON.stringify(config));
   assert.equal((await run("sync")).changes[0].action, "unchanged");
@@ -183,9 +183,9 @@ test("Codex sync uses exact native extends, never copies static models and prese
   writeFileSync(env, "AGENT_BACKEND=pi\n");
   assert.equal((await run("status")).bots[0].status, "backend_mismatch");
   assert.match((await run("sync", 1)).error, /differently bound/);
-  writeFileSync(env, "AGENT_BACKEND=codex\n");
+  writeFileSync(env, `AGENT_BACKEND=${backend}\n`);
   assert.equal((await run("unlink")).changes[0].action, "remove");
-  assert.deepEqual(read().agents.providers.codex, { models: [{ id: "base" }] });
+  assert.deepEqual(read().agents.providers[backend], { models: [{ id: "base" }] });
   assert.ok(!read().agents.providers["wanda-karen"]);
 });
 

@@ -75,7 +75,7 @@ Re-evaluate based on real usage; not currently scheduled:
 To preserve Wanda's lightweight, controllable, zero-bloat single-user focus, the following are explicitly out of scope:
 
 - Inbound voice transcription and optional voice replies: native mobile dictation is already fast and accurate; no extra ASR/TTS pipeline in the bot.
-- Generic LLM API gateway and cross-upstream automatic failover: Wanda embeds no LLM SDKs, takes over no OAuth/API proxying, and never silently falls back across engines mid-session; multi-model choice comes naturally via explicit per-profile or per-task native agent CLI bindings (`agy`/`pi`).
+- Generic LLM API gateway and cross-upstream automatic failover: Wanda embeds no LLM SDKs, takes over no OAuth/API proxying, and never silently falls back across engines mid-session; multi-model choice comes naturally via explicit per-profile or per-task native agent CLI bindings (`agy`/`pi`/`codex`/`claude`).
 - Heavy system diagnostics, cross-process disconnect watchdogs, and built-in backup/migration frameworks: rely on `~/.wanda` simplicity and `wanda status --all` instead of building a cross-process watchdog; occasional backup or migration can be handled directly via an agent session.
 - Built-in embedding/rerank vector search for the knowledge vault: keep the zero-dependency lexical search core and let the LLM issue separate synonym/bilingual follow-up queries rather than embedding vector stores or extra retrieval services.
 - Automated Telegram ↔ Paseo cross-client session handoff: both clients share the same brain while staying decoupled; when moving a task from mobile to desktop, asking the bot to summarize a handoff prompt to copy over is simpler and cleaner than building automated cross-client orchestration.

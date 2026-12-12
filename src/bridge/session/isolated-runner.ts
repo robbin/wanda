@@ -252,7 +252,7 @@ export class IsolatedRunner {
     const approvalMode = approvedFull ? "auto" : guardedCron ? "plan" : options.mode;
     const run: IsolatedRun = { active: true, client, chatKey: side?.info.chatKey, bgTaskId: side?.kind === "bg" ? side.info.id : undefined,
       readOnly: side?.kind === "btw", approvalMode, consecutivePermissionDenies: 0, guard: new ToolLoopGuard(), hint: action => {
-      if (!sessionId || !run.active) return;
+      if (!sessionId || !run.active || !caps.steer) return;
       try {
         if (client.steer) void client.steer(sessionId, toolLoopHint(action), rpcOptions).then(result => {
           if (result.status !== "delivered") log("tool_loop_hint_skipped");
@@ -321,7 +321,7 @@ export class IsolatedRunner {
             configOptions = await client.setConfigOption(sessionId, id!, target, rpcOptions); check();
           }
         }
-        const instructions = buildSessionInstructions({ ...this.host.memoryOptions(), sessionCwd: cwd, contextOnly: side?.kind === "btw" }).text;
+        const instructions = buildSessionInstructions({ ...this.host.memoryOptions(), sessionCwd: cwd, indexLocalSkills: caps.kind === "claude", contextOnly: side?.kind === "btw" }).text;
         const context = side ? (side.kind === "btw" ?
           "[Side-Channel Quick Ask] Give a direct, concise answer. This is a standalone read-only session: do not modify files, execute commands, or start long tasks. No interactive approvals are available. Use any attached main-chat reference context only to understand the user's question; this reply will not be added back to the main session." +
             (side.context ? "\n\n" + side.context : "") :
