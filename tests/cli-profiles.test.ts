@@ -514,6 +514,25 @@ for (const prefix of [[], ["gateway"], ["service"]]) {
     }
   });
 }
+for (const [owner, peer, file] of [["default", "writing", "state.json"], ["writing", "default", "nested/state.json"]] as const) {
+  test(`quiet doctor --all flags ${owner}'s STATE_FILE inside ${peer}'s DEFAULT_CWD`, async t => {
+    const h = fixture(t), a = h.configure(owner), b = h.configure(peer);
+    h.install(owner, true); h.install(peer, true);
+    const stateFile = resolve(b.workspace, file);
+    fs.appendFileSync(a.envFile, `STATE_FILE=${stateFile}\n`);
+    const result = await h.cli(["doctor", "--all", "--quiet-if-clean"]);
+    assert.equal(result.code, 1, result.text);
+    assert.ok(result.text.includes(`[FAIL] STATE_FILE for ${owner} is inside DEFAULT_CWD for ${peer}`), result.text);
+    assert.match(result.text, /2 profiles, 0 failed, 0 skipped; cross-profile failures: 1/);
+    assert.ok(!fs.existsSync(stateFile));
+  });
+}
+test("quiet doctor --all distinguishes a peer's DEFAULT_CWD from a sibling with the same prefix", async t => {
+  const h = fixture(t), a = h.configure("default"), b = h.configure("writing");
+  h.install("default", true); h.install("writing", true);
+  fs.appendFileSync(a.envFile, `STATE_FILE=${b.workspace}-other/state.json\n`);
+  assert.deepEqual(await h.cli(["doctor", "--all", "--quiet-if-clean"]), { code: 0, text: "[[NO_NOTIFY]]" });
+});
 test("quiet doctor --all reports missing skills and restart circuit failures, never partial sentinels", async t => {
   const h = fixture(t), a = h.configure("default"), knowledge = resolve(h.home, "knowledge"); fs.mkdirSync(knowledge);
   h.configure("writing", `KNOWLEDGE_ROOT=${knowledge}\nKNOWLEDGE_SKILLS=absent\n`);
