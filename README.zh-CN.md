@@ -23,22 +23,28 @@
   </a>
 </p>
 
-面向本机原生 Agent CLI 的轻量 Personal Bot 中枢，专注沉淀 AI 时代真正有复利的个人数据资产：性格与偏好、长期记忆、习惯打磨出的专属技能、脱敏、有界的可检索对话归档（不保存完整工具原始日志或附件全文）、独立凭据、常规定时任务与协作偏好。
+面向本机原生 Agent CLI 的轻量 Personal Bot 中枢，专注沉淀 AI 时代真正有复利的个人数据资产：性格与偏好、长期记忆、习惯打磨出的专属技能、脱敏、有界的可检索对话归档（不保存完整工具原始日志或附件全文）、独立凭据、常规定时任务与个人知识库。
 
-Wanda 不把精力浪费在做 UI/UX 上，也不重复造 Agent loop，只守住中间这层干净的本地大脑——按 profile 选择官方 Google Antigravity CLI（`agy acp`，默认）或 Pi Agent（`pi --mode rpc`）。即使五年后底层模型、CLI 和客户端都换代，你的个人数据资产依然完全握在自己手里，随时可修改、可迁移。
+Wanda 的三大设计目标：
+
+1. 极致简洁：功能极度克制，只做真正必要的。
+2. 极快速度：个人数据资产再多，依然快如闪电。
+3. 极其易用：顺应你的直觉，用最自然的方式对话即可。
+
+Wanda 不把精力浪费在做 UI/UX 上，也不重复造 Agent loop，只守住中间这层干净的本地大脑——按 profile 选择官方 Google Antigravity CLI（`agy acp`，默认）、Codex CLI（`codex app-server --stdio`）或 Pi Agent（`pi --mode rpc`）。即使五年后底层模型、CLI 和客户端都换代，你的个人数据资产依然完全握在自己手里，随时可修改、可迁移。
 
 ## 三层架构
 
 ```text
-Agent loop (agy / pi)  <--->  Personal Bot 中枢 (Wanda)  <--->  交互入口 (Telegram / Paseo)
+Agent loop (agy / codex / pi)  <--->  Personal Bot 中枢 (Wanda)  <--->  交互入口 (Telegram / Paseo)
 
-Telegram（手机 / 桌面端） <-- 长轮询    --> Wanda（~/.wanda）    <-- ACP / Pi RPC --> agy / pi
-Paseo（agy Bot）          <-- stdio ACP --> wanda acp-proxy      <-- stdio ACP    --> 官方 agy CLI
-Paseo（pi 等非 ACP Bot）  <-- 钩子插件  --> paseo-wanda-brain    <-- wanda CLI    --> Wanda（~/.wanda）
+Telegram（Bot 模式）          <-- 长轮询    --> Wanda（~/.wanda）    <-- ACP / Codex NDJSON / Pi RPC --> agy / codex / pi
+Paseo（agy Bot · Agent 模式） <-- stdio ACP --> wanda acp-proxy      <-- stdio ACP                   --> 官方 agy CLI
+Paseo（codex / pi Bot）       <-- 钩子插件  --> paseo-wanda-brain    <-- wanda CLI                   --> Wanda（~/.wanda）
 ```
 
-- 上层不做 UI/UX：手机端日常触达、碎片交流与长会话走 Telegram，桌面端干重活按任务开独立 session 走 Paseo，双端共享同一大脑。
-- 底层不造 Agent loop：模型适配、订阅复用、工具调用、MCP 和通用技能全部交给 `agy` 或 `pi`，Wanda 零 LLM SDK 依赖。
+- 上层不做 UI/UX（Bot 模式与 Agent 模式各归其位）：碎片交流、主动推送与多话题并行走 Telegram（Bot 模式），桌面端干重活按任务开独立 session 走 Paseo（Agent 模式），双端共享同一大脑。
+- 底层不造 Agent loop：模型适配、订阅复用、工具调用、MCP 和通用技能全部交给 `agy`、`codex` 或 `pi`，Wanda 零 LLM SDK 依赖。
 - 中间层极致精简：无需公网服务器或反向代理，仅 `grammy` 和 `zod` 两个生产依赖，统一收口在 `~/.wanda/` 下：
 
 ```text
@@ -58,10 +64,11 @@ Paseo（pi 等非 ACP Bot）  <-- 钩子插件  --> paseo-wanda-brain    <-- wan
 
 - 复用订阅与原生聊天体验：复用所选本机 Agent CLI 的认证与模型调用；流式进度刷新、Telegram 友好 Markdown 与表格自适应降级、自动分段、运行中插话纠偏（steer）、引用/转发上下文、相册与短消息合批、交互式审批与提问表单、自动中英双语。（[查看细则](./docs/reference.zh-CN.md#引用转发与合批)）
 - 私聊话题与文件回传：零配置支持 Telegram 私聊 Threaded Mode 多话题隔离；支持 10MB 图片/文件入站，以及 `[[send-file: ...]]` / `/send` 安全回传 50MB 内图片、音频与文档。（[话题细则](./docs/reference.zh-CN.md#私聊话题threaded-mode) · [文件回传](./docs/reference.zh-CN.md#agent-文件回传)）
-- 分层长期记忆与历史检索：跨 `shared/USER.md`、首轮冻结 `BOT.md` 与 16 KiB `MEMORY.md`、按需加载 `memory/<topic>.md` 的三级渐进加载与改前原子轻备份；月度脱敏归档 `history/YYYY-MM.jsonl`、极薄本地 stdio MCP（`wanda-brain`）、本地 `/history` 检索，以及支持主题分流、零模型过期清理与一键审批的防熵增 `/review`。（[记忆架构](./docs/memory-architecture.zh-CN.md) · [查看细则](./docs/reference.zh-CN.md#长期记忆与本地历史检索)）
+- 分层长期记忆与 SQLite FTS5 极速历史检索：跨 `shared/USER.md`、首轮冻结 `BOT.md` 与 16 KiB `MEMORY.md`、按需加载 `memory/<topic>.md` 的三级渐进加载与改前原子轻备份；月度脱敏归档 `history/YYYY-MM.jsonl` 为唯一明文事实源，后台维护私有可重建 SQLite FTS5 检索缓存，驱动极薄本地 stdio MCP（`wanda-brain`）与 `/history` 紧凑问答卡片毫秒直出，配合支持主题分流、零模型过期清理与一键审批的防熵增 `/review`。（[记忆架构](./docs/memory-architecture.zh-CN.md) · [查看细则](./docs/reference.zh-CN.md#长期记忆与本地历史检索)）
+- 原生知识库与 LLM Wiki 工具：可选挂载 `KNOWLEDGE_ROOT`，通过本地 MCP 内置 `rg`（ripgrep）驱动的五大毫秒级原语（`knowledge_overview`、`knowledge_search`、`knowledge_links`、`knowledge_health`、`knowledge_capture`），配合 `/note` 零 Token 速记、周度静默健康体检与可选 Starter 技能模板。（[工作流指南](./docs/usage-guide.zh-CN.md) · [查看细则](./docs/reference.zh-CN.md#长期记忆与本地历史检索)）
 - 技能自进化闭环：`.agents/skills/` 提案先行与摘要绑定审批、配套 `scripts/` 与 `references/` 联动、使用遥测、本地只读 `/skills audit`、回合后轻提醒及内容寻址快照回滚账本。（[查看细则](./docs/reference.zh-CN.md#技能自维护skill-manager)）
 - 高韧性定时任务与 Heartbeat：临时隔离会话执行、64 位摘要审阅授权、执行与投递解耦、每任务持久 KV、确定性 `preflight` 零成本过滤、`contextFrom` 串联、故障签名去重、配额退避与播报回复续聊。（[查看细则](./docs/reference.zh-CN.md#定时任务与主动触达cron--heartbeat)）
-- Paseo / ACP 共享大脑：`wanda paseo sync --all --install-plugin --reload` 一键接入桌面端——`agy` Bot 走 `wanda acp-proxy`（装有 `better-paseo-antigravity` 时自动启用命名加固槽位，未装时自动降级原生 ACP），Pi Agent 及后续非 ACP 后端统一复用内置钩子插件 [`paseo-wanda-brain`](./plugins/paseo-wanda-brain/README.zh-CN.md)，与手机 Telegram 无缝共享记忆、技能与历史且不接触 Telegram 凭据。（[Paseo 接入指南](./docs/paseo.zh-CN.md) · [配置模板](./templates/paseo/paseo.config.providers.example.json)）
+- Paseo / ACP 共享大脑（Agent 模式）：`wanda paseo sync --all --install-plugin --reload` 一键接入桌面端——`agy` Bot 走 `wanda acp-proxy`（装有 `better-paseo-antigravity` 时自动启用命名加固槽位，未装时自动降级原生 ACP），Codex 与 Pi Agent 统一复用内置钩子插件 [`paseo-wanda-brain`](./plugins/paseo-wanda-brain/README.zh-CN.md)，与手机 Telegram 无缝共享记忆、技能与历史且不接触 Telegram 凭据。（[Paseo 接入指南](./docs/paseo.zh-CN.md) · [配置模板](./templates/paseo/paseo.config.providers.example.json)）
 
 ## 快速开始
 

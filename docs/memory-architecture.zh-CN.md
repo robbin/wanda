@@ -2,7 +2,7 @@
 
 [English](./memory-architecture.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [日常工作流指南](./usage-guide.zh-CN.md) · [详细参考手册](./reference.zh-CN.md)
 
-Wanda 的长期记忆体系坚持极简纯文本原则：不引入向量数据库，不维护容易漂移的独立索引数据库，全部资产以可读 Markdown 留在本地磁盘，通过与 Skills 同构的三级渐进加载（Progressive Disclosure）在低 Token 开销与高召回准确度之间取得平衡。
+Wanda 的长期记忆体系坚持极简纯文本原则：记忆本身不引入向量数据库，也不维护容易漂移的独立索引数据库，全部记忆资产以可读 Markdown 留在本地磁盘，通过与 Skills 同构的三级渐进加载（Progressive Disclosure）在低 Token 开销与高召回准确度之间取得平衡（对话历史归档同样以月度明文 JSONL 为唯一事实源，仅在受保护状态目录维护可随时重建的私有 SQLite FTS5 搜索缓存）。
 
 ## 一、四层边界：各司其职，杜绝双份事实源
 

@@ -23,22 +23,28 @@
   </a>
 </p>
 
-A lightweight, local Personal Bot hub built to capture and compound what matters most in the agent era: your personal data assets—preferences, long-term memory, self-evolving skills, redacted and bounded searchable conversation archives (not complete raw tool logs or full attachment contents), isolated credentials, recurring schedules, and collaboration habits.
+A lightweight, local Personal Bot hub built to capture and compound what matters most in the agent era: your personal data assets—preferences, long-term memory, self-evolving skills, redacted and bounded searchable conversation archives (not complete raw tool logs or full attachment contents), isolated credentials, recurring schedules, and your personal knowledge base.
 
-Wanda does not spend energy building UI/UX or reinventing an agent loop. It sits cleanly in the middle—powered by the official Google Antigravity CLI (`agy acp`, default) or Pi Agent (`pi --mode rpc`), selected per profile—so your local filesystem brain stays durable, editable, and portable even as models, CLIs, and frontends evolve.
+Wanda's three design goals:
+
+1. Radically Simple: Ruthlessly restrained in scope. Only what truly matters.
+2. Blazing Fast: Lightning-fast recall, no matter how much your personal data grows.
+3. Effortlessly Intuitive: Built around human intuition. Just talk naturally and get things done.
+
+Wanda does not spend energy building UI/UX or reinventing an agent loop. It sits cleanly in the middle—powered by the official Google Antigravity CLI (`agy acp`, default), Codex CLI (`codex app-server --stdio`), or Pi Agent (`pi --mode rpc`), selected per profile—so your local filesystem brain stays durable, editable, and portable even as models, CLIs, and frontends evolve.
 
 ## Architecture
 
 ```text
-Agent loop (agy / pi)  <--->  Personal Bot Hub (Wanda)  <--->  UI / Entry (Telegram / Paseo)
+Agent loop (agy / codex / pi)  <--->  Personal Bot Hub (Wanda)  <--->  UI / Entry (Telegram / Paseo)
 
-Telegram (Phone / Desktop)  <-- long polling -->  Wanda (~/.wanda)     <-- ACP / Pi RPC -->  agy / pi
-Paseo (agy bots)            <-- stdio ACP    -->  wanda acp-proxy      <-- stdio ACP    -->  Official agy CLI
-Paseo (pi / non-ACP bots)   <-- hook plugin  -->  paseo-wanda-brain    <-- wanda CLI    -->  Wanda (~/.wanda)
+Telegram (Bot Mode)             <-- long polling -->  Wanda (~/.wanda)     <-- ACP / Codex NDJSON / Pi RPC -->  agy / codex / pi
+Paseo (agy bots · Agent Mode)   <-- stdio ACP    -->  wanda acp-proxy      <-- stdio ACP                   -->  Official agy CLI
+Paseo (codex / pi bots)         <-- hook plugin  -->  paseo-wanda-brain    <-- wanda CLI                   -->  Wanda (~/.wanda)
 ```
 
-- Top layer (Telegram + Paseo): mobile check-ins, proactive pushes, and long threads on Telegram; focused per-task desktop sessions on Paseo—both sharing one brain.
-- Bottom layer (`agy` / `pi`): model auth, subscriptions, tool execution, MCP, and general skills stay in native local agent CLIs—zero LLM SDKs inside Wanda.
+- Top layer (Bot Mode & Agent Mode in their lanes): Telegram for mobile check-ins, proactive pushes, and parallel private threads (Bot Mode); Paseo for focused per-task desktop sessions (Agent Mode)—both sharing one brain.
+- Bottom layer (`agy` / `codex` / `pi`): model auth, subscriptions, tool execution, MCP, and general skills stay in native local agent CLIs—zero LLM SDKs inside Wanda.
 - Middle layer (Wanda): only two production dependencies (`grammy` and `zod`), no public server or reverse proxy, neatly isolated under `~/.wanda/`:
 
 ```text
@@ -58,10 +64,11 @@ Read [PHILOSOPHY.md](./PHILOSOPHY.md) for the full design philosophy, compoundin
 
 - Native subscription reuse & chat UX: live progress updates, Telegram-friendly Markdown & adaptive table rendering, automatic message splitting, in-flight steering, reply/forward context, album/short-message batching, interactive tool approvals and elicitation forms, and automatic EN/ZH localization. ([Details](./docs/reference.md#replies-forwards--batching))
 - Private topics & file delivery: zero-config Telegram Threaded Mode isolation per topic, 10MB image/file uploads, and safe `[[send-file: ...]]` / `/send` delivery up to 50MB with strict path allowlists. ([Topics](./docs/reference.md#private-topics-threaded-mode) · [Files](./docs/reference.md#agent-file-delivery))
-- Layered long-term memory & history recall: three-tier progressive disclosure across shared `shared/USER.md`, frozen `BOT.md` + 16 KiB `MEMORY.md`, and on-demand `memory/<topic>.md` notes with atomic pre-write backups; redacted monthly `history/YYYY-MM.jsonl`, thin stdio MCP (`wanda-brain`), local `/history` search, and topic-aware anti-entropy `/review` proposals with one-tap approval. ([Architecture](./docs/memory-architecture.md) · [Details](./docs/reference.md#long-term-memory-and-local-history))
+- Layered long-term memory & SQLite FTS5 history recall: three-tier progressive disclosure across shared `shared/USER.md`, frozen `BOT.md` + 16 KiB `MEMORY.md`, and on-demand `memory/<topic>.md` notes with atomic pre-write backups; redacted monthly `history/YYYY-MM.jsonl` stays the plain-text source of truth while a private rebuildable SQLite FTS5 cache powers instant `wanda-brain` MCP recall and compact `/history` Q&A cards, paired with topic-aware anti-entropy `/review` proposals. ([Architecture](./docs/memory-architecture.md) · [Details](./docs/reference.md#long-term-memory-and-local-history))
+- Native knowledge base & LLM Wiki tools: optionally mount `KNOWLEDGE_ROOT` for five millisecond local MCP primitives (`knowledge_overview`, `knowledge_search` via `rg`, `knowledge_links`, `knowledge_health`, `knowledge_capture`), zero-token `/note` capture, silent weekly vault audits, and optional Starter skill templates. ([Usage Guide](./docs/usage-guide.md) · [Details](./docs/reference.md#long-term-memory-and-local-history))
 - Self-evolving skill lifecycle: proposal-first Bot skills under `.agents/skills/`, supporting `scripts/` and `references/`, usage telemetry, read-only `/skills audit`, post-turn nudges, and content-addressed snapshot rollback. ([Details](./docs/reference.md#skill-manager))
 - Resilient Cron & Heartbeat: isolated temporary-session schedules, digest-bound approval, decoupled delivery retry, per-job KV state, deterministic `preflight` scripts, `contextFrom` chaining, incident deduplication, quota backoff, and reply-to-broadcast continuity. ([Details](./docs/reference.md#scheduled-tasks-and-heartbeat))
-- Paseo / ACP shared brain: one-command `wanda paseo sync --all --install-plugin --reload` integration—`agy` bots run via `wanda acp-proxy` (automatically using named `better-paseo-antigravity` slots when installed, or generic ACP otherwise), while Pi Agent and future non-ACP bots share the single bundled [`paseo-wanda-brain`](./plugins/paseo-wanda-brain/README.md) hook plugin so desktop and Telegram sessions share `BOT.md`, `MEMORY.md`, skills, and history without Telegram credentials. ([Paseo Setup Guide](./docs/paseo.md) · [Templates](./templates/paseo/paseo.config.providers.example.json))
+- Paseo / ACP shared brain (Agent Mode): one-command `wanda paseo sync --all --install-plugin --reload` integration—`agy` bots run via `wanda acp-proxy` (automatically using named `better-paseo-antigravity` slots when installed, or generic ACP otherwise), while Codex and Pi Agent bots share the single bundled [`paseo-wanda-brain`](./plugins/paseo-wanda-brain/README.md) hook plugin so desktop and Telegram sessions share `BOT.md`, `MEMORY.md`, skills, and history without Telegram credentials. ([Paseo Setup Guide](./docs/paseo.md) · [Templates](./templates/paseo/paseo.config.providers.example.json))
 
 ## Quick Start
 

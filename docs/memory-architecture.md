@@ -2,7 +2,7 @@
 
 English | [简体中文](./memory-architecture.zh-CN.md) · [Back to README](../README.md) · [Usage Guide](./usage-guide.md) · [Detailed Reference](./reference.md)
 
-Wanda's memory architecture stays strictly plain-text: no vector database, no separate index database that can drift out of sync, and zero LLM SDK dependencies. Every durable asset lives as readable Markdown on local disk and loads through a three-tier progressive disclosure pipeline mirroring Wanda's Skills architecture.
+Wanda's memory architecture stays strictly plain-text: long-term memory uses no vector database, no separate index database that can drift out of sync, and zero LLM SDK dependencies. Every durable memory asset lives as readable Markdown on local disk and loads through a three-tier progressive disclosure pipeline mirroring Wanda's Skills architecture (conversation archives likewise keep redacted monthly JSONL as the sole plain-text source of truth, accelerated only by a private, rebuildable SQLite FTS5 search cache).
 
 ## 1. Four-Layer Boundaries (No Duplicate Sources of Truth)
 
