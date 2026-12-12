@@ -7,6 +7,8 @@ import { log, redactSecrets } from "../../logger.js";
 import { isSensitivePath } from "../outbound-files.js";
 import { protectedStatePaths, isProtectedStatePath } from "../file-safety.js";
 import { acquireExclusiveLock, readSafeUtf8Snapshot, snapshotDirChain, verifyDirChain } from "../safe-io.js";
+import { readHistoryIndex, type HistoryIndex } from "./history-index.js";
+import { candidates, neighbors, regexBudget, telegramField } from "./history-index-query.js";
 import { atomicWrite } from "../secure-json-file.js";
 
 export interface HistoryOptions {
@@ -77,6 +79,10 @@ export function redactHistory(text: string): string {
   if (!secrets?.size) return redacted;
   const pattern = [...secrets].sort((a, b) => b.length - a.length).map(value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
   return redacted.replace(new RegExp(pattern, "g"), "[credential hidden]");
+}
+
+export function cleanHistoryField(value: string): string {
+  return redactHistory(value.replace(/[\p{Cc}\p{Cf}]/gu, c => c === "\n" || c === "\t" ? c : ""));
 }
 
 function fail(): never { throw new Error("unsafe history path"); }
@@ -329,7 +335,8 @@ export function parseHistoryRow(line: string, file: string, number: number, offs
       (row.sessionId !== undefined && typeof row.sessionId !== "string") ||
       (row.threadId !== undefined && (!Number.isSafeInteger(row.threadId) || row.threadId <= 0))) return;
     const anchor = row.v === 2 ? row.id! : `v1:${file.slice(0, -6)}:${offset}:${createHash("sha256").update(line).digest("hex").slice(0, 16)}`;
-    return { ...row, text: limitText(redactHistory(row.text), MAX_HISTORY_TEXT_CHARACTERS), file, line: number, offset, anchor } as Row;
+    const text = limitText(cleanHistoryField(row.text), MAX_HISTORY_TEXT_CHARACTERS);
+    return { ...row, text, file, line: number, offset, anchor } as Row;
   } catch { return; }
 }
 export function historyExcerpt(text: string, offset: number, length: number): string {
@@ -341,7 +348,7 @@ function sameConversation(a: Row, b: Row): boolean {
   return a.sessionId ? a.sessionId === b.sessionId : !b.sessionId && a.chatKey === b.chatKey;
 }
 
-/** The sole bounded file reader for legacy Telegram search, CLI and MCP. Undefined rows
+/** Bounded read-only fallback for legacy Telegram search, CLI and MCP. Undefined rows
  * are adjacency barriers. No mkdir, repair, index, state writes or implicit whole-file reads. */
 export function scanHistory(options: HistoryOptions, month?: string): { rows: Array<Row | undefined>; budgetReached: boolean; unavailable: boolean } {
   const result = { rows: [] as Array<Row | undefined>, budgetReached: false, unavailable: false };
@@ -397,54 +404,69 @@ export function scanHistory(options: HistoryOptions, month?: string): { rows: Ar
 export function searchHistory(options: HistoryOptions, rawQuery: string): HistorySearchResult {
   const query = parseQuery(rawQuery);
   if ("kind" in query) return query;
-  const { rows, budgetReached } = scanHistory(options, query.month);
-  const result: Extract<HistorySearchResult, { kind: "ok" }> = { kind: "ok", matches: [], hasMore: false, budgetReached };
-  const terms = query.regex ? [] : [...new Set(query.keyword!.split(/\s+/u).filter(Boolean))];
-  const toHit = (index: number, row: Row, at: number): HistoryHit => {
-    // Skip interleaved conversations, but never cross files, malformed rows, or a same-role neighbor.
-    const neighbor = (direction: number): Row | undefined => {
-      for (let cursor = index + direction; cursor >= 0 && cursor < rows.length; cursor += direction) {
-        const other = rows[cursor];
-        if (!other || other.file !== row.file) return;
-        if (sameConversation(row, other)) return other.role !== row.role ? other : undefined;
-      }
+  const run = (view?: HistoryIndex): HistorySearchResult => {
+    const scan = view ? undefined : scanHistory(options, query.month);
+    const result: Extract<HistorySearchResult, { kind: "ok" }> = {
+      kind: "ok", matches: [], hasMore: false, budgetReached: scan?.budgetReached ?? false,
     };
-    const preferred = row.role === "user" ? -1 : 1;
-    const context = neighbor(preferred) ?? neighbor(-preferred);
-    return { ts: row.ts, role: row.role, chatKey: row.chatKey, threadId: row.threadId,
-      sessionId: row.sessionId, kind: row.kind, excerpt: historyExcerpt(row.text, at, 200),
-      ...(row.v === 2 ? { v: 2 as const, id: row.id, origin: row.origin } : {}),
-      ...(context ? { contextRole: context.role, contextExcerpt: historyExcerpt(context.text, 0, 100) } : {}),
-      file: row.file, ...(row.line ? { line: row.line } : {}) };
+    const terms = query.regex ? [] : [...new Set(query.keyword!.split(/\s+/u).filter(Boolean))];
+    type Match = { row: Row; index: number; at: number; matched: number };
+    const strict: Match[] = [], partial: Match[] = [];
+    const withinBudget = regexBudget();
+    let index = -1;
+    for (const row of view ? candidates(view, terms, undefined, query.regex) : scan!.rows) {
+      index++;
+      if (!row) continue;
+      if (!view && query.regex && !withinBudget(row.text)) { result.budgetReached = true; break; }
+      const text = view ? redactSecrets(row.text) : row.text;
+      let at = -1, matched = 0;
+      if (query.regex) at = query.regex.exec(text)?.index ?? -1;
+      else {
+        const lower = text.toLowerCase();
+        for (const term of terms) {
+          const pos = lower.indexOf(term);
+          if (pos < 0) continue;
+          matched++;
+          if (at < 0 || pos < at) at = pos;
+        }
+      }
+      if (at < 0) continue;
+      const hit = { row, index, at, matched };
+      if (matched === terms.length) {
+        strict.push(hit);
+        if (strict.length > MAX_HISTORY_MATCHES) break;
+      } else if (!strict.length) {
+        partial.push(hit);
+        partial.sort((a, b) => b.matched - a.matched || a.index - b.index);
+        if (partial.length > MAX_HISTORY_MATCHES + 1) partial.pop();
+      }
+    }
+    const hits = strict.length ? strict : partial;
+    if (view?.budgetReached) result.budgetReached = true;
+    if (!strict.length && partial.length) result.relaxed = true;
+    result.hasMore = hits.length > MAX_HISTORY_MATCHES;
+    result.matches = hits.slice(0, MAX_HISTORY_MATCHES).map(({ index, row, at }) => {
+      const neighbor = (step: number): Row | undefined => {
+        if (view) {
+          for (const other of neighbors(view, row, step < 0, true)) return other.role !== row.role ? other : undefined;
+          return;
+        }
+        for (let cursor = index + step; cursor >= 0 && cursor < scan!.rows.length; cursor += step) {
+          const other = scan!.rows[cursor];
+          if (!other || other.file !== row.file) return;
+          if (sameConversation(row, other)) return other.role !== row.role ? other : undefined;
+        }
+      };
+      const preferred = row.role === "user" ? -1 : 1;
+      const context = neighbor(preferred) ?? neighbor(-preferred);
+      return { ts: row.ts, role: row.role, chatKey: telegramField(row.chatKey), threadId: row.threadId,
+        sessionId: row.sessionId ? telegramField(row.sessionId) : undefined, kind: row.kind,
+        excerpt: historyExcerpt(cleanHistoryField(row.text), at, 200),
+        ...(row.v === 2 ? { v: 2 as const, id: telegramField(row.id!), origin: row.origin } : {}),
+        ...(context ? { contextRole: context.role, contextExcerpt: historyExcerpt(cleanHistoryField(context.text), 0, 100) } : {}),
+        file: row.file, ...(row.line ? { line: row.line } : {}) };
+    });
+    return result;
   };
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i]; if (!row) continue;
-    let at = -1;
-    if (query.regex) at = query.regex.exec(row.text)?.index ?? -1;
-    else {
-      const lower = row.text.toLowerCase();
-      if (terms.length === 1) at = lower.indexOf(terms[0]!);
-      else if (terms.every(term => lower.includes(term))) at = Math.min(...terms.map(term => lower.indexOf(term)));
-    }
-    if (at < 0) continue;
-    if (result.matches.length >= MAX_HISTORY_MATCHES) { result.hasMore = true; break; }
-    result.matches.push(toHit(i, row, at));
-  }
-  if (!query.regex && terms.length >= 2 && result.matches.length === 0) {
-    const candidates: Array<{ index: number; row: Row; at: number; matched: number }> = [];
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i]; if (!row) continue;
-      const lower = row.text.toLowerCase();
-      const matchedTerms = terms.filter(term => lower.includes(term));
-      if (matchedTerms.length === 0) continue;
-      candidates.push({ index: i, row, at: Math.min(...matchedTerms.map(term => lower.indexOf(term))), matched: matchedTerms.length });
-    }
-    if (candidates.length > 0) {
-      candidates.sort((a, b) => b.matched - a.matched || a.index - b.index);
-      result.hasMore = candidates.length > MAX_HISTORY_MATCHES;
-      result.matches = candidates.slice(0, MAX_HISTORY_MATCHES).map(c => toHit(c.index, c.row, c.at));
-      result.relaxed = true;
-    }
-  }
-  return result;
+  return readHistoryIndex(options, run, query.month) ?? run();
 }

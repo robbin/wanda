@@ -9,6 +9,7 @@ import { StdioTransport } from "./backend/agy/transport.js";
 import { RpcAcpClient } from "./backend/agy/client.js";
 import { PiRpcClient } from "./backend/pi/rpc-client.js";
 import { checkPiVersion } from "./backend/pi/version.js";
+import { startHistoryMaintenance } from "./bridge/memory/history-maintenance.js";
 import { StateStore } from "./bridge/state-store.js";
 import { CronScheduler } from "./bridge/cron/scheduler.js";
 import { ReviewService } from "./bridge/review/review.js";
@@ -201,7 +202,10 @@ async function runBot(hooks: RuntimeHooks): Promise<void> {
       },
     },
   );
-  await runBotLifecycle({ client, manager, telegram, scheduler, reviewAuto }, hooks);
+  const stopMaintenance = startHistoryMaintenance({ defaultCwd: config.defaultCwd, allowedRoots: config.allowedCwdRoots,
+    stateFile: config.stateFile, historyArchiveEnabled: config.historyArchiveEnabled });
+  try { await runBotLifecycle({ client, manager, telegram, scheduler, reviewAuto }, hooks); }
+  finally { await stopMaintenance(); }
 }
 
 export interface BotLifecycleDeps {

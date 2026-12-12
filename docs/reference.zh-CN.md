@@ -136,13 +136,18 @@ Wanda 工具审批透传已有 Telegram 权限卡片；支持的 `extension_ui_r
 
 这是脱敏、有界的可检索对话归档，不保存完整工具原始日志或附件全文。默认将脱敏对话追加到 `<DEFAULT_CWD>/history/YYYY-MM.jsonl`，按宿主机本地月份分档，目录 `0700`、文件 `0600`。新记录采用 `v: 2` 格式，包含稳定 UUID `id` 与调用方指定的 `origin`（`interactive`、`scheduled`、`memory_consolidation`、`review`），同时保留 `ts`、`role`、`chatKey`、可选 `threadId`、`sessionId`、`cwd`、`kind`（`message`、`async`、`partial`、`scheduled`）、`text` 和可选 `truncated`，并向后兼容旧 v1 记录。用户侧记录原始文本及图片/文件标记，不写首轮注入、上传模板、原生命令或自动恢复提示；助手侧记录完成、中断部分回复与异步正文，剥离文件回传指令行。脱敏后单条最多 16,000 个 Unicode 字符；普通网址保留，URL 凭据、敏感参数、常见 Token/API Key 和 PEM 私钥会隐藏。脱敏是尽力防护而非绝对保证，请勿在聊天中发送密钥，并妥善保护归档。写入失败只记 `history_write_failed`，不影响对话。`HISTORY_ARCHIVE_ENABLED=false` 会停止新增归档并关闭 CLI/MCP 历史检索，同时保留 Telegram 本地 `/history` 只读搜索以及 `memory_read`/`memory_write` 工具；`/topic delete` 同样保留归档。
 
-用 `/history 设计决策`、`/history release`、`/history 2026-01 项目` 或 `/history /发布|release/i` 本地检索，不启动 ACP、不消耗 token、不失效静默恢复。按月份与行号倒序扫描，返回最近 8 条命中，展示主聊天/话题来源、会话短 ID、角色与紧邻对方角色的上下文。单次最多扫描 24 个月度文件、累计读取 20 MiB，结果未完整时提示更多命中或预算上限。正则最长 120 字符，并保守限制重复量词、反向引用及环视。
+月度 JSONL 是唯一权威源。Bot 的后台 worker 在 `dirname(STATE_FILE)/cache/history/<归档路径哈希>/` 维护可重建的私有 SQLite FTS5 缓存。状态和缓存目录应保持 0700，文件为 0600。查询不写库，只在内存补齐新增尾部或变动月份（最多 8 MiB、32,768 行），超限则退回有界扫描；不安全的归档会被排除。索引正则检索有独立预算（50,000 行、正文 32 MiB 或 1 秒，逐行检查）。CLI/MCP 关键词检索默认 `sort: "recent"`，按不区分大小写的字面子串匹配；`"relevance"` 在相同命中集、相同优先级桶内按多语言分词的 BM25 排序。没有可用索引或有效词元时退回时间排序。归档有变动时，若缓存词元语料超过 100,000 行或 32 MiB，也退回时间排序并提示预算上限。正则、滚动和会话列表不接受 relevance。
+
+用 `/history 设计决策`、`/history release`、`/history 2026-01 项目` 或 `/history /发布|release/i` 本地检索，不启动 ACP、不消耗 token、不失效静默恢复。按月份与行号倒序扫描，返回最近 8 条命中，展示主聊天/话题来源、会话短 ID、角色与紧邻对方角色的上下文。降级扫描单次最多读取 24 个月度文件、累计 20 MiB，结果未完整时提示更多命中或预算上限。正则最长 120 字符，并保守限制重复量词、反向引用及环视。
 
 为在 Telegram 与 Paseo 双通道统一提供结构化跨会话召回、协作式 `MEMORY.md` 写入保护及人工增量复盘，Wanda 提供共用 CLI 与极薄本地 stdio MCP 服务（保留名 `wanda-brain`，默认自动挂载到 `session/new`、`session/load`、`session/resume`，可通过 `WANDA_MCP_ENABLED=false` 关闭）：
 
 ```sh
 # 结构化有界历史检索、稳定锚点滚动与近期会话摘要
 wanda history search '设计 决策' --after 7d --json
+wanda history search '设计 决策' --sort relevance
+# 可选的显式维护；--rebuild 只替换派生缓存，不修改归档
+wanda history index [--rebuild]
 wanda history scroll --session-id <sessionId> --anchor <anchor> --window 5
 wanda history sessions --limit 8
 

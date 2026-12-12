@@ -104,7 +104,7 @@ Setup & Runtime:
                                Emit shared-brain instructions and wanda-brain MCP config
   paseo status|sync|unlink [options]
                                Inspect or sync Wanda bots as Paseo providers (--all, --dry-run, --reload, --json)
-  history search|scroll|sessions|append [options]
+  history search|scroll|sessions|append|index [options]
                                Read or safely append archived history (--json, --env-file supported)
   memory read|write [options]   Cooperative MEMORY.md maintenance (--json, --env-file supported)
   review run|list|show|approve|reject [options]
@@ -860,6 +860,18 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
       formatHistoryResult, HISTORY_USAGE,
     } = await import("./bridge/memory/history-cli.js");
     if (args.includes("--help")) { ctx.stdout(HISTORY_USAGE); return 0; }
+    if (args[0] === "index") {
+      try {
+        const rest = args.slice(1), force = rest.includes("--rebuild");
+        if (force) rest.splice(rest.indexOf("--rebuild"), 1);
+        if (rest.length && (rest.length !== 2 || rest[0] !== "--env-file" || !rest[1] || rest[1].startsWith("--"))) throw new Error();
+        const { options } = loadCliBrainConfig(ctx, rest[1]);
+        const { syncHistoryIndex } = await import("./bridge/memory/history-index.js");
+        if (!syncHistoryIndex(options, force)) throw new Error();
+        ctx.stdout("History index updated.");
+        return 0;
+      } catch { ctx.stderr("History index maintenance unavailable (details omitted)."); return 1; }
+    }
     if (args[0] === "append") {
       setLogStream("stderr");
       let appendArgs;
