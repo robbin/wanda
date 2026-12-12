@@ -5,6 +5,7 @@ import { searchHistory } from "../bridge/memory/history.js";
 import { knowledgeCapture, type KnowledgeCaptureInput } from "../bridge/knowledge/capture.js";
 import { loadLongTermMemory, MAX_MEMORY_BYTES } from "../bridge/memory/memory.js";
 import { parseOutboundRequest } from "../bridge/outbound-files.js";
+import { formatHistoryCards } from "./history-ui.js";
 import { listBotSkills, readBotSkill, skillDescription, SKILL_MANAGER_NAME } from "../bridge/skills/skills.js";
 import type { FrontendProvider } from "../bridge/state-store.js";
 import { backendMessageKeys, commands, help, resolveLocale, type Locale, type MessageKey } from "../i18n.js";
@@ -12,7 +13,7 @@ import { log, redact, redactSecrets } from "../logger.js";
 import type { BotMemoryAction, BotMenu, BotSessionMenu } from "./bot-events.js";
 import type { BotServices } from "./bot.js";
 import type { createCronUi } from "./cron-ui.js";
-import { formatContextUsage, renderTables, splitText, type telegramRetry as retryFn } from "./formatter.js";
+import { formatContextUsage, renderTables, splitText, telegramError, type telegramRetry as retryFn } from "./formatter.js";
 import type { ProgressRenderer } from "./progress-renderer.js";
 import { parseProviderArgument, type ProviderActionKind, type ProviderActions } from "./provider-actions.js";
 import type { createReviewUi } from "./review-ui.js";
@@ -112,19 +113,27 @@ export function registerBotCommands(deps: BotCommandsDeps) {
   }));
 
   bot.command("history", safe(async ctx => {
-    const result = await (services.searchHistory ?? searchHistory)(manager.memoryOptions(), argument(ctx));
+    const rawQuery = argument(ctx);
+    const result = await (services.searchHistory ?? searchHistory)(manager.memoryOptions(), rawQuery);
     if (result.kind !== "ok") { await reply(ctx, ct(ctx, result.kind === "usage" ? "historyUsage" : "historyInvalidRegex")); return; }
-    const role = (value: string) => value === "user" ? ct(ctx, "historyUser") : value === "assistant" ? ct(ctx, "historyAssistant") : value;
-    const entries = result.matches.map(match => {
-      const threadId = match.threadId ?? parseChatKey(match.chatKey).threadId;
-      const date = new Date(match.ts);
-      return ct(ctx, "historyEntry", { date: Number.isFinite(date.getTime()) ? date.toISOString() : ct(ctx, "unknownTime"),
-        source: threadId === undefined ? ct(ctx, "mainChat") : ct(ctx, "topicThread", { id: threadId }),
-        session: match.sessionId === undefined ? ct(ctx, "none") : redactSecrets(match.sessionId).slice(0, 8), role: role(match.role), kind: match.kind, excerpt: match.excerpt }) +
-        (match.contextExcerpt ? "\n" + ct(ctx, "historyContext", { role: role(match.contextRole ?? "assistant"), excerpt: match.contextExcerpt }) : "");
-    });
-    await reply(ctx, [ct(ctx, entries.length ? "historyTitle" : "historyEmpty"), ...(result.relaxed ? [ct(ctx, "historyRelaxed")] : []), ...entries,
-      ...(result.hasMore ? [ct(ctx, "historyMore")] : []), ...(result.budgetReached ? [ct(ctx, "historyBudget")] : [])].join("\n\n"));
+    if (!result.matches.length) {
+      const parts = [ct(ctx, "historyEmpty"), ...(result.budgetReached ? [ct(ctx, "historyBudget")] : [])];
+      await reply(ctx, parts.join("\n\n"));
+      return;
+    }
+    const chunks = formatHistoryCards(rawQuery, result, (code, params) => ct(ctx, code, params));
+    for (const chunk of chunks) {
+      try {
+        await telegramRetry(() => sendText(key(ctx), chunk.html, { parse_mode: "HTML" }));
+      } catch (error) {
+        const e = telegramError(error);
+        if (e.error_code === 400 && /parse entities|entity|unsupported start tag/i.test(e.description ?? "")) {
+          await telegramRetry(() => sendText(key(ctx), chunk.plain));
+        } else {
+          throw error;
+        }
+      }
+    }
   }));
 
   bot.command("note", safe(async ctx => {

@@ -41,9 +41,12 @@ for (const locale of ["en", "zh"] as const) test("Telegram history relaxed match
   const h = mockTelegram(t, {}, "normal", { languageCode: locale, messageBatchMs: 60000 });
   appendHistory(h.manager.memoryOptions(), { role: "user", chatKey: "1", kind: "message", origin: "interactive", text: "alpha-only result" });
   await h.message("/history alpha absent");
-  const output = String(sends(h).at(-1)!.payload.text);
-  assert.ok(output.startsWith(text(locale, "historyTitle") + "\n\n" + text(locale, "historyRelaxed") + "\n\n"));
-  assert.ok(output.includes("alpha-only result")); assert.equal(existsSync(h.stateFile), false);
+  const last = sends(h).at(-1)!.payload;
+  const output = String(last.text);
+  assert.equal(last.parse_mode, "HTML");
+  assert.ok(output.includes(text(locale, "historyHeader", { query: "alpha absent", count: 1, unit: text(locale, "historyTurnOne") })));
+  assert.ok(output.includes(text(locale, "historyRelaxed")));
+  assert.ok(output.includes("<b>alpha</b>-only result")); assert.equal(existsSync(h.stateFile), false);
   await h.message("queued input"); const state = readFileSync(h.stateFile);
   for (const query of ["alpha", "alpha result", "/alpha/i", "absent missing"]) {
     await h.message("/history " + query); assert.ok(!String(sends(h).at(-1)!.payload.text).includes(text(locale, "historyRelaxed")));
@@ -83,24 +86,183 @@ for (const locale of ["en", "zh"] as const) test("memory skipped/empty views and
   assert.equal(sends(h).at(-1)?.payload.text, body); assert.equal(h.launches(), 0);
 });
 
-for (const locale of ["en", "zh"] as const) test("history formats dates, source, session, roles and nearby context as plain text: " + locale, async t => {
+for (const locale of ["en", "zh"] as const) test("history formats compact HTML cards, escapes markup, highlights matches and merges same-turn Q&A: " + locale, async t => {
   let query = "", options: unknown;
   const h = mockTelegram(t, { searchHistory: (o, q) => {
     options = o; query = q;
     return { kind: "ok", matches: [
-      { ts: "2026-06-01T01:02:03.000Z", role: "user", chatKey: "1", sessionId: "abcdefgh-rest", kind: "message", excerpt: "<b>literal</b> **not markdown**", contextRole: "assistant", contextExcerpt: "Near answer" },
-      { ts: "2026-06-02T00:00:00.000Z", role: "assistant", chatKey: "1:42", threadId: 42, kind: "async", excerpt: "Topic match", contextRole: "user", contextExcerpt: "Near question" },
+      { ts: "2026-06-01T01:02:03.000Z", role: "assistant", chatKey: "1", sessionId: "abcdefgh-rest", kind: "message", file: "2026-06.jsonl", line: 2, offset: 120,
+        excerpt: "### Summary\n\n<b>literal</b> **not markdown** " + "x".repeat(170), contextRole: "user", contextExcerpt: "/skills use query literal", contextDirection: "before", contextLine: 1, contextOffset: 0, contextChatKey: "1" },
+      { ts: "2026-06-01T01:01:00.000Z", role: "user", chatKey: "1", sessionId: "abcdefgh-rest", kind: "message", file: "2026-06.jsonl", line: 1, offset: 0,
+        excerpt: "/skills use query literal", contextRole: "assistant", contextExcerpt: "### Summary\n\n<b>literal</b> **not markdown**", contextDirection: "after", contextLine: 2, contextOffset: 120, contextChatKey: "1" },
+      { ts: "2026-06-02T00:00:00.000Z", role: "assistant", chatKey: "1:42", threadId: 42, kind: "async", file: "2026-06.jsonl", line: 5, offset: 500,
+        excerpt: "Topic literal match", contextRole: "user", contextExcerpt: "Near question", contextDirection: "before", contextChatKey: "1:42", contextThreadId: 42 },
     ], hasMore: true, budgetReached: true };
   } }, "normal", { languageCode: locale, hasTopicsEnabled: true });
   await h.message("/history /literal/i", 1, "private", 10);
   assert.equal(query, "/literal/i"); assert.deepEqual(options, h.manager.memoryOptions());
   const output = sends(h).at(-1)!.payload;
-  assert.equal(output.message_thread_id, 10); assert.equal(output.chat_id, "1"); assert.equal(output.parse_mode, undefined);
+  assert.equal(output.message_thread_id, 10); assert.equal(output.chat_id, "1"); assert.equal(output.parse_mode, "HTML");
   const body = String(output.text);
-  for (const value of ["2026-06-01T01:02:03.000Z", "abcdefgh", "<b>literal</b> **not markdown**", "Near answer", "Near question",
-    text(locale, "mainChat"), text(locale, "topicThread", { id: 42 }), text(locale, "historyUser"), text(locale, "historyAssistant"),
-    text(locale, "historyMore"), text(locale, "historyBudget")]) assert.ok(body.includes(value), value);
-  assert.doesNotMatch(body, /abcdefgh-rest/); assert.equal(h.launches(), 0);
+  // Same-turn Q&A is deduplicated into 1 card (total 2 turns, not 3 entries), with Q before A.
+  assert.ok(body.includes(text(locale, "historyHeader", { query: "/literal/i", count: 2, unit: text(locale, "historyTurnMany") })));
+  assert.equal(body.match(/\/skills use query/g)?.length, 1);
+  assert.ok(body.indexOf(text(locale, "historyAsk") + "/skills use query") < body.indexOf(text(locale, "historyAnswer") + "Summary"));
+  // Raw HTML is escaped while matched text is highlighted and long answers become expandable blockquotes.
+  assert.ok(body.includes("&lt;b&gt;<b>literal</b>&lt;/b&gt; **not markdown**"));
+  assert.ok(body.includes("<blockquote expandable>"));
+  assert.ok(!body.includes("### Summary"));
+  // Machine noise (raw UTC ISO, [message], hex session ID) is hidden; non-default kind and source stay clear.
+  for (const value of [text(locale, "mainChat"), text(locale, "topicThread", { id: 42 }), text(locale, "historyKindAsync"),
+    "Near question", text(locale, "historyMore"), text(locale, "historyBudget")]) assert.ok(body.includes(value), value);
+  assert.doesNotMatch(body, /2026-06-01T01:02:03\.000Z|\[message\]|abcdefgh/);
+  assert.equal(h.launches(), 0);
+});
+
+test("history merges same-turn Q&A across interleaved lines and >10m turns when neighbor offset matches", async t => {
+  const h = mockTelegram(t, { searchHistory: () => ({
+    kind: "ok", matches: [
+      { ts: "2026-12-12T09:45:39.000Z", role: "assistant", chatKey: "1", sessionId: "9fbc2ed6", kind: "message", file: "2026-12.jsonl", line: 624, offset: 9000,
+        excerpt: "…middle match needle tail", contextRole: "user", contextExcerpt: "Long prefix intro…", contextDirection: "before", contextLine: 621, contextOffset: 8200 },
+      { ts: "2026-12-12T09:06:44.000Z", role: "user", chatKey: "1", sessionId: "9fbc2ed6", kind: "message", file: "2026-12.jsonl", line: 621, offset: 8200,
+        excerpt: "…shared overlap segment here with needle keyword at the end", contextRole: "assistant", contextExcerpt: "Assistant intro reply…", contextDirection: "after", contextLine: 624, contextOffset: 9000 },
+    ], hasMore: false, budgetReached: false,
+  }) }, "normal", { languageCode: "zh" });
+  await h.message("/history needle");
+  const body = String(sends(h).at(-1)!.payload.text);
+  assert.ok(body.includes("历史搜索：needle（共 1 轮）"));
+  assert.ok(body.includes("问：…shared overlap segment here with <b>needle</b> keyword at the end"));
+  assert.ok(body.includes("答：…middle match <b>needle</b> tail"));
+});
+
+test("history never merges reversed adjacent turns, different topics, or disguises reverse neighbors as same-turn Q&A", async t => {
+  const h = mockTelegram(t, { searchHistory: () => ({
+    kind: "ok", matches: [
+      // Turn 2 user (line 102) and Turn 1 assistant (line 101) are adjacent but reversed: MUST NOT merge!
+      { ts: "2026-06-01T10:02:00.000Z", role: "user", chatKey: "1", sessionId: "s1", kind: "message", file: "2026-06.jsonl", line: 102, offset: 200,
+        excerpt: "database index needed?", contextRole: "assistant", contextExcerpt: "database backup finished", contextDirection: "before", contextLine: 101, contextOffset: 100 },
+      { ts: "2026-06-01T10:01:00.000Z", role: "assistant", chatKey: "1", sessionId: "s1", kind: "message", file: "2026-06.jsonl", line: 101, offset: 100,
+        excerpt: "database backup finished", contextRole: "user", contextExcerpt: "database index needed?", contextDirection: "after", contextLine: 102, contextOffset: 200 },
+      // Same sessionId but different chatKey/topic: MUST NOT merge!
+      { ts: "2026-06-01T10:05:00.000Z", role: "assistant", chatKey: "1:9", threadId: 9, sessionId: "s2", kind: "message", file: "2026-06.jsonl", line: 106, offset: 600,
+        excerpt: "database topic answer" },
+      { ts: "2026-06-01T10:04:00.000Z", role: "user", chatKey: "1:8", threadId: 8, sessionId: "s2", kind: "message", file: "2026-06.jsonl", line: 105, offset: 500,
+        excerpt: "database topic question" },
+    ], hasMore: false, budgetReached: false,
+  }) }, "normal", { languageCode: "zh", hasTopicsEnabled: true });
+  await h.message("/history database");
+  const body = String(sends(h).at(-1)!.payload.text);
+  assert.ok(body.includes("历史搜索：database（共 4 轮）"));
+  assert.ok(body.includes("上文答：database backup finished"));
+  assert.ok(body.includes("下文问：database index needed?"));
+  assert.ok(!body.includes("答：database backup finished\n\n<b>2."));
+});
+
+test("real archive search never attaches cross-topic context to single or dual hits sharing a sessionId", async t => {
+  const h = mockTelegram(t, {}, "normal", { languageCode: "zh", hasTopicsEnabled: true });
+  const opts = h.manager.memoryOptions();
+  appendHistory(opts, { role: "user", chatKey: "1:8", threadId: 8, sessionId: "shared-sess", kind: "message", origin: "interactive", text: "database index tuning?" });
+  appendHistory(opts, { role: "assistant", chatKey: "1:9", threadId: 9, sessionId: "shared-sess", kind: "message", origin: "interactive", text: "database backup complete" });
+
+  // Single hit in topic #8 must NOT attach topic #9's reply as its answer.
+  await h.message("/history tuning");
+  const singleBody = String(sends(h).at(-1)!.payload.text);
+  assert.ok(singleBody.includes("话题 #8"));
+  assert.ok(singleBody.includes("database index <b>tuning</b>?"));
+  assert.ok(!singleBody.includes("backup complete"));
+
+  // Dual hits across topic #8 and #9 must NOT merge or attach each other's cross-topic context.
+  await h.message("/history database");
+  const dualBody = String(sends(h).at(-1)!.payload.text);
+  assert.ok(dualBody.includes("历史搜索：database（共 2 轮）"));
+  assert.equal(dualBody.match(/backup complete/g)?.length, 1);
+  assert.equal(dualBody.match(/index tuning/g)?.length, 1);
+});
+
+test("history zero-width regex on emoji terminates cleanly and dotted-I case folding preserves valid UTF-16 highlights", async t => {
+  const h = mockTelegram(t, { searchHistory: (_o, q) => ({
+    kind: "ok", matches: [
+      { ts: "2026-06-01T01:02:03.000Z", role: "assistant", chatKey: "1", kind: "message",
+        excerpt: q.startsWith("/") ? "😀🎉 rocket 🚀 test" : "İABC and İ😀 and İA" },
+    ], hasMore: false, budgetReached: false,
+  }) }, "normal", { languageCode: "en" });
+  const start = Date.now();
+  await h.message("/history /a*/i");
+  assert.ok(Date.now() - start < 2000);
+  const regexBody = String(sends(h).at(-1)!.payload.text);
+  assert.ok(regexBody.includes("😀🎉 rocket 🚀 test"));
+  assert.equal(regexBody.isWellFormed(), true);
+
+  await h.message("/history abc 😀");
+  const foldBody = String(sends(h).at(-1)!.payload.text);
+  assert.ok(foldBody.includes("İ<b>ABC</b> and İ<b>😀</b> and İA"));
+  assert.equal(foldBody.isWellFormed(), true);
+});
+
+test("history redacts sensitive queries, clamps huge headers, keeps budget notice on zero hits, and chunks entities safely", async t => {
+  let mode: "secret" | "empty-budget" | "huge" = "secret";
+  const h = mockTelegram(t, { searchHistory: () => {
+    if (mode === "empty-budget") return { kind: "ok", matches: [], hasMore: false, budgetReached: true };
+    if (mode === "huge") {
+      return {
+        kind: "ok",
+        matches: Array.from({ length: 8 }, (_, i) => ({
+          ts: `2026-06-0${i + 1}T01:02:03.000Z`, role: "assistant" as const, chatKey: "1", kind: "message" as const,
+          file: "2026-06.jsonl", line: i + 1, offset: i * 500,
+          excerpt: Array.from({ length: 18 }, () => "x&<>").join(" "),
+        })),
+        hasMore: false, budgetReached: false,
+      };
+    }
+    return { kind: "ok", matches: [
+      { ts: "2026-06-01T01:02:03.000Z", role: "user", chatKey: "1", kind: "message", excerpt: "normal hit" },
+    ], hasMore: false, budgetReached: false, relaxed: true };
+  } }, "normal", { languageCode: "zh" });
+
+  // Sensitive query must be redacted before header echo.
+  await h.message("/history normal Bearer superSecretToken123456 password=MySecretPass99");
+  const secretBody = String(sends(h).at(-1)!.payload.text);
+  assert.doesNotMatch(secretBody, /superSecretToken123456|MySecretPass99/);
+  assert.ok(secretBody.includes("[credential hidden]"));
+
+  // Zero matches with budgetReached preserves the budget warning.
+  mode = "empty-budget";
+  await h.message("/history missing");
+  const budgetBody = String(sends(h).at(-1)!.payload.text);
+  assert.ok(budgetBody.includes(text("zh", "historyEmpty")));
+  assert.ok(budgetBody.includes(text("zh", "historyBudget")));
+
+  // Near-4096 query + 8 heavy cards stay under Telegram character and entity limits.
+  mode = "huge";
+  const beforeCount = sends(h).length;
+  await h.message("/history " + "x ".repeat(1800));
+  const sentChunks = sends(h).slice(beforeCount);
+  assert.ok(sentChunks.length >= 2);
+  for (const call of sentChunks) {
+    const html = String(call.payload.text);
+    assert.ok(html.length <= 4096);
+    const openTags = (html.match(/<(?:b|i|blockquote(?:\s+expandable)?)>/g) ?? []).length;
+    assert.ok(openTags <= 80, `too many entities: ${openTags}`);
+  }
+});
+
+test("history falls back to plain text if Telegram rejects HTML entities", async t => {
+  const h = mockTelegram(t, { searchHistory: () => ({
+    kind: "ok", matches: [
+      { ts: "2026-06-01T01:02:03.000Z", role: "user", chatKey: "1", kind: "scheduled", excerpt: "daily check" },
+    ], hasMore: false, budgetReached: false,
+  }) }, "normal", {
+    languageCode: "zh",
+    api: (method, payload) => {
+      if (method === "sendMessage" && payload.parse_mode === "HTML") throw { error_code: 400, description: "Bad Request: can't parse entities" };
+    },
+  });
+  await h.message("/history daily");
+  const last = sends(h).at(-1)!.payload;
+  assert.equal(last.parse_mode, undefined);
+  assert.ok(String(last.text).includes("历史搜索：daily（共 1 轮）"));
+  assert.ok(String(last.text).includes("定时"));
+  assert.ok(String(last.text).includes("问：daily check"));
 });
 
 test("memory/history queries and invalid callbacks preserve guarded recovery and silence deadline", async t => {

@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { HistoryEntry } from "./history.js";
 import type { HistoryQuery, HistoryQueryResult } from "./history-query.js";
 
-export const HISTORY_USAGE = "wanda history search <terms> [--session-id ID] | scroll --session-id ID --anchor ANCHOR [--window 0..20] | sessions [--limit 1..20] | append [--stdin] [--json]\nOptions: --after ISO|7d --before ISO|24h --include-internal --exclude-session-id ID --include-current --json --env-file PATH";
+export const HISTORY_USAGE = "wanda history search <terms> [--session-id ID] [--sort recent|relevance] | scroll --session-id ID --anchor ANCHOR [--window 0..20] | sessions [--limit 1..20] | append [--stdin] [--json] | index [--rebuild]\nOptions: --after ISO|7d --before ISO|24h --include-internal --exclude-session-id ID --include-current --json --env-file PATH";
 
 const appendInputSchema = z.object({
   role: z.enum(["user", "assistant"]),
@@ -65,6 +65,11 @@ export function parseHistoryArgs(args: string[]): { input: HistoryQuery; json: b
     if (arg === "--json") { json = true; continue; }
     if (arg === "--include-internal") { input.includeInternal = true; continue; }
     if (arg === "--include-current") { input.excludeSessionId = null; continue; }
+    if (arg === "--sort") {
+      const sort = rest[++i];
+      if (sort !== "recent" && sort !== "relevance") throw new Error("invalid_arguments");
+      input.sort = sort; continue;
+    }
     if (arg !== "--env-file" && !Object.hasOwn(keys, arg)) throw new Error("invalid_arguments");
     const value = rest[++i]; if (!value || value.startsWith("--")) throw new Error("invalid_arguments");
     if (arg === "--env-file") { envFile = value; continue; }
@@ -85,6 +90,7 @@ export function parseHistoryArgs(args: string[]): { input: HistoryQuery; json: b
     }
     if (!input.sessionId || !input.anchor || input.query || input.limit !== undefined) throw new Error("invalid_arguments");
   } else if (positional.length || input.query || input.sessionId || input.anchor || input.window !== undefined) throw new Error("invalid_arguments");
+  if (input.sort === "relevance" && (mode !== "search" || input.query!.trim().startsWith("/"))) throw new Error("invalid_arguments");
   return { input, json, envFile };
 }
 export function formatHistoryResult(result: HistoryQueryResult): string {
