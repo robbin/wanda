@@ -59,18 +59,15 @@
   - 无人值守防失控熔断：支持按 profile／任务设置单日自动运行次数上限；超限仅暂停自动无人值守任务并提示，始终保留主人手动聊天畅通，不做复杂的按量计费估算。
   - 提供纯本地只读、零 token 消耗的 Telegram `/stats [7d|30d|all]` 斜杠命令与 `wanda stats` CLI，作为不造 Web UI 的轻量“文字版统计面板”：按手机端友好卡片汇总个人资产体量（`MEMORY.md` 占比、主题笔记数、技能分布、历史归档规模、待审提案与 `/inbox` 计数）、通道与话题交互分布及 Cron 执行统计，不打断运行中任务。
   - 提供 `wanda cron runs <id>`（及对应只读查询）查看单个任务的近期执行轨迹、跳过原因、投递状态与耗时分布，不做重型系统体检。
-- [ ] 知识库技能市场与安全安装流（Wanda Skill Catalog & Safe Install）
-  - 基于 L1 通用知识库五原语（`knowledge_search`、`knowledge_overview`、`knowledge_links`、`knowledge_health`、`knowledge_capture`）与 L2 Starter 模板演进，面向普通用户提供零重后端、基于 Git 静态清单（`catalog.json`）与官网画廊的知识库场景技能目录（如读书笔记、周复盘、旅行规划、个人 CRM、习惯追踪等）；前期继续随主仓 `templates/skills/` 维护，待数量增长或开放社区 PR 投稿时再拆出独立精选目录仓（如 `wanda-skills`）。
-  - 提供本地 `wanda skills templates` 浏览与 `wanda skills install <name>` 安全安装流，对接 `~/.wanda/shared/skills/` 多 profile 公共技能层；安装一律复用到位的待审提案与 64 位 SHA-256 摘要审批闭环（`propose -> show -> approve -> rollback`），绝不静默覆盖既有技能、绝不自动更新，并显式标出附带 `scripts/` 的代码风险告警。
-  - 社区投稿坚持 PR 人工精选与 CI 自动门禁（frontmatter 合法性、隐私与密钥扫描、`<KNOWLEDGE_ROOT>/AGENTS.md` 优先避让声明、脚本风险审计），保持纯 Markdown 标准兼容其他原生 Agent CLI。
 
 ## 远期观察（暂不排期）
 
 以下方向按未来实际需求再评估，当前不进入排期：
 
-- [ ] 更多本地 Agent 后端集成（先 Codex，后 Claude Code）：在现有 `agy` 与 `pi` 基础上继续补齐主流原生 Agent CLI 生态，保持零 LLM SDK 依赖；动手前先将外围残留的 `agy`／`pi` 二元分支收拢为能力位与后端注册表。
-  - Codex（`AGENT_BACKEND=codex`，优先）：基于原生 `codex app-server --stdio` JSON-RPC 协议接入，对齐沙箱与审批策略映射、MCP 挂载、会话恢复／列举及无工具只读 Review。
-  - Claude Code（`AGENT_BACKEND=claude`，次之）：基于 `claude -p --input-format/output-format stream-json` 按会话进程池模式接入，复用既有 JSONL 安全分帧，分阶段落地核心流式对话／MCP／只读 Review 与双向控制协议审批／提问及本地会话安全扫描。
+- [ ] 知识库技能市场与安全安装流（Wanda Skill Catalog & Safe Install）
+  - 基于 L1 通用知识库五原语（`knowledge_search`、`knowledge_overview`、`knowledge_links`、`knowledge_health`、`knowledge_capture`）与 L2 Starter 模板演进，面向普通用户提供零重后端、基于 Git 静态清单（`catalog.json`）与官网画廊的知识库场景技能目录（如读书笔记、周复盘、旅行规划、个人 CRM、习惯追踪等）；前期继续随主仓 `templates/skills/` 维护，待数量增长或开放社区 PR 投稿时再拆出独立精选目录仓（如 `wanda-skills`）。
+  - 提供本地 `wanda skills templates` 浏览与 `wanda skills install <name>` 安全安装流，对接 `~/.wanda/shared/skills/` 多 profile 公共技能层；安装一律复用到位的待审提案与 64 位 SHA-256 摘要审批闭环（`propose -> show -> approve -> rollback`），绝不静默覆盖既有技能、绝不自动更新，并显式标出附带 `scripts/` 的代码风险告警。
+  - 社区投稿坚持 PR 人工精选与 CI 自动门禁（frontmatter 合法性、隐私与密钥扫描、`<KNOWLEDGE_ROOT>/AGENTS.md` 优先避让声明、脚本风险审计），保持纯 Markdown 标准兼容其他原生 Agent CLI。
 - [ ] 受控的外部事件触发入口（Event / Webhook Trigger）：提供受控的本地事件入口（如 `wanda trigger` CLI、loopback HTTP webhook 或 Unix socket）对接外部事件，严格约束受信来源白名单、独立隔离会话、默认只读不静默外发、`untrusted` 污点标记与不暴露公网；因个人使用频率低且需谨慎防范提示词注入，暂放远期观察。
 
 ## 明确不做（设计边界）
