@@ -2,7 +2,7 @@
 
 English | [简体中文](./TODO.zh-CN.md) · [README](./README.md) · [Product Philosophy](./PHILOSOPHY.md) · [Completed Milestones](./docs/DONE.md)
 
-Building on Wanda's stable single-user AI Bot hub and native local agent backend architecture (default `agy acp`, with `pi --mode rpc` and multi-profile process isolation), this document tracks upcoming evolution items. Completed milestones are archived in [docs/DONE.md](./docs/DONE.md).
+Building on Wanda's stable single-user AI Bot hub and multi-backend native local agent architecture (default `agy acp`, with `pi --mode rpc`, `codex app-server`, `claude stream-json`, and multi-profile process isolation), this document tracks upcoming evolution items. Completed milestones are archived in [docs/DONE.md](./docs/DONE.md).
 
 Design principle: rely on native local agent CLIs as the underlying runtime to reuse native Skills, MCP, permissions, and multi-agent orchestration; keep the gateway lightweight with zero LLM SDK dependencies, focusing on messaging channels, concise memory, async push, resilience, and everyday UX.
 
@@ -13,8 +13,6 @@ Focusing on everyday mobile ergonomics, knowledge vault ergonomics, explicit pri
 - [ ] Mobile micro-interaction polish
   - Quick failure recovery buttons: on upstream 503/429 or unexpected aborts, clearly distinguish user-initiated `/cancel` from silent upstream aborts; never silently auto-replay—render context-bound, single-use, expiring "Resend" and "Switch model & retry" buttons, with an explicit duplicate-execution warning whenever the turn already observed side effects (file writes, shell commands).
   - Workspace directory bookmarks: configure frequently used directories so `/cwd` offers inline buttons for one-tap switching on mobile without typing long paths.
-  - Optional reply metadata footer (`/footer`): toggleable compact status line at the end of final replies (latency, active model & reasoning effort, context usage).
-  - [x] Telegram album delivery for multi-image/multi-file outputs: outbound file delivery now groups 2–10 consecutive photos into Telegram Media Group albums (with 45 MiB multipart-budget batching and per-photo 400 fallback).
 - [ ] Knowledge vault ergonomics (multimodal quick capture & batch-cleanup undo safety net)
   - Multimodal `/note` & `knowledge_capture`: preserve the zero-token capture path while accepting images, PDFs, and common attachments from Telegram, storing them under the inbox `assets/` subdirectory and writing a linked Markdown note card with source metadata.
   - Lightweight undo safety net for batch vault cleanup: when `<KNOWLEDGE_ROOT>` is a Git repository, offer lightweight pre-cleanup snapshot reminders or quick restore hooks before large renames or inbox triage, with zero intrusion on non-Git vaults.

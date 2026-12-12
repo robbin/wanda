@@ -187,3 +187,15 @@
   - [x] 新增 `wanda paseo status | sync | unlink`（支持 `--all`、`--dry-run`、`--mode auto|plugin|acp`、`--provider-id`、`--label`、`--install-plugin`、`--reload`、`--paseo-home`、`--json`），自动将 `agy` Bot 配到 `better-paseo-antigravity-<slug>` 动态槽位（未装插件时自动降级原生 `extends: "acp"`，统一带显式 `-p <profile>`），将 `pi` Bot 配为 `extends: "pi"` 并写入 `0600` 权限的 `~/.wanda/paseo-providers.json`。
   - [x] 加固双文件管理：协作锁、乐观锁原子写入、跨文件冲突拦截、按规范化 `paseoHome` 绑定的所有权记录（`managedProviders`，`unlink` 绝不误删手工 Provider 且重试自动清理孤立映射）、CLI 与插件统一 POSIX 权限信任边界（不改外部父目录权限）及写盘前全门禁检查。
   - [x] 新增内置极薄纯服务端钩子插件 `plugins/paseo-wanda-brain/`（含中英文 README 与 Overview、发行白名单打包及 CI 校验），直接委托主仓 `wanda brain-context` 与 `wanda history append`，具备最小 OS/运行时子进程环境变量白名单、内置保留 Provider 跳过、Pi 延迟 MCP 挂载、会话冻结 `defaultCwd` 防漂移与防符号链接替换、逐条消息撤销复验及跨月幂等去重（`history/.idempotency.json`）；通过 3,244 项主仓测试与 4 项插件测试。
+- [x] 历史归档只读 SQLite 检索缓存与 `/history` 紧凑问答卡片（v1.4.0）
+  - [x] 为脱敏 JSONL 历史建立私有只读 SQLite 检索缓存，保留精确词法匹配过滤与隔离 worker 标志，保持 JSONL 作为唯一事实源。
+  - [x] 优化 Telegram `/history` 展示为手机端友好的紧凑问答卡片。
+- [x] 后端能力位注册表重构、原生 Codex 后端集成与运维自检增强（v1.4.0）
+  - [x] 将外围残留的 `agy`/`pi` 二元分支收拢为统一后端能力位与类型化注册表，为多原生 Agent 后端扩展打平底座。
+  - [x] 新增原生 Codex 后端（`AGENT_BACKEND=codex`）：基于 `codex app-server --stdio` JSON-RPC 协议集成，支持审批护栏、`plan` 模式只读校验、完整思考强度档位、`CODEX_SERVICE_TIER` 配置、Brain MCP 挂载、会话恢复与无工具只读 `/review`，并补齐 Paseo 发现与双语文档。
+  - [x] 新增 `versions.json` 版本清单并在 `wanda --version`、`wanda doctor`、Telegram `/status` 与启动日志中展示校验后的版本号；`wanda doctor` 增补 Telegram Bot API 连通性检查。
+- [x] 原生 Claude Code 后端集成（`AGENT_BACKEND=claude`，v2.0.0）
+  - [x] 基于原生 `claude -p --input-format/output-format stream-json` 协议接入 Claude Code，保持零 LLM SDK 依赖；覆盖流式对话、分级作用域审批、受限 transcript 读取与脱敏、Brain MCP 挂载、仅限 Bot 归属回执的会话恢复、非插话回合处理、无工具隔离 `/review` 及 Paseo 集成与双语文档。
+- [x] 移动端微交互打磨第一批：Telegram 相册交付与可选回复元数据底栏（`/footer`）
+  - [x] Telegram Media Group 相册交付：沿用既有 `[[send-file: ...]]` 语法，连续 2–10 张外发图片自动打包为相册发送，支持 45 MiB multipart 预算（计入文件名与 JSON 转义后 caption 开销）自动拆组、图文音文档严格保序，以及 400 逐张降级（坏图保真回退为文档，好图仍发图片）。
+  - [x] 可选回复元数据底栏（`/footer`）：支持全局默认开关 `REPLY_FOOTER_ENABLED`（默认 `false`）与会话／话题级零 token 切换 `/footer [on|off|status]`（子话题继承，保持 `state.json` version 1）；在 `turn-end` 同步快照耗时、当前模型与思考强度及上下文占用百分比，仅在成功完成的主对话回复末尾以安全转义的 HTML 斜体展示，不写入 `history/` 归档。

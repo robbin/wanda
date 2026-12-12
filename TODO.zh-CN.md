@@ -2,7 +2,7 @@
 
 [English](./TODO.md) | 简体中文 · [README](./README.zh-CN.md) · [产品设计哲学](./PHILOSOPHY.zh-CN.md) · [已完成里程碑](./docs/DONE.zh-CN.md)
 
-基于当前稳定的个人 AI Bot 中枢与本地 Agent 后端架构（默认 `agy acp`，已支持 `pi --mode rpc` 与 Multi-profile 独立进程隔离），本文档维护接下来的待办演进清单。历史已交付功能归档于 [docs/DONE.zh-CN.md](./docs/DONE.zh-CN.md)。
+基于当前稳定的个人 AI Bot 中枢与多原生本地 Agent 后端架构（默认 `agy acp`，已支持 `pi --mode rpc`、`codex app-server`、`claude stream-json` 与 Multi-profile 独立进程隔离），本文档维护接下来的待办演进清单。历史已交付功能归档于 [docs/DONE.zh-CN.md](./docs/DONE.zh-CN.md)。
 
 设计原则：以本机原生 Agent CLI 作为底层运行时，复用原生 Skills、MCP、权限与多 Agent 编排能力；网关层保持轻量化与零 LLM SDK 依赖，聚焦消息通道、简洁记忆、异步推送、容错与日常交互体验。
 
@@ -13,8 +13,6 @@
 - [ ] 移动端微交互打磨
   - 失败快捷恢复按钮：上游 503／429 或异常中断时，明确区分“主人主动 `/cancel`”与“上游静默 abort”；继续坚持不自动静默重放，在提示卡片上提供绑定当次上下文、一次性有效且带时效的「重新发送」与「切换模型后重试」按钮，且若本轮已观测到写文件／执行命令等对外副作用，在重发按钮上显式提示可能重复执行。
   - 常用工作区书签切换：支持配置常用目录书签，`/cwd` 弹出内联按钮一键切换工作目录，免去手机端手敲长路径。
-  - 可选回复元数据底栏（`/footer`）：按需在最终回复末尾附带极简运行状态（耗时、当前模型与思考强度、上下文占用比），默认可开关。
-  - [x] 多图／多文件成品的 Telegram 相册交付：已升级外发文件通道，连续 2–10 张图片自动打包为 Telegram Media Group 相册发送（含 45 MiB multipart 预算自动拆组与 400 逐张降级）。
 - [ ] 知识库进阶体验（非纯文字速记投喂与批量整理“后悔药”）
   - `/note` 与 `knowledge_capture` 非纯文字投喂：保持零 Token 速记链路，支持接收 Telegram 发送的图片、PDF 等常见附件，自动存入收件箱 `assets/` 子目录并生成附带相对链接与来源信息的 Markdown 卡片。
   - 知识库批量整理轻量安全网：针对 Git 管理的 `<KNOWLEDGE_ROOT>`，在执行大范围整理、重命名或收件箱分拣前提供轻量快照提示或便捷还原入口，对非 Git 知识库保持零侵入。
