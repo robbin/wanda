@@ -10,10 +10,10 @@ for (const dryRun of [false, true]) test("doctor --all selects each profile back
   const root = temp(t), home = resolve(root, "home"), wandaHome = resolve(home, ".wanda"), app = resolve(wandaHome, "app");
   mkdirSync(resolve(app, "dist"), { recursive: true }); writeFileSync(resolve(app, "dist/index.js"), "//offline");
   const node = resolve(home, "bin/node"); mkdirSync(dirname(node)); writeFileSync(node, "offline");
-  for (const [name, backend, binary] of [["default", "agy", "mock-agy"], ["writing", "pi", "mock-pi"]]) {
+  for (const [name, backend, binary] of [["default", "agy", "mock-agy"], ["writing", "pi", "mock-pi"], ["coding", "codex", "mock-codex"]]) {
     const p = resolveProfileLayout(wandaHome, name!, "linux", home);
     mkdirSync(p.workspace, { recursive: true }); mkdirSync(dirname(p.stateFile), { recursive: true });
-    writeFileSync(p.envFile, `TELEGRAM_BOT_TOKEN=${name}-fixture\nTELEGRAM_ALLOWED_USER_IDS=876543219\nDEFAULT_CWD=${p.workspace}\nSTATE_FILE=${p.stateFile}\nAGENT_BACKEND=${backend}\nAGY_BINARY=${binary}\nPI_BINARY=${binary}\nAUTO_SEED_SKILL_MANAGER=false\n`, { mode: 0o600 });
+    writeFileSync(p.envFile, `TELEGRAM_BOT_TOKEN=${name}-fixture\nTELEGRAM_ALLOWED_USER_IDS=876543219\nDEFAULT_CWD=${p.workspace}\nSTATE_FILE=${p.stateFile}\nAGENT_BACKEND=${backend}\nAGY_BINARY=${binary}\nPI_BINARY=${binary}\nCODEX_BINARY=${binary}\nAUTO_SEED_SKILL_MANAGER=false\n`, { mode: 0o600 });
   }
   const output: string[] = [], calls: string[] = [];
   let piVersion = "1.8.0";
@@ -22,6 +22,7 @@ for (const dryRun of [false, true]) test("doctor --all selects each profile back
       calls.push(binary);
       if (binary === node) return { code: 0, stdout: "v24.18.0" };
       if (binary === "mock-agy") { assert.deepEqual(args, ["--version"]); return { code: 0, stdout: "agy 1.5.15" }; }
+      if (binary === "mock-codex") { assert.deepEqual(args, ["--version"]); return { code: 0, stdout: "codex-cli 0.177.3" }; }
       if (binary === "mock-pi") { assert.deepEqual(args, ["--version"]); return { code: 0, stdout: "pi " + piVersion }; }
       if (binary === "systemctl") return { code: 0, stdout: "Active: active (running)" };
       assert.fail("unexpected executable, no real process permitted");
@@ -30,11 +31,14 @@ for (const dryRun of [false, true]) test("doctor --all selects each profile back
   assert.equal(await runCli(["doctor", "--all", ...(dryRun ? ["--dry-run"] : [])], ctx), 0, output.join("\n"));
   const text = output.join("\n");
   assert.match(text, /Gemini API fallback: not applicable on pi backend/);
+  assert.match(text, /Gemini API fallback: not applicable on codex backend/);
   if (dryRun) {
+    assert.ok(!calls.includes("mock-codex")); assert.match(text, /Check: codex --version \(>= 0\.177\.3/);
     assert.ok(!calls.includes("mock-agy") && !calls.includes("mock-pi"));
     assert.match(text, /Check: pi --version \(>= 1.8.0/); assert.match(text, /Check: agy --version/);
   } else {
-    assert.ok(calls.includes("mock-agy") && calls.includes("mock-pi"));
+    assert.ok(calls.includes("mock-agy") && calls.includes("mock-pi") && calls.includes("mock-codex"));
+    assert.match(text, /codex executable\/version >= 0\.177\.3/);
     assert.match(text, /pi executable\/version >= 1.8.0/); assert.match(text, /agy executable\/version >= 1.5.15/);
     calls.length = 0; output.length = 0; piVersion = "1.7.99 secret=PRIVATE";
     assert.equal(await runCli(["-p", "writing", "doctor"], ctx), 1);

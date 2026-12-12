@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
-  type AcpConfigOption, type AgentBackendKind, type CompatibleAgentBackend,
+  type AcpConfigOption, type BackendCapabilities, type CompatibleAgentBackend,
   type ElicitationRequest, type ElicitationResult, type PermissionRequest,
 } from "../../backend/types.js";
 import { classifyAcpPermissionToolCall, CONSECUTIVE_DENY_LIMIT, type PermissionPolicy } from "../../backend/permission-policy.js";
@@ -54,7 +54,7 @@ export interface InteractionRuntimeView {
 
 export interface InteractionHost {
   client(): CompatibleAgentBackend;
-  backendKind(): AgentBackendKind;
+  backendCapabilities(): Readonly<BackendCapabilities>;
   permissionPolicy(): PermissionPolicy;
   config(): { mcpEnabled?: boolean; historyArchiveEnabled?: boolean; knowledgeRoot?: string };
   runtime(chatKey: string): InteractionRuntimeView;
@@ -221,7 +221,7 @@ export class InteractionCoordinator {
     }
     let onceOnly = false;
     let sessionGrantKey: string | undefined;
-    if (this.host.backendKind() === "agy") {
+    if (this.host.backendCapabilities().acpPermissionPolicy) {
       const cfg = this.host.config();
       const classification = classifyAcpPermissionToolCall(req.toolCall as Record<string, unknown>);
       const currentMode = isolated?.bgTaskId ? isolated.approvalMode : (r?.options.find(o => o.id === "mode")?.currentValue ?? r?.state.preferredMode);
@@ -297,7 +297,7 @@ export class InteractionCoordinator {
     }
     let triggerCircuitBreak = false;
     let triggerBgCircuitBreak = false;
-    if (this.host.backendKind() === "agy") {
+    if (this.host.backendCapabilities().acpPermissionPolicy) {
       if (r) {
         if (!rejected) r.consecutivePermissionDenies = 0;
         else if (++r.consecutivePermissionDenies >= CONSECUTIVE_DENY_LIMIT) {

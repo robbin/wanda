@@ -75,7 +75,7 @@ Read [PHILOSOPHY.md](./PHILOSOPHY.md) for the full design philosophy, compoundin
 ### Requirements
 
 - Always-on macOS or Linux machine with Node.js >= 24 (`pnpm` is only needed for source development)
-- Authenticated local backend: official Google Antigravity CLI (`agy >= 1.5.15`, default) or Pi Agent (`pi >= 1.8.0`)
+- Authenticated local backend: official Google Antigravity CLI (`agy >= 1.5.15`, default), Pi Agent (`pi >= 1.8.0`) or Codex CLI (`codex >= 0.177.3`)
 - Telegram account
 
 ### 1. Prepare Your Telegram Bot Token and User ID
@@ -115,7 +115,7 @@ TELEGRAM_BOT_TOKEN=123456789:AA...
 TELEGRAM_ALLOWED_USER_IDS=123456789
 ```
 
-If the selected CLI is installed outside standard system paths, set `AGY_BINARY` or `PI_BINARY` in `~/.wanda/.env` to its persistent absolute path so background services can locate it.
+If the selected CLI is installed outside standard system paths, set `AGY_BINARY`, `PI_BINARY` or `CODEX_BINARY` in `~/.wanda/.env` to its persistent absolute path so background services can locate it.
 
 To select Pi for this profile:
 
@@ -129,12 +129,24 @@ PI_APPROVAL_MODE=default
 
 Authenticate in Pi locally first. `PI_MODEL` optionally selects `provider/modelId`; `PI_THINKING` accepts `off|minimal|low|medium|high|xhigh|max` (empty uses Pi defaults). `/model` selects Pi providers/models; `/provider` explains this instead of offering Gemini fallback. `/status` identifies the backend. Pi sessions are stored under `dirname(STATE_FILE)/pi-sessions`, never mixed with agy sessions.
 
-Pi loads a thin, dependency-free approval/MCP extension via `-e`, preserving native extensions and `builtin:mcp`. Both `agy` and `pi` share the same permission policy (`PERMISSION_POLICY=relaxed` by default, `strict` optional) and `/mode` (`default`/`accept-edits`/`auto`/`plan`). This is not an OS sandbox. See the [permission guide](./docs/permissions.md) and [backend reference](./docs/reference.md#local-agent-backends).
+Pi loads a thin, dependency-free approval/MCP extension via `-e`, preserving native extensions and `builtin:mcp`. All three backends share the same permission policy (`PERMISSION_POLICY=relaxed` by default, `strict` optional) and `/mode` (`default`/`accept-edits`/`auto`/`plan`). This is not an OS sandbox. See the [permission guide](./docs/permissions.md) and [backend reference](./docs/reference.md#local-agent-backends).
+
+For Codex, run `codex login` on the host, then set these values for the bot:
+
+```dotenv
+AGENT_BACKEND=codex
+CODEX_BINARY=codex
+CODEX_MODEL=
+CODEX_EFFORT=
+CODEX_APPROVAL_MODE=default
+```
+
+Blank model and effort use CLI defaults. `/mode auto` disables approval and sandboxing. Codex Cron defaults to read-only; unattended full access requires explicit `mode: "full"` and approval of the current digest.
 
 ### 4. Verify and Start
 
 ```sh
-# Check Node >= 24, selected agy >= 1.5.15 / Pi >= 1.8.0, config and isolation
+# Check Node >= 24, selected agy >= 1.5.15 / Pi >= 1.8.0 / Codex >= 0.177.3, config and isolation
 wanda doctor
 
 # Option A: test in the foreground first
@@ -192,7 +204,7 @@ pnpm build && pnpm start    # or `pnpm dev`
 | `/btw` | `<question>` | Independent read-only quick ask (120s), BOT.md + MEMORY.md + bounded recent main-session reference, no history archive |
 | `/bg` | `<task> / list / cancel <id or all>` | Independent background task with its own approval/cancel cards and artifact delivery |
 | `/cwd` | `[path \| reset]` | View, change, or reset the default working directory for future sessions |
-| `/status`, `/usage`, `/compact` | `[--skip-flush] [instructions]` | Inspect backend/context, query agy quota or Pi active-session tokens/estimated cost (not quota), or compact |
+| `/status`, `/usage`, `/compact` | `[--skip-flush] [instructions]` | Inspect backend/context, query agy quota, Codex account limits or Pi active-session tokens/estimated cost (not quota), or compact |
 | `/topic` | `[new/rename] <name>` / `delete [force]` | Manage Telegram private-chat topics (Threaded Mode) |
 | `/send` | `<path> [\| caption]` | Fetch a local file or media (up to 50MB) without interrupting a turn |
 | `/commands` | | List native commands advertised by the active session (e.g. `/swarm`, `/plan`) |
@@ -233,7 +245,7 @@ Full environment variables, service options, and migration steps from `agy-teleg
 | Document | Purpose |
 | --- | --- |
 | [PHILOSOPHY.md](./PHILOSOPHY.md) | Product philosophy, three-layer boundaries, and engineering tenets |
-| [docs/paseo.md](./docs/paseo.md) | One-command Paseo provider sync (`agy` + `pi`) and `paseo-wanda-brain` plugin setup |
+| [docs/paseo.md](./docs/paseo.md) | One-command Paseo provider sync (`agy` + `pi` + `codex`) and `paseo-wanda-brain` plugin setup |
 | [docs/memory-architecture.md](./docs/memory-architecture.md) | Three-tier progressive disclosure memory (`USER.md` / `MEMORY.md` / `memory/<topic>.md`) and atomic backups |
 | [docs/usage-guide.md](./docs/usage-guide.md) | When to use raw agent CLIs vs. Wanda, plus daily asset-compounding habits |
 | [docs/permissions.md](./docs/permissions.md) | Permission policies (`relaxed`/`strict`), `/mode` levels, high-risk redlines, and circuit breakers |

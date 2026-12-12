@@ -24,7 +24,7 @@ import {
   validateProfileName,
   type ProfileLayout,
 } from "../profiles.js";
-import type { AgentBackendKind } from "../backend/types.js";
+import { DEFAULT_BACKEND, isAgentBackendKind, type AgentBackendKind } from "../backend/types.js";
 
 const PASEO_CONFIG_MAX_BYTES = 2 * 1024 * 1024;
 const PROVIDERS_MAP_MAX_BYTES = 64 * 1024;
@@ -49,7 +49,39 @@ const RESERVED_PROVIDER_IDS = new Set([
   "pi",
 ]);
 
-export type PaseoAgyMode = "auto" | "plugin" | "acp";
+type ProxyMode = "plugin" | "acp";
+export type PaseoAgyMode = "auto" | ProxyMode;
+
+// Proxy slots share a backend. Hook slots must match the exact built-in provider they extend.
+type PaseoBackend = { type: "proxy" } | {
+  type: "hooks";
+  name: string;
+  models(current: Record<string, unknown> | undefined, providers: Record<string, unknown>, bot: BotMetadata): unknown[] | undefined;
+};
+const paseoBackends = {
+  agy: { type: "proxy" },
+  codex: { type: "hooks", name: "Codex", models: () => undefined },
+  pi: {
+    type: "hooks", name: "Pi",
+    models: (current, providers, bot) => buildPiModels(current, isPlainObject(providers.pi) ? providers.pi : undefined, bot.piModel),
+  },
+} satisfies Record<AgentBackendKind, PaseoBackend>;
+
+type HookMode = { [K in AgentBackendKind]: typeof paseoBackends[K]["type"] extends "hooks" ? K : never }[AgentBackendKind];
+type ProviderMode = ProxyMode | HookMode;
+
+function isHookMode(value: unknown): value is HookMode {
+  return isAgentBackendKind(value) && paseoBackends[value].type === "hooks";
+}
+
+function providerMode(backend: AgentBackendKind, proxyMode: ProxyMode): ProviderMode {
+  return isHookMode(backend) ? backend : proxyMode;
+}
+
+function sameBackend(mode: ProviderMode, expected: ProviderMode): boolean {
+  return isHookMode(expected) ? mode === expected : !isHookMode(mode);
+}
+
 export type PaseoSubcommand = "status" | "sync" | "unlink";
 
 export interface ParsedPaseoArgs {
@@ -86,9 +118,9 @@ export interface PaseoBotStatusItem {
   profile: string;
   backend: AgentBackendKind;
   expectedProviderId: string;
-  expectedMode: "plugin" | "acp" | "pi";
+  expectedMode: ProviderMode;
   configuredProviderId?: string;
-  configuredMode?: "plugin" | "acp" | "pi";
+  configuredMode?: ProviderMode;
   status: "synced" | "drift" | "unlinked" | "backend_mismatch";
   brainMapped?: boolean;
   note?: string;
@@ -98,7 +130,7 @@ export interface PaseoPlanChange {
   profile: string;
   backend: AgentBackendKind;
   providerId: string;
-  mode: "plugin" | "acp" | "pi";
+  mode: ProviderMode;
   action: "create" | "update" | "unchanged" | "remove" | "unmap" | "skip";
   label?: string;
   reason?: string;
@@ -133,7 +165,7 @@ Options:
   --mode <mode>       For agy bots: auto (default: use better-paseo-antigravity when enabled, else generic ACP), plugin, or acp
   --provider-id <id>  Override target Paseo provider ID (single-bot only)
   --label <text>      Override Paseo display label (single-bot only)
-  --install-plugin    Install bundled paseo-wanda-brain plugin when Pi bots need it (requires pluginsEnabled: true in Paseo)
+  --install-plugin    Install bundled paseo-wanda-brain plugin when Pi or Codex bots need it (requires pluginsEnabled: true in Paseo)
   --reload            Reload affected Paseo plugin(s) and Paseo config after writing
   --paseo-home <dir>  Override Paseo home directory (default: PASEO_HOME or ~/.paseo)
   --json              Output machine-readable JSON`;
@@ -374,9 +406,9 @@ function inspectBot(profile: ProfileLayout): BotMetadata {
   let env: NodeJS.ProcessEnv = {};
   try { env = readProfileEnv(profile); }
   catch (error) { if (!isMissing(error)) throw error; }
-  const rawBackend = env.AGENT_BACKEND?.trim();
-  if (rawBackend && rawBackend !== "agy" && rawBackend !== "pi") {
-    throw new ProfileError(`Unsupported AGENT_BACKEND "${rawBackend}" for bot "${profile.name}".`);
+  const backend = env.AGENT_BACKEND?.trim() || DEFAULT_BACKEND;
+  if (!isAgentBackendKind(backend)) {
+    throw new ProfileError(`Unsupported AGENT_BACKEND "${backend}" for bot "${profile.name}".`);
   }
   const parseBool = (raw: string | undefined, fallback: boolean) => {
     const low = raw?.trim().toLowerCase();
@@ -384,7 +416,7 @@ function inspectBot(profile: ProfileLayout): BotMetadata {
   };
   return {
     profile,
-    backend: rawBackend === "pi" ? "pi" : "agy",
+    backend,
     piModel: env.PI_MODEL?.trim() || undefined,
     historyArchiveEnabled: parseBool(env.HISTORY_ARCHIVE_ENABLED, true),
     mcpEnabled: parseBool(env.WANDA_MCP_ENABLED, true),
@@ -401,13 +433,13 @@ function defaultLabel(profileName: string): string {
   return `${base} · 共享大脑`;
 }
 
-function expectedProviderIdFor(profileName: string, mode: "plugin" | "acp" | "pi"): string {
+function expectedProviderIdFor(profileName: string, mode: ProviderMode): string {
   const slug = profileSlug(profileName);
   if (mode === "plugin") return `${BPA_PREFIX}${slug}`;
   return profileName === "default" ? "wanda" : `wanda-${slug}`;
 }
 
-function validateTargetProviderId(id: string, mode: "plugin" | "acp" | "pi"): void {
+function validateTargetProviderId(id: string, mode: ProviderMode): void {
   if (!PROVIDER_ID_RE.test(id)) {
     throw new ProfileError(`Invalid Paseo provider ID "${id}". Use lowercase letters, digits, and hyphens starting with a letter.`);
   }
@@ -553,7 +585,7 @@ function inspectBrainBinding(brainProviders: Record<string, unknown>, providerId
 
 interface ManagedProviderRecord {
   profile: string;
-  mode: "plugin" | "acp" | "pi";
+  mode: ProviderMode;
   paseoHome?: string;
 }
 
@@ -581,7 +613,7 @@ function validateAndExtractObjects(paseoConfig: Record<string, unknown>, brainMa
         typeof entry.profile !== "string" ||
         !entry.profile.trim() ||
         !isValidProfileOrDefault(entry.profile.trim()) ||
-        (entry.mode !== "plugin" && entry.mode !== "acp" && entry.mode !== "pi") ||
+        (entry.mode !== "plugin" && entry.mode !== "acp" && !isHookMode(entry.mode)) ||
         (entry.paseoHome !== undefined && (typeof entry.paseoHome !== "string" || !entry.paseoHome.trim()))
       ) {
         throw new Error("invalid_managed_providers_shape");
@@ -598,7 +630,7 @@ function validateAndExtractObjects(paseoConfig: Record<string, unknown>, brainMa
 
 interface MatchedBotProvider {
   providerId: string;
-  mode: "plugin" | "acp" | "pi";
+  mode: ProviderMode;
   ownedByWanda: boolean;
 }
 
@@ -624,13 +656,13 @@ function findExistingBotProviders(
       });
       continue;
     }
-    if (rawEntry.extends === "pi") {
+    if (isHookMode(rawEntry.extends)) {
       const binding = inspectBrainBinding(brainProviders, id);
       if (binding.kind === "profile" && binding.profile === profileName) {
         matches.push({
           providerId: id,
-          mode: "pi",
-          ownedByWanda: managed?.profile === profileName && managed.mode === "pi" && managed.paseoHome === canonicalPaseoHome,
+          mode: rawEntry.extends,
+          ownedByWanda: managed?.profile === profileName && managed.mode === rawEntry.extends && managed.paseoHome === canonicalPaseoHome,
         });
       }
     }
@@ -774,23 +806,22 @@ export function runPaseoCommand(args: ParsedPaseoArgs, deps: PaseoCommandDeps): 
     const { bots, warnings: discoveryWarnings } = resolveTargetBots(args, deps);
     warnings.push(...discoveryWarnings);
 
-    const agyModeForSync: "plugin" | "acp" =
+    const proxyModeForSync: ProxyMode =
       args.mode === "plugin" ? "plugin"
       : args.mode === "acp" ? "acp"
       : (bpaPluginEnabled ? "plugin" : "acp");
 
     if (args.action === "status") {
       const items: PaseoBotStatusItem[] = bots.map((bot) => {
-        const expectedMode: "plugin" | "acp" | "pi" = bot.backend === "pi" ? "pi" : (bpaPluginEnabled ? "plugin" : "acp");
+        const expectedMode = providerMode(bot.backend, bpaPluginEnabled ? "plugin" : "acp");
         const existing = findExistingBotProviders(bot.profile.name, paseoProviders, brainProviders, managedProviders, detectCtx, canonicalPaseoHome);
-        const preferred = existing.find((e) => (bot.backend === "pi" ? e.mode === "pi" : e.mode !== "pi")) ?? existing[0];
+        const preferred = existing.find((e) => sameBackend(e.mode, expectedMode)) ?? existing[0];
         const expectedId = preferred?.providerId ?? expectedProviderIdFor(bot.profile.name, expectedMode);
 
         if (!preferred) {
           return { profile: bot.profile.name, backend: bot.backend, expectedProviderId: expectedId, expectedMode, status: "unlinked", brainMapped: false };
         }
-        const backendMatches = bot.backend === "pi" ? preferred.mode === "pi" : preferred.mode !== "pi";
-        if (!backendMatches) {
+        if (!sameBackend(preferred.mode, expectedMode)) {
           return {
             profile: bot.profile.name,
             backend: bot.backend,
@@ -810,7 +841,7 @@ export function runPaseoCommand(args: ParsedPaseoArgs, deps: PaseoCommandDeps): 
         if (entry.enabled === false) {
           status = "drift";
           note = "Provider is disabled (enabled: false) in Paseo config.";
-        } else if (bot.backend === "agy") {
+        } else if (!isHookMode(expectedMode)) {
           if (!sameJsonValue(entry.command, buildAgyCommand(wandaBinary, bot.profile.name))) {
             status = "drift";
             note = "Launch command differs from current wanda binary/flags.";
@@ -832,13 +863,16 @@ export function runPaseoCommand(args: ParsedPaseoArgs, deps: PaseoCommandDeps): 
           configuredProviderId: preferred.providerId,
           configuredMode: preferred.mode,
           status,
-          brainMapped: bot.backend === "pi" ? brainState.kind === "profile" && brainState.profile === bot.profile.name : undefined,
+          brainMapped: isHookMode(expectedMode) ? brainState.kind === "profile" && brainState.profile === bot.profile.name : undefined,
           ...(note ? { note } : {}),
         };
       });
 
-      if (items.some((i) => i.backend === "pi") && !brainPluginEnabled) {
-        nextSteps.push(`Install and enable ${BRAIN_PLUGIN_ID} in Paseo so Pi bots receive shared-brain hooks.`);
+      if (!brainPluginEnabled) {
+        const hooks = new Set(items.map(i => i.backend).filter(isHookMode));
+        for (const kind of hooks) {
+          nextSteps.push(`Install and enable ${BRAIN_PLUGIN_ID} in Paseo so ${paseoBackends[kind].name} bots receive shared-brain hooks.`);
+        }
       }
       return {
         kind: "ok", action: "status", exitCode: 0, paseoHome, configPath, providersMapPath,
@@ -856,11 +890,10 @@ export function runPaseoCommand(args: ParsedPaseoArgs, deps: PaseoCommandDeps): 
       if (args.mode === "plugin" && !bpaPluginEnabled) {
         warnings.push(`[WARN] ${BPA_PLUGIN_ID} is not enabled in ${configPath}; plugin-mode slots require >= 0.12.0.`);
       }
-      const basePiEntry = isPlainObject(paseoProviders.pi) ? paseoProviders.pi : undefined;
 
       for (const bot of bots) {
-        const targetMode: "plugin" | "acp" | "pi" = bot.backend === "pi" ? "pi" : agyModeForSync;
-        if (targetMode === "pi") needsBrainPlugin = true;
+        const targetMode = providerMode(bot.backend, proxyModeForSync);
+        if (isHookMode(targetMode)) needsBrainPlugin = true;
 
         const existing = findExistingBotProviders(bot.profile.name, paseoProviders, brainProviders, managedProviders, detectCtx, canonicalPaseoHome);
         const existingSameMode = existing.find((e) => e.mode === targetMode);
@@ -879,7 +912,7 @@ export function runPaseoCommand(args: ParsedPaseoArgs, deps: PaseoCommandDeps): 
           throw new ProfileError(`Refusing to overwrite provider "${targetId}" already managed for bot "${managedOwner.profile}".`);
         }
 
-        if (targetMode !== "pi") {
+        if (!isHookMode(targetMode)) {
           if (brainInspect.kind !== "absent") {
             throw new ProfileError(
               `Refusing to sync agy provider "${targetId}" because "${targetId}" already has a mapping in ${providersMapPath}. Remove the conflicting mapping or choose another --provider-id.`,
@@ -897,9 +930,9 @@ export function runPaseoCommand(args: ParsedPaseoArgs, deps: PaseoCommandDeps): 
 
         const currentEntry = isPlainObject(paseoProviders[targetId]) ? paseoProviders[targetId] : undefined;
         if (currentEntry) {
-          const ownedByThisBot =
-            (targetMode === "pi" && currentEntry.extends === "pi" && brainInspect.kind === "profile" && brainInspect.profile === bot.profile.name) ||
-            (targetMode !== "pi" && detectAgyEntryMode(targetId, currentEntry) === targetMode && detectWandaAgyProfileFromEntry(currentEntry, detectCtx) === bot.profile.name);
+          const ownedByThisBot = isHookMode(targetMode)
+            ? currentEntry.extends === targetMode && brainInspect.kind === "profile" && brainInspect.profile === bot.profile.name
+            : detectAgyEntryMode(targetId, currentEntry) === targetMode && detectWandaAgyProfileFromEntry(currentEntry, detectCtx) === bot.profile.name;
           if (!ownedByThisBot) {
             throw new ProfileError(
               `Refusing to overwrite existing non-Wanda or differently bound Paseo provider "${targetId}". Choose another --provider-id or remove it manually first.`,
@@ -911,9 +944,9 @@ export function runPaseoCommand(args: ParsedPaseoArgs, deps: PaseoCommandDeps): 
         let nextEntry: Record<string, unknown>;
         let botBrainChanged = false;
 
-        if (targetMode === "pi") {
-          const models = buildPiModels(currentEntry, basePiEntry, bot.piModel);
-          nextEntry = { ...(currentEntry ?? {}), extends: "pi", label, ...(models ? { models } : {}) };
+        if (isHookMode(targetMode)) {
+          const models = paseoBackends[targetMode].models(currentEntry, paseoProviders, bot);
+          nextEntry = { ...(currentEntry ?? {}), extends: targetMode, label, ...(models ? { models } : {}) };
           const currentBinding = isPlainObject(brainProviders[targetId]) ? brainProviders[targetId] : undefined;
           const nextBinding: Record<string, unknown> = {
             ...(currentBinding ?? {}),
@@ -933,7 +966,7 @@ export function runPaseoCommand(args: ParsedPaseoArgs, deps: PaseoCommandDeps): 
             botBrainChanged = true;
           }
           if (!currentEntry && !managedProviders[targetId]) {
-            managedProviders[targetId] = { profile: bot.profile.name, mode: "pi", paseoHome: canonicalPaseoHome };
+            managedProviders[targetId] = { profile: bot.profile.name, mode: targetMode, paseoHome: canonicalPaseoHome };
             brainMapDirty = true;
             botBrainChanged = true;
           }
@@ -999,11 +1032,12 @@ export function runPaseoCommand(args: ParsedPaseoArgs, deps: PaseoCommandDeps): 
           if (args.providerId && args.providerId in paseoProviders) {
             throw new ProfileError(`Provider "${args.providerId}" is not managed for bot "${bot.profile.name}"; refusing to remove.`);
           }
+          const mode = providerMode(bot.backend, proxyModeForSync);
           changes.push({
             profile: bot.profile.name,
             backend: bot.backend,
-            providerId: args.providerId ?? expectedProviderIdFor(bot.profile.name, bot.backend === "pi" ? "pi" : agyModeForSync),
-            mode: bot.backend === "pi" ? "pi" : agyModeForSync,
+            providerId: args.providerId ?? expectedProviderIdFor(bot.profile.name, mode),
+            mode,
             action: "skip",
             reason: "not_configured",
           });
@@ -1056,6 +1090,7 @@ export function runPaseoCommand(args: ParsedPaseoArgs, deps: PaseoCommandDeps): 
             profile: bot.profile.name,
             backend: bot.backend,
             providerId: orphanId,
+            // Legacy mappings without ownership metadata predate other hook providers.
             mode: managedRec?.mode ?? "pi",
             action: "unmap",
             reason: "orphan_mapping_cleaned",

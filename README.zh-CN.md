@@ -75,7 +75,7 @@ Paseo（codex / pi Bot）       <-- 钩子插件  --> paseo-wanda-brain    <-- w
 ### 运行前提
 
 - 一台保持开机的 macOS 或 Linux 电脑，已安装 Node.js >= 24（仅源码开发需要 `pnpm`）
-- 已完成本机认证的后端：官方 Google Antigravity CLI（`agy >= 1.5.15`，默认）或 Pi Agent（`pi >= 1.8.0`）
+- 已完成本机认证的后端：官方 Google Antigravity CLI（`agy >= 1.5.15`，默认）、Pi Agent（`pi >= 1.8.0`）或 Codex CLI（`codex >= 0.177.3`）
 - 一个 Telegram 账号
 
 ### 1. 获取 Bot Token 和 User ID
@@ -115,7 +115,7 @@ TELEGRAM_BOT_TOKEN=123456789:AA...
 TELEGRAM_ALLOWED_USER_IDS=123456789
 ```
 
-如果所选 CLI 安装在非系统默认路径，在 `~/.wanda/.env` 中将 `AGY_BINARY` 或 `PI_BINARY` 设为持久的绝对路径，避免后台服务找不到命令。
+如果所选 CLI 安装在非系统默认路径，在 `~/.wanda/.env` 中将 `AGY_BINARY`、`PI_BINARY` 或 `CODEX_BINARY` 设为持久的绝对路径，避免后台服务找不到命令。
 
 为当前 profile 选择 Pi：
 
@@ -129,12 +129,24 @@ PI_APPROVAL_MODE=default
 
 先在本机 Pi 完成认证。`PI_MODEL` 可填 `provider/modelId`；`PI_THINKING` 支持 `off|minimal|low|medium|high|xhigh|max`，留空使用 Pi 默认值。`/model` 选择 Pi provider/model；`/provider` 提供此提示，不提供 Gemini 回退；`/status` 标明后端。Pi 会话位于 `dirname(STATE_FILE)/pi-sessions`，不与 agy 会话混用。
 
-Pi 通过 `-e` 追加极薄零依赖审批/MCP 扩展，保留原扩展与 `builtin:mcp`。`agy` 与 `pi` 共享同一套权限策略（默认 `PERMISSION_POLICY=relaxed`，可选 `strict`）与 `/mode`（`default`/`accept-edits`/`auto`/`plan`），不是 OS 沙箱。详见[权限策略指南](./docs/permissions.zh-CN.md)与[后端参考](./docs/reference.zh-CN.md#本地-agent-后端)。
+Pi 通过 `-e` 追加极薄零依赖审批/MCP 扩展，保留原扩展与 `builtin:mcp`。`agy`、`pi` 与 `codex` 共享同一套权限策略（默认 `PERMISSION_POLICY=relaxed`，可选 `strict`）与 `/mode`（`default`/`accept-edits`/`auto`/`plan`），不是 OS 沙箱。详见[权限策略指南](./docs/permissions.zh-CN.md)与[后端参考](./docs/reference.zh-CN.md#本地-agent-后端)。
+
+使用 Codex 时，先在宿主机运行 `codex login`，再为该 Bot 设置：
+
+```dotenv
+AGENT_BACKEND=codex
+CODEX_BINARY=codex
+CODEX_MODEL=
+CODEX_EFFORT=
+CODEX_APPROVAL_MODE=default
+```
+
+模型和推理等级留空时沿用 CLI 默认值。`/mode auto` 会关闭审批和沙箱。Codex 定时任务省略模式时只读；只有明确写出 `mode: "full"` 并批准当前摘要才会获得无人值守全权限。
 
 ### 4. 自检与启动
 
 ```sh
-# 检查 Node >= 24、所选 agy >= 1.5.15 / Pi >= 1.8.0、配置与隔离
+# 检查 Node >= 24、所选 agy >= 1.5.15 / Pi >= 1.8.0 / Codex >= 0.177.3、配置与隔离
 wanda doctor
 
 # 方式一：先在前台试跑
@@ -192,7 +204,7 @@ pnpm build && pnpm start    # 调试可直接 pnpm dev
 | `/btw` | `<问题>` | 独立只读快问（120 秒），带 BOT.md + MEMORY.md 与当前会话近期只读参考，不写历史 |
 | `/bg` | `<任务> / list / cancel <id 或 all>` | 独立后台任务，专属审批/取消卡片，完成后自动回传产物 |
 | `/cwd` | `[path \| reset]` | 查看、修改或重置下次新会话的默认工作目录 |
-| `/status`、`/usage`、`/compact` | `[--skip-flush] [说明]` | 查看后端/上下文、查询 agy 配额或 Pi 活跃会话累计 token/估算费用（非配额）、压缩上下文 |
+| `/status`、`/usage`、`/compact` | `[--skip-flush] [说明]` | 查看后端/上下文、查询 agy 配额、Codex 账户额度或 Pi 活跃会话累计 token/估算费用（非配额）、压缩上下文 |
 | `/topic` | `[new/rename] <名称>` / `delete [force]` | 管理 Telegram 私聊话题（Threaded Mode） |
 | `/send` | `<path> [\| caption]` | 拉取 50MB 内本地文件或媒体，不打断运行中的任务 |
 | `/commands` | | 查看当前会话公布的原生命令（如 `/swarm`、`/plan`） |
@@ -233,7 +245,7 @@ wanda mcp
 | 文档 | 内容说明 |
 | --- | --- |
 | [PHILOSOPHY.zh-CN.md](./PHILOSOPHY.zh-CN.md) | 产品设计哲学、三层边界与工程铁律 |
-| [docs/paseo.zh-CN.md](./docs/paseo.zh-CN.md) | Paseo 多 Bot 一键接入（`agy` + `pi`）与 `paseo-wanda-brain` 插件安装指南 |
+| [docs/paseo.zh-CN.md](./docs/paseo.zh-CN.md) | Paseo 多 Bot 一键接入（`agy` + `pi` + `codex`）与 `paseo-wanda-brain` 插件安装指南 |
 | [docs/memory-architecture.zh-CN.md](./docs/memory-architecture.zh-CN.md) | 三级渐进加载长期记忆（`USER.md` / `MEMORY.md` / `memory/<topic>.md`）与改前原子轻备份 |
 | [docs/usage-guide.zh-CN.md](./docs/usage-guide.zh-CN.md) | 裸用 Agent CLI 与 Wanda 的使用边界及日常资产沉淀节奏 |
 | [docs/permissions.zh-CN.md](./docs/permissions.zh-CN.md) | 权限策略（`relaxed`/`strict`）、`/mode` 模式、高危红线与熔断说明 |

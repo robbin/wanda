@@ -62,21 +62,60 @@ export function unwrapMcpTool(update: Readonly<Record<string, unknown>>): {
   return { server: ServerName, tool: ToolName, qualifiedName: `${ServerName}.${ToolName}`, arguments: Arguments ?? {} };
 }
 
-export type AgentBackendKind = "agy" | "pi";
+export const AGENT_BACKENDS = ["agy", "pi", "codex"] as const;
+export type AgentBackendKind = typeof AGENT_BACKENDS[number];
+export const DEFAULT_BACKEND = "agy" satisfies AgentBackendKind;
+export function isAgentBackendKind(value: unknown): value is AgentBackendKind {
+  return AGENT_BACKENDS.some(kind => kind === value);
+}
 export interface BackendCapabilities {
   kind: AgentBackendKind;
   steer: boolean; followUp: boolean; permissionApproval: boolean; elicitation: boolean;
   compact: boolean; imageInput: boolean; sessionResume: boolean; sessionList: boolean;
-  usageQuery: "quota" | "session_stats" | "none"; providerFallback: boolean;
+  usageQuery: "quota" | "session_stats" | "rate_limits" | "none"; providerFallback: boolean;
+  // Recovery boundary, not process topology: even --process-per-session shares one ACP transport.
+  cancelResetScope: "transport" | "session";
+  listSessionsScope: "cwd" | "all";
+  backgroundTaskTransport: boolean;
+  acpPermissionPolicy: boolean;
+  autoApproveIsolatedAutoMode: boolean;
+  agyQuirks: boolean;
+  requiresApprovedFull: boolean;
+  scopedApprovalMode: boolean;
 }
-export const AGY_CAPABILITIES: Readonly<BackendCapabilities> = Object.freeze({
+export const AGY_CAPABILITIES = Object.freeze({
   kind: "agy", steer: true, followUp: false, permissionApproval: true, elicitation: true,
   compact: true, imageInput: true, sessionResume: true, sessionList: true, usageQuery: "quota", providerFallback: true,
-});
-export const PI_CAPABILITIES: Readonly<BackendCapabilities> = Object.freeze({
+  cancelResetScope: "transport", listSessionsScope: "cwd", backgroundTaskTransport: true,
+  acpPermissionPolicy: true, autoApproveIsolatedAutoMode: false, agyQuirks: true,
+  requiresApprovedFull: false, scopedApprovalMode: false,
+} satisfies BackendCapabilities);
+export const PI_CAPABILITIES = Object.freeze({
   kind: "pi", steer: true, followUp: true, permissionApproval: true, elicitation: true,
   compact: true, imageInput: true, sessionResume: true, sessionList: true, usageQuery: "session_stats", providerFallback: false,
-});
+  cancelResetScope: "session", listSessionsScope: "all", backgroundTaskTransport: false,
+  acpPermissionPolicy: false, autoApproveIsolatedAutoMode: true, agyQuirks: false,
+  requiresApprovedFull: false, scopedApprovalMode: false,
+} satisfies BackendCapabilities);
+
+export const CODEX_CAPABILITIES = Object.freeze({
+  kind: "codex", steer: true, followUp: false, permissionApproval: true, elicitation: true,
+  compact: true, imageInput: true, sessionResume: true, sessionList: true, usageQuery: "rate_limits", providerFallback: false,
+  cancelResetScope: "transport", listSessionsScope: "all", backgroundTaskTransport: false,
+  acpPermissionPolicy: false, autoApproveIsolatedAutoMode: true, agyQuirks: false,
+  requiresApprovedFull: true, scopedApprovalMode: true,
+} satisfies BackendCapabilities);
+
+const capabilitiesByKind = {
+  codex: CODEX_CAPABILITIES,
+  agy: AGY_CAPABILITIES,
+  pi: PI_CAPABILITIES,
+} satisfies { [K in AgentBackendKind]: BackendCapabilities & { kind: K } };
+
+/** Honor explicit client capabilities, including overrides; untagged legacy clients are always agy. */
+export function capabilitiesFor(backend?: AgentBackendKind | BackendCapabilities): Readonly<BackendCapabilities> {
+  return typeof backend === "string" ? capabilitiesByKind[backend] : backend ?? AGY_CAPABILITIES;
+}
 export type BackendErrorKind = "overloaded" | "rate_limited" | "unknown";
 export class BackendRpcError extends Error {
   constructor(readonly code: number, readonly kind: BackendErrorKind = "unknown") {
@@ -108,13 +147,21 @@ export interface SessionUsageStats {
   cost: number;
   contextUsage?: { tokens: number | null; contextWindow: number; percent: number | null };
 }
+export interface RateLimitWindow { usedPercent: number; windowDurationMins?: number; resetsAt?: number }
+export interface AccountRateLimits {
+  primary?: RateLimitWindow; secondary?: RateLimitWindow;
+  credits?: { unlimited: boolean; balance?: string; hasCredits: boolean };
+}
+export interface SessionOpenOptions extends AcpCallOptions {
+  ephemeral?: boolean; approvalMode?: string; interactive?: boolean; approvedFull?: boolean;
+}
 export interface AgentBackend {
   readonly capabilities: BackendCapabilities;
   readonly pid?: number; readonly connected?: boolean;
   ensureConnected(): Promise<void>;
   configureBrain?(options: BrainMcpOptions): void;
-  newSession(cwd: string, options?: AcpCallOptions & { ephemeral?: boolean; approvalMode?: string; interactive?: boolean }): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
-  resumeSession(sessionId: string, cwd: string): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
+  newSession(cwd: string, options?: SessionOpenOptions): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
+  resumeSession(sessionId: string, cwd: string, options?: Pick<SessionOpenOptions, "approvalMode">): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
   loadSession?(sessionId: string, cwd: string): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
   closeSession(sessionId: string, options?: AcpCallOptions): Promise<void>;
   listSessions(cwd?: string): Promise<SessionInfo[]>;
@@ -122,6 +169,7 @@ export interface AgentBackend {
   prompt(sessionId: string, content: string | PromptContentBlock[], options?: AcpCallOptions): { rpcId: number; promise: Promise<PromptResult> };
   steer?(sessionId: string, content: string | PromptContentBlock[], options?: AcpCallOptions): Promise<SteerResult>;
   compact?(sessionId: string, instructions?: string, options?: AcpCallOptions): Promise<CompactResult>;
+  getRateLimits?(options?: AcpCallOptions): Promise<AccountRateLimits>;
   getSessionStats?(sessionId: string, options?: AcpCallOptions): Promise<SessionUsageStats>;
   cancel(sessionId: string): Promise<void>;
   respondPermission(rpcId: RpcId, outcome: PermissionOutcome): Promise<void>;

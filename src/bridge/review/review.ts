@@ -4,12 +4,13 @@ import { memoryWrite, validMemoryWrite, previewMemoryWrite, type MemoryOperation
 import { isTopicLocked, listTopicMemories, topicMemoryLocation, validTopicSlug } from "../memory/topics.js";
 import { ReviewFiles, ReviewError, hash, reviewFail } from "./files.js";
 import { anchorSchema, emptyReviewState, reviewStateSchema, reviewIncrement, reviewClean, REVIEW_LIMITS, UNSAFE_DISPLAY_CONTROL_RE, type ReviewEvent } from "./history.js";
-import { runPiReviewModel, runReviewModel } from "./runner.js";
+import { runCodexReviewModel, runPiReviewModel, runReviewModel } from "./runner.js";
 import {
   canonicalReview, entryCoveredByOperations, findExpiredMemoryEntries, hasUnsafeDisplayControl, hasUnsafeOperationControl,
   operationHasUnsafeControl, preservesTopicFrontmatter, promptFor, proposalId, reviewWarnings,
   type ExpiredMemoryEntry, type ProposalOperation, type ReviewWarningSource, type UnlockedReviewTopic,
 } from "./anti-entropy.js";
+import { DEFAULT_BACKEND, type AgentBackendKind } from "../../backend/types.js";
 import type { BrainConfig } from "../../config.js";
 
 export {
@@ -77,11 +78,21 @@ const storeSchema = z.object({ version: z.literal(1), proposals: z.array(proposa
     proposalIds: z.array(hex).max(REVIEW_LIMITS.proposals) }).strict().optional(),
 }).strict();
 type Store = z.infer<typeof storeSchema>;
-export interface ReviewOptions extends MemoryOptions, Pick<BrainConfig, "agentBackend" | "piBinary" | "piModel" | "piThinking"> {
+export interface ReviewOptions extends MemoryOptions, Pick<BrainConfig, "agentBackend" | "piBinary" | "piModel" | "piThinking" | "codexBinary" | "codexModel" | "codexEffort"> {
   historyArchiveEnabled?: boolean; agyBinary?: string;
 }
 export interface ReviewModelInput { prompt: string; events: ReviewEvent[]; context: ReviewEvent[] }
 export type ReviewModel = (input: ReviewModelInput, signal: AbortSignal) => Promise<unknown>;
+type ReviewRunner = (options: ReviewOptions, env: NodeJS.ProcessEnv | undefined, prompt: string, signal: AbortSignal) => Promise<unknown>;
+const reviewRunners: Record<AgentBackendKind, ReviewRunner> = {
+  agy: (options, env, prompt, signal) => runReviewModel(options.agyBinary ?? "agy", prompt, signal, { env }),
+  codex: (options, env, prompt, signal) => runCodexReviewModel(options.codexBinary ?? "codex", prompt, signal, {
+    env, model: options.codexModel, effort: options.codexEffort,
+  }),
+  pi: (options, env, prompt, signal) => runPiReviewModel(options.piBinary ?? "pi", prompt, signal, {
+    env, model: options.piModel, thinking: options.piThinking,
+  }),
+};
 export type ReviewBatchItem = { proposalId: string; digest: string };
 export type ReviewResult = { kind: "error"; error: string; message: string; readOnly?: boolean;
   failedIndex?: number; failedProposalId?: string } | {
@@ -430,11 +441,10 @@ export class ReviewService {
       let output: unknown;
       try {
         // The production runner must finish group cleanup before resolving/rejecting.
-        output = await (this.dependencies.model ?? ((input, s) => this.options.agentBackend === "pi"
-          ? runPiReviewModel(this.options.piBinary ?? "pi", input.prompt, s, {
-            env: this.dependencies.env, model: this.options.piModel, thinking: this.options.piThinking,
-          })
-          : runReviewModel(this.options.agyBinary ?? "agy", input.prompt, s, { env: this.dependencies.env })))({ prompt, events, context }, combined);
+        const { model, env } = this.dependencies;
+        output = model
+          ? await model({ prompt, events, context }, combined)
+          : await reviewRunners[this.options.agentBackend ?? DEFAULT_BACKEND](this.options, env, prompt, combined);
       } catch { reviewFail(timeout.aborted ? "timeout" : signal?.aborted ? "cancelled" : "model_failed"); }
       if (combined.aborted) reviewFail(timeout.aborted ? "timeout" : "cancelled");
       let candidates: z.infer<typeof candidateSchema>[];

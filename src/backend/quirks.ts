@@ -1,29 +1,29 @@
-import type { AgentBackendKind } from "./types.js";
+import { capabilitiesFor, type AgentBackendKind, type BackendCapabilities } from "./types.js";
 import { BackgroundTasks } from "./agy/background-tasks.js";
 import { executorFailure, isExecutorRateLimit, isRelayedToolUpdate, relayedSubagentToolCallId } from "./agy/quirks.js";
 
 export { isExecutorRateLimit };
 export { BackgroundTasks as BackgroundTaskTracker };
 
-/** Legacy clients/mocks without `capabilities` retain historical `agy` quirk handling; explicit non-`agy` backends opt out. */
-const usesAgyQuirks = (kind: AgentBackendKind | undefined): boolean => kind === undefined || kind === "agy";
+// Kind-only callers retain the historical API; live clients pass the actual matrix.
+type QuirkBackend = AgentBackendKind | BackendCapabilities | undefined;
 
 export function isRelayedToolUpdateForBackend(
-  kind: AgentBackendKind | undefined,
+  backend: QuirkBackend,
   update: Readonly<Record<string, unknown>>,
 ): boolean {
-  return usesAgyQuirks(kind) && isRelayedToolUpdate(update);
+  return capabilitiesFor(backend).agyQuirks && isRelayedToolUpdate(update);
 }
 
 export function classifyExecutorFailureForBackend(
-  kind: AgentBackendKind | undefined,
+  backend: QuirkBackend,
   text: string,
 ): "rate_limited" | "unknown" | undefined {
-  return usesAgyQuirks(kind) ? executorFailure(text) : undefined;
+  return capabilitiesFor(backend).agyQuirks ? executorFailure(text) : undefined;
 }
 
-export function createBackgroundTaskTracker(kind: AgentBackendKind | undefined): BackgroundTasks | undefined {
-  return usesAgyQuirks(kind) ? new BackgroundTasks() : undefined;
+export function createBackgroundTaskTracker(backend: QuirkBackend): BackgroundTasks | undefined {
+  return capabilitiesFor(backend).backgroundTaskTransport ? new BackgroundTasks() : undefined;
 }
 
 export function observeBackgroundUpdate(

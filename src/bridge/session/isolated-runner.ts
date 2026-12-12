@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { classifyExecutorFailureForBackend } from "../../backend/quirks.js";
 import {
   BackendRpcError as AcpRpcError, sessionSchema,
-  type AcpConfigOption, type AgentBackendKind, type CompatibleAgentBackend,
+  type AcpConfigOption, type BackendCapabilities, type CompatibleAgentBackend,
 } from "../../backend/types.js";
 import { UiError, UiErrorCode, type CardStatus } from "../../i18n.js";
 import { log, redactSecrets, redactStreamingSecrets } from "../../logger.js";
@@ -20,6 +20,7 @@ import { MAX_TURN_TEXT_CHARS, turnText, type TurnTracker } from "./turn-tracker.
 export interface IsolatedTaskOptions {
   id: string; name: string; prompt: string; cwd: string;
   mode: "full" | "auto" | "accept-edits" | "default" | "plan";
+  approvedFull?: boolean;
   model?: string; effort?: string; timeoutSeconds: number; heartbeat?: boolean;
   source: "scheduled" | "manual"; now?: Date; signal?: AbortSignal; maxOutputChars?: number;
   kv?: Record<string, unknown>; preflightContext?: string;
@@ -56,7 +57,7 @@ export interface IsolatedRunnerHost {
   subscriptionClient: CompatibleAgentBackend;
   client(): CompatibleAgentBackend;
   provider(): FrontendProvider;
-  backendKind(): AgentBackendKind;
+  backendCapabilities(): Readonly<BackendCapabilities>;
   isFrontendClient(client: CompatibleAgentBackend): boolean;
   isStopping(): boolean;
   isSwitching(): boolean;
@@ -170,7 +171,7 @@ export class IsolatedRunner {
     // Reserve capacity before the first await (including session/new).
     this.sideRuns.set(id, run);
     const liveMode = r.options.find(o => o.id === "mode")?.currentValue;
-    const inheritedMode = state.preferredMode ?? liveMode;
+    const inheritedMode = this.host.backendCapabilities().scopedApprovalMode ? liveMode ?? state.preferredMode : state.preferredMode ?? liveMode;
     const mode = kind === "btw" ? "plan"
       : ["full", "auto", "accept-edits", "default", "plan"].includes(inheritedMode ?? "")
         ? inheritedMode as IsolatedTaskOptions["mode"] : undefined;
@@ -244,7 +245,11 @@ export class IsolatedRunner {
     const interrupted = new Promise<void>(resolve => { interrupt = resolve; });
     const rpcController = new AbortController();
     const rpcOptions = { signal: rpcController.signal, resetOnTimeout: false };
-    const approvalMode = options.mode === "full" ? "auto" : options.mode;
+    const caps = this.host.backendCapabilities();
+    const guardedCron = !side && caps.requiresApprovedFull;
+    const approvedFull = !side && options.mode === "full" && (!guardedCron || options.approvedFull === true);
+    // Keep the original mode until after the digest check. Neither manual runs nor "auto" imply full approval.
+    const approvalMode = approvedFull ? "auto" : guardedCron ? "plan" : options.mode;
     const run: IsolatedRun = { active: true, client, chatKey: side?.info.chatKey, bgTaskId: side?.kind === "bg" ? side.info.id : undefined,
       readOnly: side?.kind === "btw", approvalMode, consecutivePermissionDenies: 0, guard: new ToolLoopGuard(), hint: action => {
       if (!sessionId || !run.active) return;
@@ -260,7 +265,7 @@ export class IsolatedRunner {
         }).catch(() => log("tool_loop_hint_skipped"));
         else void client.prompt(sessionId, toolLoopHint(action), rpcOptions).promise.catch(() => log("tool_loop_hint_skipped"));
       } catch { log("tool_loop_hint_skipped"); }
-    }, autoApprovePermissions: !side && (options.mode === "full" || (this.host.backendKind() === "pi" && approvalMode === "auto")), text: "",
+    }, autoApprovePermissions: approvedFull || (!side && !guardedCron && caps.autoApproveIsolatedAutoMode && approvalMode === "auto"), text: "",
       maxOutputChars: options.maxOutputChars ?? MAX_TURN_TEXT_CHARS, textTruncated: false, abort: (reason, kind) => abort(reason, kind) };
     const abort = (reason: "timeout" | "cancelled" | "error", kind?: IsolatedTaskResult["errorKind"]) => {
       if (aborted) return;
@@ -293,7 +298,7 @@ export class IsolatedRunner {
         check(); cwd = this.host.cwd(options.cwd);
         await client.ensureConnected(); check();
         if (this.host.cwd(cwd) !== cwd) throw new Error("isolated_cwd_changed");
-        const session = await client.newSession(cwd, { ...rpcOptions, ephemeral: true, ...(side ? { interactive: true } : {}), approvalMode, onLateResult: result => {
+        const session = await client.newSession(cwd, { ...rpcOptions, ephemeral: true, ...(side ? { interactive: true } : {}), ...(guardedCron ? { approvedFull } : {}), approvalMode, onLateResult: result => {
           // Cleanup only needs the id; missing/invalid optional metadata must not leak an orphan.
           const parsed = sessionSchema.pick({ sessionId: true }).safeParse(result);
           if (parsed.success) {
@@ -330,7 +335,7 @@ export class IsolatedRunner {
         check();
         if (result.stopReason === "cancelled") abort("cancelled");
         else if (result.stopReason === "end_turn") {
-          const failure = classifyExecutorFailureForBackend(client.capabilities?.kind, run.text);
+          const failure = classifyExecutorFailureForBackend(client.capabilities, run.text);
           if (failure) { status = "error"; errorKind = failure; }
         }
       } catch (error) { failed(error); } // Also contain late failures after interruption wins the race; never expose their bodies.

@@ -1,14 +1,14 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
-import { expandPath, loadConfig, sanitizeChildEnv } from "./config.js";
+import { expandPath, loadConfig, type Config } from "./config.js";
 import { log, registerSecret } from "./logger.js";
 import { createGeminiApiTransport } from "./backend/agy/gemini-profile.js";
 import { seedSkillManager } from "./bridge/skills/skills.js";
 import { StdioTransport } from "./backend/agy/transport.js";
 import { RpcAcpClient } from "./backend/agy/client.js";
+import { CodexAppServerClient } from "./backend/codex/client.js";
 import { PiRpcClient } from "./backend/pi/rpc-client.js";
-import { checkPiVersion } from "./backend/pi/version.js";
+import { backendCli } from "./backend/registry.js";
+import { DEFAULT_BACKEND, type AgentBackend, type AgentBackendKind } from "./backend/types.js";
 import { startHistoryMaintenance } from "./bridge/memory/history-maintenance.js";
 import { StateStore } from "./bridge/state-store.js";
 import { CronScheduler } from "./bridge/cron/scheduler.js";
@@ -19,22 +19,24 @@ import { createTelegramBot } from "./telegram/bot.js";
 import { RestartGuard, RESTART_WINDOW_MS } from "./ops/restart-guard.js";
 import { acquireInstanceLock, instanceLockPath, InstanceLockError, type InstanceLock } from "./ops/instance-lock.js";
 
-export function parseSupportedVersion(output: string): string {
-  const match = /\b(\d+)\.(\d+)\.(\d+)(-[\w.-]+)?\b/.exec(output);
-  if (!match) throw new Error("无法识别 agy 版本");
-  const [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3])];
-  if (major! < 1 || (major === 1 && (minor! < 5 || (minor === 5 && patch! < 15))) ||
-    (major === 1 && minor === 5 && patch === 15 && match[4])) throw new Error("需要 agy >= 1.5.15");
-  return match[1] + "." + match[2] + "." + match[3] + (match[4] ?? "");
-}
-export async function checkAgyVersion(binary: string, probe?: (binary: string) => Promise<string>): Promise<string> {
-  try {
-    if (probe) return parseSupportedVersion(await probe(binary));
-    const env = sanitizeChildEnv();
-    const { stdout } = await promisify(execFile)(binary, ["--version"], { timeout: 10000, maxBuffer: 65536, env });
-    return parseSupportedVersion(stdout);
-  } catch { throw new Error("agy 版本检查失败，需要本机 agy >= 1.5.15"); }
-}
+export { checkAgyVersion, parseSupportedVersion } from "./backend/agy/version.js";
+
+const createClient: Record<AgentBackendKind, (config: Config) => AgentBackend> = {
+  agy: config => new RpcAcpClient(() => new StdioTransport({
+    binary: config.agyBinary,
+    args: ["acp", "--disable-telemetry", ...(config.processPerSession ? ["--process-per-session"] : [])],
+    cwd: config.defaultCwd,
+  }), config.startupTimeoutMs),
+  codex: config => new CodexAppServerClient({
+    binary: config.codexBinary, model: config.codexModel, effort: config.codexEffort, serviceTier: config.codexServiceTier,
+    approvalMode: config.codexApprovalMode, permissionPolicy: config.permissionPolicy, startupTimeoutMs: config.startupTimeoutMs,
+  }),
+  pi: config => new PiRpcClient({
+    binary: config.piBinary, stateFile: config.stateFile, model: config.piModel, thinking: config.piThinking,
+    approvalMode: config.piApprovalMode, permissionPolicy: config.permissionPolicy, startupTimeoutMs: config.startupTimeoutMs,
+  }),
+};
+
 export interface RuntimeHooks {
   stopping(): boolean;
   started(): void;
@@ -154,23 +156,20 @@ async function runBot(hooks: RuntimeHooks): Promise<void> {
   if (Number(process.versions.node.split(".")[0]) < 24) throw new Error("需要 Node.js >= 24");
   const config = loadConfig();
   registerSecret(process.env.GEMINI_API_KEY);
-  const version = config.agentBackend === "pi" ? await checkPiVersion(config.piBinary ?? "pi") : await checkAgyVersion(config.agyBinary);
+  const kind = config.agentBackend ?? DEFAULT_BACKEND, cli = backendCli[kind];
+  const version = await cli.checkVersion(cli.binary(config));
   if (hooks.stopping()) return;
   seedSkillManager({ defaultCwd: config.defaultCwd, allowedRoots: config.allowedCwdRoots,
     stateFile: config.stateFile, autoSeedSkillManager: config.autoSeedSkillManager });
   const store = new StateStore(config.stateFile);
-  const client = config.agentBackend === "pi" ? new PiRpcClient({ binary: config.piBinary, stateFile: config.stateFile,
-    model: config.piModel, thinking: config.piThinking, approvalMode: config.piApprovalMode, permissionPolicy: config.permissionPolicy, startupTimeoutMs: config.startupTimeoutMs }) : new RpcAcpClient(() => new StdioTransport({
-    binary: config.agyBinary,
-    args: ["acp", "--disable-telemetry", ...(config.processPerSession ? ["--process-per-session"] : [])],
-    cwd: config.defaultCwd,
-  }), config.startupTimeoutMs);
+  const client = createClient[kind](config);
   // loadConfig supplies the production idle timeout; standalone managers default to disabled.
-  const manager = new SessionManager(client, store, config, config.agentBackend !== "pi" && config.geminiFallbackApiKey
+  const manager = new SessionManager(client, store, config, client.capabilities.providerFallback && config.geminiFallbackApiKey
     ? () => new RpcAcpClient(() => createGeminiApiTransport(config), config.startupTimeoutMs) : undefined);
   const review = new ReviewService({
     ...manager.memoryOptions(),
     agyBinary: config.agyBinary,
+    codexBinary: config.codexBinary, codexModel: config.codexModel, codexEffort: config.codexEffort,
     agentBackend: config.agentBackend, piBinary: config.piBinary, piModel: config.piModel, piThinking: config.piThinking,
     historyArchiveEnabled: config.historyArchiveEnabled,
   });

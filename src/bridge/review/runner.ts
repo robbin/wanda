@@ -9,6 +9,7 @@ import { captureProcessFingerprint } from "../../ops/process-fingerprint.js";
 import type { JsonRpcMessage } from "../../backend/types.js";
 import { REVIEW_LIMITS } from "./history.js";
 import { ReviewError } from "./files.js";
+import { runIsolatedCodexReview } from "./codex.js";
 
 export interface ReviewRunnerEvidence {
   mode: "plan" | "no-tools" | "unavailable"; stage: "initialize" | "new" | "plan" | "prompt" | "close"; rpcErrorCode?: number;
@@ -143,6 +144,11 @@ export interface PiReviewRunnerOptions {
   /** Offline process seam; a shorter deadline may be used, never a larger budget. */
   spawn?: typeof spawn; timeoutMs?: number;
 }
+export function runCodexReviewModel(binary: string, prompt: string, signal: AbortSignal,
+  options: Omit<PiReviewRunnerOptions, "thinking"> & { effort?: string } = {}): Promise<string> {
+  return runIsolatedCodexReview(binary, prompt, signal, options, reviewChildEnvironment);
+}
+
 /** One-shot Pi review: no mounted brain, tools, MCP, extensions or project resources.
  * HOME remains available for CLI-managed authentication. This is not an OS sandbox.
  * RPC shape/lifecycle verified against Pi 1.8.0 docs/rpc.md and docs/json.md. */

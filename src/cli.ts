@@ -8,7 +8,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
 import { Writable } from "node:stream";
 import { canonicalPath, expandPath, loadBrainConfig } from "./config.js";
-import { runService, createDependencies, parseArgs as parseServiceArgs, type Dependencies, type ServiceResult } from "./ops/service.js";
+import {
+  runService, createDependencies, parseArgs as parseServiceArgs, probeTelegramApi,
+  type Dependencies, type ServiceResult, type TelegramProbeOutcome,
+} from "./ops/service.js";
 import {
   BOTS_DIR_NAME, ProfileError, validateProfileName, resolveProfileLayout, resolveSharedDir, discoverProfiles, checkCrossProfileConflicts,
   guardProfileDirectory, inspectServiceEnvBinding, legacyProfileExists, requireProfile, readProfileEnv, profileServiceInstalled, rememberSensitive, redactProfileOutput,
@@ -560,6 +563,18 @@ async function runAllReport(command: string, args: string[], ctx: CliContext, wa
     ctx.stdout("No bots initialized. Run wanda init or wanda bot create <name>.");
     return command === "doctor" ? 1 : 0;
   }
+  let sharedCtx = ctx;
+  if (command === "doctor" && !flags.includes("--dry-run")) {
+    // Share one Telegram API probe across all profiles in a single `doctor --all` run so silent drops
+    // cannot multiply timeouts across profiles and trip the Cron preflight deadline.
+    const baseCheck = ctx.serviceDependencies?.checkTelegramReachable
+      ?? (!ctx.serviceDependencies?.run ? () => probeTelegramApi() : undefined);
+    if (baseCheck) {
+      let cached: Promise<TelegramProbeOutcome> | undefined;
+      const checkTelegramReachable = () => (cached ??= Promise.resolve().then(baseCheck).catch(() => "unreachable" as const));
+      sharedCtx = { ...ctx, serviceDependencies: { ...ctx.serviceDependencies, checkTelegramReachable } };
+    }
+  }
   let failed = 0, skipped = 0;
   for (const profile of found.profiles) {
     ctx.stdout(`=== profile: ${profile.name} ===`);
@@ -567,7 +582,7 @@ async function runAllReport(command: string, args: string[], ctx: CliContext, wa
       if (["start", "stop", "restart"].includes(command) && !profileServiceInstalled(profile)) {
         ctx.stdout("[SKIP] User service not installed"); skipped++; continue;
       }
-      const result = await profileService(command, flags, ctx, profile);
+      const result = await profileService(command, flags, sharedCtx, profile);
       if (result.hasWarnings) warning?.();
       ctx.stdout(result.output);
       if (result.exitCode) failed++;

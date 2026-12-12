@@ -8,13 +8,22 @@ You do not need to memorize combinations for daily use—three rules cover almos
 
 - Leave the default as-is (`PERMISSION_POLICY=relaxed` + `/mode default`): ordinary file reads/edits, `git` commands, dev tools, and external MCP tools run silently without prompts, while high-risk redlines ask for once-only confirmation.
 - Want zero prompts temporarily (even for redlines): send `/mode auto` in Telegram.
-- Want read-only planning with no writes or shell execution: send `/mode plan`.
+- For read-only analysis without writes or other commands, send `/mode plan`.
 
-`/mode accept-edits` exists for parity with native `agy` and `pi` modes. Under the default `relaxed` policy, it behaves identically to `default`, so you can safely ignore it day-to-day.
+All three backends favor ordinary work under `relaxed`. Keep `/mode default` for everyday edits; you do not need `auto`.
+
+## Codex approval boundaries
+
+`CODEX_APPROVAL_MODE` sets the initial mode. A saved Codex `/mode` takes precedence; another backend’s `auto` is not inherited. Codex approvals are once-only.
+
+- `relaxed` + `default` or `accept-edits`: ordinary patches and shell commands in the working directory, `KNOWLEDGE_ROOT` or `ALLOWED_CWD_ROOTS` run without prompts. Valid external MCP calls also pass; case-spoofed `wanda-brain` names are rejected.
+- Codex reads local files through the shell. In `strict` and `plan`, a pure read requires a nonempty list of `read`, `listFiles` or `search` actions. Wanda checks raw and resolved paths and the command itself. Sensitive paths, unknown actions or output redirection disqualify the read.
+- `plan` uses a read-only sandbox with networking off. It denies writes, non-read-only commands, external MCP and interactive forms. `auto` disables approvals; other modes use `untrusted`. Only `plan` has filesystem sandboxing. Wanda can only check requests the CLI sends.
+- Every patch path and both sides of a move are checked. Missing, ambiguous, expired or over-budget associations are denied. Grants are once-only; three consecutive manual denials interrupt just that turn.
 
 ## Two Layers: Policy vs. Mode
 
-Wanda separates long-lived profile posture from per-session execution mode across both `agy` and `pi`:
+On `agy`, Pi and Codex, the profile policy and the current session mode are separate settings:
 
 ### 1. Profile Policy (`PERMISSION_POLICY` in `.env`, 2 levels)
 
@@ -30,7 +39,7 @@ Maps to the underlying agent CLI's session mode so you can adjust on the fly:
 - `default`: standard interactive mode (with `relaxed`, this is the daily convenience-first guardrail).
 - `accept-edits`: same as `default` under `relaxed`; under `strict`, auto-allows ordinary file writes while still prompting on shell commands and external MCP tools.
 - `auto`: full auto-approve regardless of `relaxed` or `strict` (bypasses redlines).
-- `plan`: read-only planning regardless of `relaxed` or `strict` (blocks/never auto-approves writes, shell, or external MCP; credential reads still require once-only confirmation).
+- `plan`: allow safe reads only, regardless of policy. Never auto-approve writes, other commands or external MCP.
 
 ### Behavior Matrix
 
@@ -88,7 +97,7 @@ Outside `auto` mode, matching any redline below always requires explicit once-on
 
 ### Session Temporary Grants
 
-- On non-redline approval cards (such as under `strict`), Telegram offers an "Allow similar for session" button.
+- On backends supporting session grants, non-redline approval cards (such as under `strict`) offer an "Allow similar for session" button.
 - Grants live only in memory per session (scoped to the tool or specific MCP server/tool), clear automatically on `/mode` changes, `/new`, or restart, and invalidate stale pending cards.
 - Even when a tool has an active session grant (e.g. `bash` or `run_command`), any later invocation hitting a redline still requires once-only confirmation.
 - Wanda's `agy` forwarding layer always selects a single unambiguous `allow_once` option (never `allow_always`).
@@ -98,13 +107,15 @@ Outside `auto` mode, matching any redline below always requires explicit once-on
 - Three consecutive explicit user denials in the same session trip the breaker (reset by any approval, new user input, mode switch, or session boundary; timeouts and cancels do not count):
   - `pi` backend: returns a hard-stop tool reason instructing the model to pause and ask the user.
   - `agy` backend: responds with the denial, cancels the active turn, and notifies you in Telegram to guide the next step.
-- Neither path alters system prompts or invalidates prompt cache.
+  - `codex` backend: interrupts only the current turn, leaving other threads running.
+- The breaker does not change system prompts or invalidate the prompt cache.
 
 ## Special Tasks (`/btw`, `/bg`, Cron)
 
-- `/btw` (quick ask): runs in an isolated read-only `plan` session; only read-only `wanda-brain` tools auto-approve, and all write/exec permission requests are declined.
+- `/btw` (quick ask): always uses an isolated `plan` session. Safe reads, including verified Codex local reads, are allowed; writes and other commands are declined.
 - `/bg` (background task): inherits the chat's `/mode` and `PERMISSION_POLICY`; ordinary work runs silently under `relaxed`, redlines pop up `[Background Task #id]` once-only cards, and an independent 3-denial breaker stops only that background job without disturbing foreground turns.
-- Cron (scheduled tasks): runs in unattended isolated sessions defaulting to `full` (mapped to `auto`); schedule creation/updates remain gated by 64-char SHA-256 digest review.
+- agy / Pi Cron (scheduled tasks): runs in unattended isolated sessions defaulting to `full` (mapped to `auto`); schedule creation/updates remain gated by 64-char SHA-256 digest review.
+- Codex Cron: omitted mode, `auto`, and manually triggered unapproved jobs run as `plan`. Only explicit `mode: "full"` with the current digest approved disables approvals. Old grants from other backends do not count. `/bg` inherits the foreground mode; `/btw` always uses `plan`.
 
 ## Honest Boundary
 

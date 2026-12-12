@@ -7,7 +7,7 @@ import { loadConfig } from "../src/config.js";
 import { RestartGuard, restartGuardPath } from "../src/ops/restart-guard.js";
 import {
   childEnvironment, createDependencies, isTransient, parseArgs, parseDotEnv, persistentPath,
-  renderLaunchdPlist, renderSystemdUnit, resolvePersistentNode, runService, safeLogs,
+  probeTelegramApi, renderLaunchdPlist, renderSystemdUnit, resolvePersistentNode, runService, safeLogs,
   type CommandResult, type RenderOptions,
 } from "../src/ops/service.js";
 
@@ -699,3 +699,153 @@ test("macOS stop accepts unrelated launchctl labels with spaces and compares the
     : { code: 3, stdout: "" };
   assert.equal((await h.call("uninstall")).exitCode, 0); assert.equal(fs.existsSync(h.target), false);
 });
+
+test("probeTelegramApi verifies HEAD https://api.telegram.org/ without credentials, classifies status codes, destroys once and handles late/secondary errors", async () => {
+  const { EventEmitter } = await import("node:events");
+  type Capture = {
+    url: unknown;
+    opts: Record<string, unknown>;
+    destroyCalls: number;
+    resumed: boolean;
+  };
+  const runCase = async (
+    mode: "response" | "error" | "timeout" | "hang" | "throw-request" | "throw-end" | "timeout-then-double-error" | "response-then-error",
+    statusCode?: number,
+    timeoutMs = 200,
+  ) => {
+    const capture: Capture = { url: undefined, opts: {}, destroyCalls: 0, resumed: false };
+    const requestFn = ((url: unknown, opts: Record<string, unknown>, cb?: (res: { statusCode?: number; resume: () => void }) => void) => {
+      capture.url = url;
+      capture.opts = opts;
+      if (mode === "throw-request") throw new Error("sync request failure");
+      const req = Object.assign(new EventEmitter(), {
+        destroy() { capture.destroyCalls++; },
+        end() {
+          if (mode === "throw-end") throw new Error("sync end failure");
+          if (mode === "response" || mode === "response-then-error") {
+            cb?.({ statusCode, resume: () => { capture.resumed = true; } });
+            if (mode === "response-then-error") {
+              req.emit("error", new Error("late ECONNRESET"));
+              req.emit("error", new Error("secondary socket error"));
+            }
+          } else if (mode === "error") {
+            req.emit("error", new Error("CERT_HAS_EXPIRED"));
+            req.emit("error", new Error("secondary error after teardown"));
+          } else if (mode === "timeout") {
+            req.emit("timeout");
+          } else if (mode === "timeout-then-double-error") {
+            req.emit("timeout");
+            req.emit("error", new Error("late ECONNRESET after timeout"));
+            req.emit("error", new Error("secondary error after timeout"));
+          }
+        },
+      });
+      return req;
+    }) as unknown as Parameters<typeof probeTelegramApi>[1];
+
+    const outcome = await probeTelegramApi(timeoutMs, requestFn);
+    // Validate captured request args outside probeTelegramApi's try/catch so assertion failures cannot be swallowed.
+    assert.equal(capture.url, "https://api.telegram.org/");
+    assert.equal(capture.opts.method, "HEAD");
+    assert.equal(capture.opts.agent, false);
+    assert.equal(capture.opts.timeout, timeoutMs);
+    assert.equal(capture.opts.headers, undefined);
+    assert.equal(capture.opts.auth, undefined);
+    return { outcome, capture };
+  };
+
+  for (const code of [200, 204, 301, 302]) {
+    const res = await runCase("response", code);
+    assert.equal(res.outcome, "reachable", `status ${code}`);
+    assert.equal(res.capture.resumed, true);
+    assert.equal(res.capture.destroyCalls, 1);
+  }
+  for (const code of [undefined, 403, 407, 429, 500, 502, 503, 504]) {
+    const res = await runCase("response", code);
+    assert.equal(res.outcome, "http_error", `status ${String(code)}`);
+    assert.equal(res.capture.resumed, true);
+    assert.equal(res.capture.destroyCalls, 1);
+  }
+
+  for (const mode of ["error", "timeout", "timeout-then-double-error", "throw-end"] as const) {
+    const res = await runCase(mode);
+    assert.equal(res.outcome, "unreachable", mode);
+    assert.equal(res.capture.destroyCalls, 1, mode);
+  }
+
+  const respLateErr = await runCase("response-then-error", 302);
+  assert.equal(respLateErr.outcome, "reachable");
+  assert.equal(respLateErr.capture.destroyCalls, 1);
+
+  const throwReq = await runCase("throw-request");
+  assert.equal(throwReq.outcome, "unreachable");
+  assert.equal(throwReq.capture.destroyCalls, 0);
+
+  // Explicit outer deadline ensures hang test never relies solely on unref'd production timers.
+  const hang = await Promise.race([
+    runCase("hang", undefined, 30),
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error("hang probe did not settle")), 1000)),
+  ]);
+  assert.equal(hang.outcome, "unreachable");
+  assert.equal(hang.capture.destroyCalls, 1);
+});
+
+for (const platform of ["darwin", "linux"] as const) {
+  test(`${platform}: doctor reports Telegram API connectivity, honors --quiet-if-clean and --dry-run, and isolates probe errors`, async t => {
+    const h = fixture(t, platform);
+    fs.mkdirSync(dirname(h.target), { recursive: true }); fs.writeFileSync(h.target, "fixture unit");
+    fs.mkdirSync(resolve(h.home, ".wanda/workspace"), { recursive: true });
+    fs.mkdirSync(resolve(h.home, ".wanda/state"), { recursive: true });
+    fs.writeFileSync(resolve(h.home, ".wanda/state/state.json"), "{}", { mode: 0o600 });
+
+    const okRes = await runService(["doctor", "--quiet-if-clean", "--env-file", h.envFile], {
+      ...h.deps,
+      checkTelegramReachable: async () => "reachable",
+    });
+    assert.equal(okRes.exitCode, 0, okRes.output);
+    assert.equal(okRes.output, "[[NO_NOTIFY]]");
+    assert.equal(okRes.hasWarnings, undefined);
+
+    const verboseOk = await runService(["doctor", "--env-file", h.envFile], {
+      ...h.deps,
+      checkTelegramReachable: async () => "reachable",
+    });
+    assert.equal(verboseOk.exitCode, 0);
+    assert.match(verboseOk.output, /\[OK\] Telegram API \(api\.telegram\.org\) reachable/);
+
+    const httpWarn = await runService(["doctor", "--quiet-if-clean", "--env-file", h.envFile], {
+      ...h.deps,
+      checkTelegramReachable: async () => "http_error",
+    });
+    assert.equal(httpWarn.exitCode, 0);
+    assert.equal(httpWarn.hasWarnings, true);
+    assert.match(httpWarn.output, /\[WARN\] Telegram API \(api\.telegram\.org\) returned an unexpected HTTP status; check your network environment/);
+
+    const warnRes = await runService(["doctor", "--quiet-if-clean", "--env-file", h.envFile], {
+      ...h.deps,
+      checkTelegramReachable: async () => "unreachable",
+    });
+    assert.equal(warnRes.exitCode, 0);
+    assert.equal(warnRes.hasWarnings, true);
+    assert.match(warnRes.output, /\[WARN\] Telegram API \(api\.telegram\.org\) unreachable; check your network environment/);
+
+    const throwRes = await runService(["doctor", "--env-file", h.envFile], {
+      ...h.deps,
+      checkTelegramReachable: async () => { throw new Error(`internal ${token}`); },
+    });
+    assert.equal(throwRes.exitCode, 0);
+    assert.equal(throwRes.hasWarnings, true);
+    assert.match(throwRes.output, /\[WARN\] Telegram API \(api\.telegram\.org\) unreachable/);
+    assert.match(throwRes.output, /\[OK\] User service/);
+    assert.ok(!throwRes.output.includes(token));
+
+    let called = 0;
+    const dryRes = await runService(["doctor", "--dry-run", "--env-file", h.envFile], {
+      ...h.deps,
+      checkTelegramReachable: async () => { called++; return "unreachable"; },
+    });
+    assert.equal(dryRes.exitCode, 0);
+    assert.equal(called, 0);
+    assert.match(dryRes.output, /Check: Telegram API \(api\.telegram\.org\) connectivity \(deferred in doctor dry-run\)/);
+  });
+}

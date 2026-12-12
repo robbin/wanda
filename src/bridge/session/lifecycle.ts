@@ -1,11 +1,11 @@
 import type {
-  AcpConfigOption, AgentBackendKind, CompatibleAgentBackend, SessionInfo, SessionUpdate,
+  AcpConfigOption, AgentBackendKind, BackendCapabilities, CompatibleAgentBackend, SessionInfo, SessionUpdate,
 } from "../../backend/types.js";
 import { canonicalPath } from "../../path-utils.js";
 import { UiError, UiErrorCode, type CardStatus } from "../../i18n.js";
 import type { MemoryOptions } from "../memory/memory.js";
 import { snapshotBotSkills } from "../skills/skills.js";
-import type { FrontendProvider, StateStore } from "../state-store.js";
+import { sessionBackend, type FrontendProvider, type StateStore } from "../state-store.js";
 import { StaleChatOperation, type Runtime } from "./types.js";
 
 export function recentUniqueSessions(sessions: SessionInfo[]): SessionInfo[] {
@@ -34,7 +34,7 @@ export interface SessionLifecycleHost {
   };
   client(): CompatibleAgentBackend;
   provider(): FrontendProvider;
-  backendKind(): AgentBackendKind;
+  backendCapabilities(): Readonly<BackendCapabilities>;
   isStopping(): boolean;
   isSwitching(): boolean;
   hasIsolatedRun(client: CompatibleAgentBackend, sessionId: string): boolean;
@@ -84,7 +84,7 @@ export class SessionLifecycle {
     this.host.checkGeneration(chatKey, gen);
     r.idleMs = 0;
     await this.host.client().ensureConnected(); this.host.checkGeneration(chatKey, gen);
-    if (r.state.activeSessionId && (r.state.activeSessionBackend ?? "agy") !== this.host.backendKind()) {
+    if (r.state.activeSessionId && sessionBackend(r.state) !== this.host.backendCapabilities().kind) {
       delete r.state.activeSessionId; delete r.state.activeSessionCwd; delete r.state.activeSessionBackend;
       delete r.state.activeSessionProvider; delete r.state.sessionInstructionsPending;
       r.handoffPending = undefined; r.loaded = false; r.options = []; r.version++; this.host.clearMetadata(r);
@@ -122,7 +122,10 @@ export class SessionLifecycle {
     if (r.state.activeSessionId) this.host.deleteBackgroundTasks(r.state.activeSessionId);
     r.loaded = false; this.host.adjustOpeningSessions(1);
     try {
-      const session = sessionId ? await client.resumeSession(sessionId, cwd) : await client.newSession(cwd);
+      // Scoped modes must be in effect at thread creation, before preference replay.
+      const initial = this.host.backendCapabilities().scopedApprovalMode && r.state.preferredMode
+        ? { approvalMode: r.state.preferredMode } : undefined;
+      const session = sessionId ? await client.resumeSession(sessionId, cwd, initial) : await client.newSession(cwd, initial);
       try {
         this.host.checkGeneration(chatKey, gen);
         if (this.isSessionInUse(chatKey, session.sessionId)) throw new UiError(UiErrorCode.SessionInUse);
@@ -153,7 +156,7 @@ export class SessionLifecycle {
     const epoch = candidate.sessionEpoch;
     this.host.clearMetadata(candidate);
     candidate.state.activeSessionId = session.sessionId; candidate.state.activeSessionCwd = cwd; candidate.state.activeSessionProvider = this.host.provider();
-    candidate.state.activeSessionBackend = this.host.backendKind();
+    candidate.state.activeSessionBackend = this.host.backendCapabilities().kind;
     if (isNew && this.host.sessionInstructionsEnabled) candidate.state.sessionInstructionsPending = true;
     candidate.options = session.configOptions; candidate.version++;
     // Stage replay and early metadata; loaded chats remain eligible for normal updates.
@@ -209,10 +212,10 @@ export class SessionLifecycle {
 
   isSessionInUse(chatKey: string, sessionId: string): boolean {
     const resuming = this.resumingSessions.get(sessionId);
-    const backendKind = this.host.backendKind(), provider = this.host.provider();
+    const backendKind = this.host.backendCapabilities().kind, provider = this.host.provider();
     return this.host.hasIsolatedRun(this.host.client(), sessionId) || (resuming !== undefined && resuming !== chatKey) ||
-      [...this.host.runtimes].some(([key, other]) => key !== chatKey && other.state.activeSessionId === sessionId && (other.state.activeSessionBackend ?? "agy") === backendKind && (other.state.activeSessionProvider ?? "subscription") === provider) ||
-      this.host.store().entries().some(([key, state]) => key !== chatKey && state.activeSessionId === sessionId && (state.activeSessionBackend ?? "agy") === backendKind && (state.activeSessionProvider ?? "subscription") === provider);
+      [...this.host.runtimes].some(([key, other]) => key !== chatKey && other.state.activeSessionId === sessionId && sessionBackend(other.state) === backendKind && (other.state.activeSessionProvider ?? "subscription") === provider) ||
+      this.host.store().entries().some(([key, state]) => key !== chatKey && state.activeSessionId === sessionId && sessionBackend(state) === backendKind && (state.activeSessionProvider ?? "subscription") === provider);
   }
 
   newSession(chatKey: string, path?: string, force = false): Promise<void> {
@@ -234,11 +237,11 @@ export class SessionLifecycle {
     return this.host.guarded(chatKey, async gen => {
       const r = this.host.runtime(chatKey);
       if (r.tracker.activeTurn) throw new UiError(UiErrorCode.ResumeWhileRunning);
-      const backendKind = this.host.backendKind(), provider = this.host.provider();
+      const backendKind = this.host.backendCapabilities().kind, provider = this.host.provider();
       const sourceBackend = this.sessionBackends.get(session);
       if ((sourceBackend !== undefined && sourceBackend !== backendKind) ||
         (sourceBackend === undefined && this.host.store().entries().some(([, state]) =>
-          state.activeSessionId === session.sessionId && (state.activeSessionBackend ?? "agy") !== backendKind)))
+          state.activeSessionId === session.sessionId && sessionBackend(state) !== backendKind)))
         throw new UiError(UiErrorCode.BackendChanged);
       const source = this.sessionProviders.get(session);
       if (source !== undefined && source !== provider) throw new UiError(UiErrorCode.ProviderChanged);
@@ -261,9 +264,9 @@ export class SessionLifecycle {
   }
 
   private async providerSessions(cwd: string): Promise<SessionInfo[]> {
-    // Pi can scan all local headers cheaply; retain manager-level local-first/all selection.
-    const provider = this.host.provider(), backendKind = this.host.backendKind();
-    const sessions = await this.host.client().listSessions(backendKind === "pi" ? undefined : cwd);
+    // Keep local-first selection in the manager even when the backend scans all headers.
+    const provider = this.host.provider(), { kind: backendKind, listSessionsScope } = this.host.backendCapabilities();
+    const sessions = await this.host.client().listSessions(listSessionsScope === "all" ? undefined : cwd);
     for (const session of sessions) { this.sessionProviders.set(session, provider); this.sessionBackends.set(session, backendKind); }
     return sessions;
   }
@@ -313,6 +316,9 @@ export class SessionLifecycle {
         if (provider === "gemini_api") r.state.apiPreferredEffort = value; else r.state.preferredEffort = value;
       } else if (id === "mode") {
         r.state.preferredMode = value;
+        const caps = this.host.backendCapabilities();
+        if (caps.scopedApprovalMode) r.state.preferredModeBackend = caps.kind;
+        else delete r.state.preferredModeBackend;
         r.modeRevision++;
         r.sessionAllowedPermissions.clear();
         r.consecutivePermissionDenies = 0;

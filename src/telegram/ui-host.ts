@@ -19,7 +19,7 @@ export interface SkillFlight {
 }
 
 export type TelegramBotConfig = Pick<Config, "token" | "allowedIds"> & Partial<Pick<Config,
-  "knowledgeRoot" | "knowledgeInbox" | "agyBinary" | "piBinary" | "piModel" | "piThinking" | "locale" |
+  "knowledgeRoot" | "knowledgeInbox" | "agyBinary" | "codexBinary" | "codexModel" | "codexEffort" | "piBinary" | "piModel" | "piThinking" | "locale" |
   "messageBatchMs" | "albumDebounceMs" | "historyArchiveEnabled" |
   "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort">>;
 

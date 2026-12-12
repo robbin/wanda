@@ -5,7 +5,7 @@ import type { BrainConfig } from "../config.js";
 import { log } from "../logger.js";
 
 export type BrainMcpOptions = Pick<BrainConfig, "defaultCwd" | "stateFile" | "allowedCwdRoots"> &
-  Partial<Pick<BrainConfig, "mcpEnabled" | "historyArchiveEnabled" | "knowledgeRoot" | "knowledgeInbox">>;
+  Partial<Pick<BrainConfig, "mcpEnabled" | "historyArchiveEnabled" | "knowledgeRoot" | "knowledgeInbox" | "knowledgeSkills">>;
 export interface StdioMcpServer { name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }
 export function buildBrainMcp(config: BrainMcpOptions): StdioMcpServer | undefined {
   if (config.mcpEnabled === false) return;

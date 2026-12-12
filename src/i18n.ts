@@ -1,3 +1,5 @@
+import { DEFAULT_BACKEND, type AgentBackendKind } from "./backend/types.js";
+
 export type Locale = "zh" | "en";
 export type LocalePreference = "auto" | Locale;
 export function resolveLocale(languageCode?: string, preference: LocalePreference = "auto", fallback: Locale = "en"): Locale {
@@ -74,6 +76,14 @@ const en = {
   piUsageNoSession: "No active Pi session. Send a message or use /new first; /usage does not create or restore a session.",
   piUsageFailed: "Could not query Pi session usage. Check /status and the Pi configuration on the host, then try again.",
   piUsage: "Pi session usage\nModel: {model} · Thinking: {thinking}\nContext tokens/window: {contextTokens} / {contextWindow} ({percent}%)\nTokens: input {input} · output {output} · total {total}\nCache: read {cacheRead} · write {cacheWrite}\nEstimated session cost: ${cost}\nMessages: {messages} (user {user}, assistant {assistant})\nTools: {tools} calls · {results} results",
+  codexStatus: "Backend: codex\nCLI: {version}\nApp server: {connection}\nPID: {pid}\n{summary}\nTask: {task}\nPending approvals: {approvals}\nPending questions: {questions}\n{context}",
+  codexGenericError: "Operation failed. Check /status and your Codex configuration. For authentication, run codex login on the host.",
+  codexAuthNotice: "Authentication required. Run codex login on the host. Login links will not be forwarded.",
+  codexResetNotice: "Codex disconnected. Send another message to restore the session. Check codex login on the host if needed.",
+  codexProviderUnsupported: "Codex does not support Gemini API fallback. Use /model to select a Codex model.",
+  codexUsage: "Codex account limits", codexUsageFailed: "Could not read Codex account limits. Check codex login on the host.",
+  codexWindow: "{window}: {used}% used · resets {reset}", codexFiveHours: "5 hours", codexWeekly: "Weekly",
+  codexMinutes: "{minutes} minutes", codexCredits: "Credits: {balance}", codexUnlimited: "Unlimited",
   piStatus: "Backend: pi\nCLI: {version}\nRPC pool: {connection}\n{summary}\nTask: {task}\nPending approvals: {approvals}\nPending questions: {questions}\n{context}",
   piPoolReady: "ready (sessions start on demand; model authentication not checked)",
   piPoolStopped: "stopped",
@@ -458,6 +468,14 @@ const zh: Record<MessageKey, string> = {
   piUsageNoSession: "当前没有活跃 Pi 会话。请先发消息或使用 /new；/usage 不会创建或恢复会话。",
   piUsageFailed: "Pi 会话用量查询失败，请用 /status 检查状态并在宿主机核查 Pi 配置后重试。",
   piUsage: "Pi 会话用量\n模型：{model} · 思考：{thinking}\n上下文 tokens/窗口：{contextTokens} / {contextWindow}（{percent}%）\nTokens：输入 {input} · 输出 {output} · 总计 {total}\n缓存：读取 {cacheRead} · 写入 {cacheWrite}\n估算会话费用：${cost}\n消息：{messages}（用户 {user}，助手 {assistant}）\n工具：{tools} 次调用 · {results} 条结果",
+  codexStatus: "后端：codex\nCLI：{version}\n应用服务器：{connection}\nPID：{pid}\n{summary}\n任务：{task}\n挂起审批：{approvals}\n挂起提问：{questions}\n{context}",
+  codexGenericError: "操作失败，请用 /status 检查状态和 Codex 配置。认证异常时请在宿主机运行 codex login。",
+  codexAuthNotice: "需要认证，请在宿主机运行 codex login。不会转发登录链接。",
+  codexResetNotice: "Codex 连接已重置，发送下一条消息将恢复会话。若为认证问题，请在宿主机检查 codex login。",
+  codexProviderUnsupported: "Codex 不支持 Gemini API 回退。请用 /model 选择 Codex 模型。",
+  codexUsage: "Codex 账户额度", codexUsageFailed: "查询 Codex 账户额度失败，请在宿主机检查 codex login。",
+  codexWindow: "{window}：已用 {used}% · 重置时间 {reset}", codexFiveHours: "5 小时", codexWeekly: "每周",
+  codexMinutes: "{minutes} 分钟", codexCredits: "剩余额度：{balance}", codexUnlimited: "不限量",
   piStatus: "后端：pi\nCLI：{version}\nRPC 进程池：{connection}\n{summary}\n任务：{task}\n挂起审批：{approvals}\n挂起提问：{questions}\n{context}",
   piPoolReady: "就绪（会话按需启动；未检查模型认证）",
   piPoolStopped: "已停止",
@@ -768,10 +786,28 @@ export function localizeRedactions(value: string, locale: Locale): string {
   return value.replace(/\[(URL|credential|sensitive field|sensitive argument) hidden\]/g,
     (_, marker: keyof typeof keys) => t(locale, keys[marker]));
 }
-export function formatUiError(code: UiErrorCode | AttachmentErrorCode, locale: Locale, backend: "agy" | "pi" = "agy"): string {
+type BackendMessages = Record<"genericError" | "authNotice" | "resetNotice" | "status" | "connected" | "disconnected" | "providerUnsupported", MessageKey>;
+const backendMessages = {
+  agy: {
+    genericError: "genericError", authNotice: "authNotice", resetNotice: "resetNotice",
+    status: "status", connected: "connected", disconnected: "disconnected", providerUnsupported: "providerUnavailable",
+  },
+  codex: {
+    genericError: "codexGenericError", authNotice: "codexAuthNotice", resetNotice: "codexResetNotice",
+    status: "codexStatus", connected: "connected", disconnected: "disconnected", providerUnsupported: "codexProviderUnsupported",
+  },
+  pi: {
+    genericError: "piGenericError", authNotice: "piAuthNotice", resetNotice: "piResetNotice",
+    status: "piStatus", connected: "piPoolReady", disconnected: "piPoolStopped", providerUnsupported: "piProviderUnsupported",
+  },
+} as const satisfies Record<AgentBackendKind, BackendMessages>;
+
+export function backendMessageKeys(kind: AgentBackendKind) { return backendMessages[kind]; }
+
+export function formatUiError(code: UiErrorCode | AttachmentErrorCode, locale: Locale, backend: AgentBackendKind = DEFAULT_BACKEND): string {
   // Runtime guard: even a malformed/spoofed local error must never echo its payload.
   const allowed = [...Object.values(UiErrorCode), "attachmentTooLarge", "attachmentDownloadFailed"];
-  return t(locale, allowed.includes(code) ? code : backend === "pi" ? "piGenericError" : "genericError");
+  return t(locale, allowed.includes(code) ? code : backendMessageKeys(backend).genericError);
 }
 export function formatCardStatus(status: CardStatus | undefined, kind: "approval" | "question", locale: Locale): string {
   if (!status) return t(locale, "operationExpired");
