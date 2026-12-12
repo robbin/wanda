@@ -3,7 +3,7 @@ import { StringDecoder } from "node:string_decoder";
 import { rpcSchema, type JsonRpcMessage } from "../types.js";
 import { stopProcessGroup } from "../process-group.js";
 import { captureProcessFingerprint } from "../../ops/process-fingerprint.js";
-import { sanitizeChildEnv } from "../../config.js";
+import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
 import { registerSecret } from "../../logger.js";
 
 export interface OwnedTransport {
@@ -61,7 +61,7 @@ export class NdjsonDecoder {
 }
 
 export interface SpawnTransportOptions {
-  binary: string; args?: string[]; cwd?: string; env?: NodeJS.ProcessEnv;
+  binary: string; args?: string[]; cwd?: string; env?: NodeJS.ProcessEnv; runtimeRouting?: RuntimeBotRouting;
   /** Explicit opt-in for the isolated Gemini API factory only; never inherited. */
   geminiApiKey?: string;
 }
@@ -77,7 +77,7 @@ export class StdioTransport implements OwnedTransport {
   get usable(): boolean { return this.alive; }
   constructor(options: SpawnTransportOptions) {
     // Do not expose the bridge's Telegram token to the agent/tool subprocesses.
-    const env = sanitizeChildEnv(options.env ?? process.env);
+    const env = buildBackendChildEnv(options.env, options.runtimeRouting);
     if (options.geminiApiKey) {
       registerSecret(options.geminiApiKey);
       env.GEMINI_API_KEY = options.geminiApiKey;

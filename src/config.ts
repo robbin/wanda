@@ -166,6 +166,8 @@ const brainEnvSchema = envSchema.pick({
   AGENT_BACKEND: true, PI_BINARY: true, PI_MODEL: true, PI_THINKING: true,
 }).extend({ ACP_PROXY_SOURCE: z.string().regex(/^[a-zA-Z0-9._-]{1,32}$/).default("paseo") });
 
+export const WANDA_CONFIG_KEYS: ReadonlySet<string> = new Set([...Object.keys(envSchema.shape), ...Object.keys(brainEnvSchema.shape)]);
+
 export interface ClaudeConfig {
   claudeBinary?: string; claudeModel?: string; claudeEffort?: string;
   claudeApprovalMode?: z.infer<typeof envSchema>["CLAUDE_APPROVAL_MODE"];

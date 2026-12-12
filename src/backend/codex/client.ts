@@ -1,7 +1,7 @@
 import type { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
-import { sanitizeChildEnv } from "../../config.js";
+import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
 import { redact } from "../../logger.js";
 import type { BrainMcpOptions } from "../brain-mcp.js";
 import { CONSECUTIVE_DENY_LIMIT, type PermissionPolicy } from "../permission-policy.js";
@@ -13,7 +13,7 @@ import { configOptions, inputBlocks, listPages, loadModels, parseRateLimits, ski
 import { CodexServer, object, startServer, validId, type EventFrame, type Fields } from "./transport.js";
 
 interface Options {
-  binary?: string; env?: NodeJS.ProcessEnv; spawn?: typeof spawn; startupTimeoutMs?: number;
+  binary?: string; env?: NodeJS.ProcessEnv; runtimeRouting?: RuntimeBotRouting; spawn?: typeof spawn; startupTimeoutMs?: number;
   model?: string; effort?: string; serviceTier?: string; approvalMode?: Mode; permissionPolicy?: PermissionPolicy;
 }
 interface Session extends Settings {
@@ -65,7 +65,7 @@ export class CodexAppServerClient implements AgentBackend {
   private async connect(signal: AbortSignal) {
     await this.reclaiming;
     signal.throwIfAborted();
-    const server = await startServer({ binary: this.options.binary ?? "codex", env: sanitizeChildEnv(this.options.env),
+    const server = await startServer({ binary: this.options.binary ?? "codex", env: buildBackendChildEnv(this.options.env, this.options.runtimeRouting),
       cwd: this.brain?.defaultCwd, spawn: this.options.spawn, signal, timeoutMs: this.options.startupTimeoutMs ?? 90_000,
       onFrame: (s, f) => this.frame(s, f), onDisconnect: s => this.detach(s, "disconnected"),
     }, async (s, ready) => {

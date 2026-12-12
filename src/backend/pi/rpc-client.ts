@@ -4,7 +4,7 @@ import type { AcpConfigOption, ElicitationRequest, ElicitationResult, Permission
   PromptContentBlock, PromptResult, RpcId, SessionUpdate } from "../types.js";
 import { stopProcessGroup, type GroupStopOptions } from "../process-group.js";
 import { captureProcessFingerprint, type ProcessFingerprint } from "../../ops/process-fingerprint.js";
-import { sanitizeChildEnv } from "../../config.js";
+import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
 import { buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
 import { piExtensionPath, piSkillPaths } from "./resources.js";
 import { APPROVAL_MODES, INTERNAL_MODE_COMMAND, type ApprovalMode } from "./extension.js";
@@ -92,7 +92,7 @@ export interface PiRpcClientOptions {
   binary?: string; stateFile: string; model?: string; thinking?: string;
   /** Explicit approval mode and permission policy. If omitted, only `options.env` is consulted
    * (never ambient `process.env`), falling back to `"default"` and `"relaxed"`. */
-  approvalMode?: string; permissionPolicy?: PermissionPolicy; env?: NodeJS.ProcessEnv;
+  approvalMode?: string; permissionPolicy?: PermissionPolicy; env?: NodeJS.ProcessEnv; runtimeRouting?: RuntimeBotRouting;
   startupTimeoutMs?: number; maxSessions?: number; gracefulExitMs?: number;
   /** Injectable process seams for deterministic offline fixtures; production uses Node spawn. */
   spawn?: typeof spawn;
@@ -150,11 +150,11 @@ export class PiRpcClient implements AgentBackend {
   private launch(cwd: string, args: string[], approvalMode: ApprovalMode, isolated: boolean, sessionId?: string): ProcessSession {
     if (this.disposed) throw new Error("client_disposed");
     if (this.processes.size >= (this.options.maxSessions ?? 32)) throw new Error("pi_pool_full");
-    const env = sanitizeChildEnv(this.options.env ?? process.env);
+    const rawPolicy = this.options.permissionPolicy ?? this.options.env?.PERMISSION_POLICY;
+    const env = buildBackendChildEnv(this.options.env, this.options.runtimeRouting);
     // Never inherit another bridge's private mount or unattended policy.
     delete env.WANDA_PI_BRAIN_MCP; delete env.WANDA_PI_ISOLATED; delete env.WANDA_PI_APPROVAL_MODE; delete env.WANDA_PI_PERMISSION_POLICY;
     env.WANDA_PI_APPROVAL_MODE = approvalMode;
-    const rawPolicy = this.options.permissionPolicy ?? this.options.env?.PERMISSION_POLICY;
     env.WANDA_PI_PERMISSION_POLICY = isPermissionPolicy(rawPolicy) ? rawPolicy : "relaxed";
     if (isolated) env.WANDA_PI_ISOLATED = "1";
     const brain = this.brain && buildBrainMcp(this.brain);

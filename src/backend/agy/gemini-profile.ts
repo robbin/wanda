@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, resolve } from "node:path";
 import { within, type Config } from "../../config.js";
+import type { RuntimeBotRouting } from "../child-environment.js";
 import { StdioTransport } from "./transport.js";
 
 export type GeminiProfileConfig = Pick<Config, "stateFile" | "defaultCwd" | "knowledgeRoot">;
@@ -111,11 +112,11 @@ export function prepareGeminiApiProfile(config: GeminiProfileConfig): string {
   }
 }
 
-export function createGeminiApiTransport(config: Config): StdioTransport {
+export function createGeminiApiTransport(config: Config, runtimeRouting?: RuntimeBotRouting, env?: NodeJS.ProcessEnv): StdioTransport {
   if (!config.geminiFallbackApiKey?.trim()) throw new Error("gemini_fallback_key_missing");
   const profile = prepareGeminiApiProfile(config);
   return new StdioTransport({
-    binary: config.agyBinary, cwd: config.defaultCwd,
+    binary: config.agyBinary, cwd: config.defaultCwd, env, runtimeRouting,
     args: ["acp", "--disable-telemetry", ...(config.processPerSession ? ["--process-per-session"] : []),
       "--gemini-dir", profile, "--app-data-dir", APP_DATA_DIR],
     geminiApiKey: config.geminiFallbackApiKey,

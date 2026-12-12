@@ -1,3 +1,6 @@
+import { homedir } from "node:os";
+import { normalizeLaunchEnv } from "./env-file.js";
+import { resolveRuntimeBotRouting, type LaunchContext, type RuntimeBotRouting } from "./runtime-routing.js";
 import { pathToFileURL } from "node:url";
 import { expandPath, loadConfig, type Config } from "./config.js";
 import { log, registerSecret } from "./logger.js";
@@ -23,21 +26,25 @@ import { readWandaVersion } from "./version.js";
 
 export { checkAgyVersion, parseSupportedVersion } from "./backend/agy/version.js";
 
-const createClient: Record<AgentBackendKind, (config: Config) => AgentBackend> = {
-  agy: config => new RpcAcpClient(() => new StdioTransport({
+const createClient: Record<AgentBackendKind, (config: Config, runtimeRouting: RuntimeBotRouting, env: NodeJS.ProcessEnv) => AgentBackend> = {
+  agy: (config, runtimeRouting, env) => new RpcAcpClient(() => new StdioTransport({
+    runtimeRouting, env,
     binary: config.agyBinary,
     args: ["acp", "--disable-telemetry", ...(config.processPerSession ? ["--process-per-session"] : [])],
     cwd: config.defaultCwd,
   }), config.startupTimeoutMs),
-  claude: config => new ClaudeCodeClient({
+  claude: (config, runtimeRouting, env) => new ClaudeCodeClient({
+    runtimeRouting, env,
     binary: config.claudeBinary, model: config.claudeModel, effort: config.claudeEffort,
     approvalMode: config.claudeApprovalMode, permissionPolicy: config.permissionPolicy, startupTimeoutMs: config.startupTimeoutMs,
   }),
-  codex: config => new CodexAppServerClient({
+  codex: (config, runtimeRouting, env) => new CodexAppServerClient({
+    runtimeRouting, env,
     binary: config.codexBinary, model: config.codexModel, effort: config.codexEffort, serviceTier: config.codexServiceTier,
     approvalMode: config.codexApprovalMode, permissionPolicy: config.permissionPolicy, startupTimeoutMs: config.startupTimeoutMs,
   }),
-  pi: config => new PiRpcClient({
+  pi: (config, runtimeRouting, env) => new PiRpcClient({
+    runtimeRouting, env,
     binary: config.piBinary, stateFile: config.stateFile, model: config.piModel, thinking: config.piThinking,
     approvalMode: config.piApprovalMode, permissionPolicy: config.permissionPolicy, startupTimeoutMs: config.startupTimeoutMs,
   }),
@@ -153,25 +160,28 @@ async function runLockedRuntime(run: (hooks: RuntimeHooks) => Promise<void>, gua
     events.off("uncaughtException", onFatal); events.off("unhandledRejection", onFatal);
   }
 }
-export async function main(instanceLock?: InstanceLock): Promise<number> {
-  const stateFile = expandPath(process.env.STATE_FILE ?? "~/.wanda/state/state.json");
+export async function main(instanceLock?: InstanceLock, launchContext?: LaunchContext): Promise<number> {
+  const baseDir = process.cwd(), home = homedir();
+  const launch = launchContext ?? { baseDir, home, env: normalizeLaunchEnv(process.env, baseDir, home) };
+  const stateFile = expandPath(launch.env.STATE_FILE ?? "~/.wanda/state/state.json", launch.home);
   const guard = new RestartGuard(stateFile);
-  return runGuardedRuntime(runBot, guard, { stateFile, instanceLock });
+  return runGuardedRuntime(hooks => runBot(hooks, launch), guard, { stateFile, instanceLock });
 }
-async function runBot(hooks: RuntimeHooks): Promise<void> {
+async function runBot(hooks: RuntimeHooks, launch: LaunchContext): Promise<void> {
   if (Number(process.versions.node.split(".")[0]) < 24) throw new Error("需要 Node.js >= 24");
-  const config = loadConfig();
-  registerSecret(process.env.GEMINI_API_KEY);
+  const config = loadConfig(launch.env, launch.home);
+  const routing = resolveRuntimeBotRouting(config, launch);
+  registerSecret(launch.env.GEMINI_API_KEY);
   const kind = config.agentBackend ?? DEFAULT_BACKEND, cli = backendCli[kind];
   const version = await cli.checkVersion(cli.binary(config));
   if (hooks.stopping()) return;
   seedSkillManager({ defaultCwd: config.defaultCwd, allowedRoots: config.allowedCwdRoots,
     stateFile: config.stateFile, autoSeedSkillManager: config.autoSeedSkillManager });
   const store = new StateStore(config.stateFile);
-  const client = createClient[kind](config);
+  const client = createClient[kind](config, routing, launch.env);
   // loadConfig supplies the production idle timeout; standalone managers default to disabled.
   const manager = new SessionManager(client, store, config, client.capabilities.providerFallback && config.geminiFallbackApiKey
-    ? () => new RpcAcpClient(() => createGeminiApiTransport(config), config.startupTimeoutMs) : undefined);
+    ? () => new RpcAcpClient(() => createGeminiApiTransport(config, routing, launch.env), config.startupTimeoutMs) : undefined);
   const review = new ReviewService({
     ...manager.memoryOptions(),
     agyBinary: config.agyBinary,
@@ -179,7 +189,7 @@ async function runBot(hooks: RuntimeHooks): Promise<void> {
     codexBinary: config.codexBinary, codexModel: config.codexModel, codexEffort: config.codexEffort,
     agentBackend: config.agentBackend, piBinary: config.piBinary, piModel: config.piModel, piThinking: config.piThinking,
     historyArchiveEnabled: config.historyArchiveEnabled,
-  });
+  }, { env: launch.env });
   const telegram = createTelegramBot(config, manager, () => ({ version, pid: manager.client.pid,
     connected: manager.client.connected ?? false }), { review });
   const scheduler = new CronScheduler(config, manager, telegram.deliverScheduledResult);

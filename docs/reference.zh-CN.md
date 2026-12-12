@@ -518,7 +518,9 @@ paseo reload
 ### 选择与目录
 
 - 全局 `-p <name>` / `--profile <name>` / `--profile=<name>`（或别名 `-b <name>` / `--bot <name>` / `--bot=<name>`）放在子命令前，优先于 `WANDA_PROFILE` 与 `WANDA_BOT`（空白环境变量视为未设置）；拒绝空值与重复选择。
-- 两者均未指定时保留单 Bot 行为，包括源码模式优先仓库 `.env`；显式 `-p default` 则指向 `<WANDA_HOME>/.env`。
+- 普通终端未指定目标时保留单 Bot 行为，源码模式优先读取仓库 `.env`。显式 `-p default` 指向 `<WANDA_HOME>/.env`。
+- 在 Bot 会话内，`wanda skills propose` 等大脑命令默认使用启动会话的 Bot，切换工作目录不改变目标。公开选择器优先：`-p`/`-b` 高于 `WANDA_PROFILE`，后者高于 `WANDA_BOT`；未选 Bot 时，`--env-file` 高于 `WANDA_ENV_FILE`。服务和 Paseo 的 `--all` 忽略会话默认值。可用 `wanda version` 查看绑定；自定义配置文件不会自动选中 default 服务。
+- Wanda 先从会话后端的子进程环境中清除 Bot 配置、凭据和选择器，再写入内部变量 `WANDA_RUNTIME_ROUTE`，只传递路由路径、目标指纹等信息，不传递 dotenv 全文。嵌套命令安全重读文件，按原启动目录解释相对路径。来源不明确、文件缺失或不安全、大脑目标发生变化时，命令会拒绝隐式路由，不会回落到 `default`。请核查配置并重启 Bot，或显式指定目标。已有服务无需重装。
 - 命名 Bot 位于 `<WANDA_HOME>/bots/<name>/{.env,workspace/,state/}`；`WANDA_HOME` 默认 `~/.wanda`。跨 Bot 共享基座位于 `<WANDA_HOME>/shared/{USER.md,skills/}`。若检测到旧版 `<WANDA_HOME>/profiles/` 目录，Wanda 会输出包含目录名的非破坏性 `[WARN]` 迁移指引，且绝不自动搬迁数据或误卸旧服务。
 - 名称匹配 `^[a-z0-9][a-z0-9_-]{0,31}$`。保留名 `default`、`all`、`app`、`bin`、`state`、`workspace`、`profiles`、`bots`、`shared` 不可作为命名 Bot 创建或删除。
 - 选择不存在的命名 Bot 会失败，并提示 `wanda bot create <name>`（若存在旧版 `profiles/<name>` 则给出定向迁移步骤）。选择 Bot 与 `--` 前显式的 `--env-file` / `--env-file=` 选项（含 `acp-proxy`）、服务 `--all`（含 `gateway` / `service` 别名）及服务 `--label` 覆盖互斥。大脑子命令保留自身 `--all` 语义：`wanda -p writing skills proposals --all`、`wanda -p writing review list --all` 均合法。history 的 `--` 后为字面检索词，如 `wanda -p writing history search -- --env-file`；代理也将 `--` 及之后的参数原样交给 `agy`，不再作为 Wanda 选项解析。

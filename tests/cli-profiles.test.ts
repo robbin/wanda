@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parseEnv } from "node:util";
+import { spawnSync } from "node:child_process";
+import { loadBrainConfig } from "../src/config.js";
+import { resolveRuntimeBotRouting, encodeRuntimeRouting } from "../src/runtime-routing.js";
+import { ReviewService } from "../src/bridge/review/review.js";
 import { runCli, type CliContext } from "../src/cli.js";
 import { parseProxyArgs } from "../src/backend/agy/proxy.js";
 import { resolveProfileLayout } from "../src/profiles.js";
@@ -881,4 +885,236 @@ test("doctor --all shares a single Telegram API probe across all profiles and pr
   assert.equal(res.code, 0);
   assert.equal(probeCount, 0);
   assert.equal((res.text.match(/Check: Telegram API \(api\.telegram\.org\) connectivity \(deferred in doctor dry-run\)/g) ?? []).length, 3);
+});
+
+function routedFixture(t: TestContext) {
+  const h = fixture(t), primary = h.configure("default"), stark = h.configure("stark"), pepper = h.configure("pepper");
+  const runtime = (file = stark.envFile) => {
+    const env = parseEnv(fs.readFileSync(file, "utf8"));
+    const routing = resolveRuntimeBotRouting(loadBrainConfig(env, h.home, { readOnly: true }), {
+      home: h.home, baseDir: h.root, env, execArgv: ["--env-file", file],
+    });
+    assert.notEqual(routing.kind, "unresolved");
+    return { WANDA_RUNTIME_ROUTE: encodeRuntimeRouting(routing) };
+  };
+  return { ...h, primary, stark, pepper, runtime, env: runtime() };
+}
+
+test("runtime Stark: all Brain commands use the selected physical workspace and protected store", async t => {
+  const h = routedFixture(t);
+  for (const p of [h.primary, h.pepper, h.stark]) {
+    const marker = "fixture-" + p.name;
+    const prefix = p === h.stark ? [] : ["-p", p.name];
+    for (const args of [
+      ["memory", "write", JSON.stringify({ expectedVersion: "missing", op: "add", text: marker })],
+      ["skills", "propose", JSON.stringify({ name: marker, action: "create", rationale: "test",
+        content: `---\nname: ${marker}\ndescription: Example\n---\nBody.\n` })],
+      ["history", "append", "--stdin"],
+    ]) {
+      const result = await h.cli([...prefix, ...args, "--json"], { env: h.env, stdinText: JSON.stringify({
+        role: "user", text: marker + " --all --env-file", sessionId: marker, expectedDefaultCwd: p.workspace,
+      }) });
+      assert.equal(result.code, 0, result.text);
+    }
+    assert.ok(fs.readFileSync(resolve(p.workspace, "MEMORY.md"), "utf8").includes(marker));
+    assert.ok(fs.readFileSync(resolve(dirname(p.stateFile), "skill-proposals.json"), "utf8").includes(marker));
+    const service = new ReviewService({ defaultCwd: p.workspace, stateFile: p.stateFile, allowedRoots: [h.home], historyArchiveEnabled: true },
+      { model: async input => ({ proposals: [{ operation: { op: "add", text: "Review " + marker },
+        sourceAnchors: input.events.map(e => e.anchor), rationale: marker, uncertainty: "Check." }] }) });
+    assert.equal((await service.run()).kind, "ok");
+  }
+  const cases: [string, string[], string[], NodeJS.ProcessEnv][] = [
+    ["stark", [], [], {}], ["pepper", ["-p", "pepper"], [], {}], ["default", ["-p", "default"], [], {}],
+    ["pepper", [], [], { WANDA_PROFILE: "pepper" }], ["pepper", [], [], { WANDA_BOT: "pepper" }],
+    ["pepper", [], ["--env-file", h.pepper.envFile], {}], ["pepper", [], [], { WANDA_ENV_FILE: h.pepper.envFile }],
+  ];
+  for (const [name, prefix, suffix, extra] of cases) {
+    const env = Object.freeze({ ...h.env, ...extra });
+    for (const args of [["memory", "read"], ["history", "search", "fixture"], ["skills", "proposals", "--all"], ["review", "list", "--all"], ["brain-context"]]) {
+      const out = await h.cli([...prefix, ...args, "--json", ...suffix], { env });
+      assert.equal(out.code, 0, out.text);
+      const data = JSON.parse(out.text);
+      if (args[0] === "brain-context") assert.equal(data.defaultCwd, h.layout(name).workspace);
+      else assert.ok(out.text.includes("fixture-" + name), args.join(" ") + ": " + out.text);
+    }
+  }
+  for (const literal of ["--all", "--env-file"]) {
+    const result = await h.cli(["history", "search", "--json", "--", literal], { env: h.env });
+    assert.equal(result.code, 0); assert.match(result.text, /fixture-stark/);
+  }
+  assert.equal((await h.cli(["-p", "pepper", "skills", "proposals", "--env-file", h.stark.envFile], { env: h.env })).code, 1);
+});
+
+test("runtime does not scope all-bot commands, aliases, lifecycle, MCP, help, update or proxy passthrough", async t => {
+  const h = routedFixture(t);
+  for (const name of ["default", "stark", "pepper"]) h.install(name, true);
+  for (const env of [h.env, { WANDA_RUNTIME_ROUTE: "broken" }]) {
+    for (const prefix of [[], ["gateway"], ["service"]]) {
+      const all = await h.cli([...prefix, "status", "--all"], { env });
+      assert.equal(all.code, 0, all.text);
+      for (const name of ["default", "stark", "pepper"]) assert.ok(all.text.includes(name));
+    }
+    const paseo = await h.cli(["paseo", "status", "--all", "--json"], { env });
+    assert.equal(paseo.code, 0, paseo.text); assert.equal(JSON.parse(paseo.text).bots.length, 3);
+    for (const args of [["help"], ["bot", "list"], ["profile", "list"]]) assert.equal((await h.cli(args, { env })).code, 0);
+    assert.equal((await h.cli(["mcp"], { env, startMcp: async e => assert.deepEqual(e, {}) })).code, 0);
+    assert.equal((await h.cli(["update"], { env, executeInstaller: (_, __, e) => { assert.ok(!e.WANDA_RUNTIME_ROUTE); return 0; } })).code, 0);
+    assert.equal((await h.cli(["acp-proxy", "--version", "--", "acp"], { env, runProxy: async (_, e, launch) => {
+      assert.equal(e.WANDA_RUNTIME_ROUTE, undefined); assert.equal(launch, undefined); return { code: 0, signal: null };
+    } })).code, 0);
+  }
+  const version = await h.cli(["version"], { env: h.env });
+  for (const value of ["profile: stark", h.stark.envFile, h.wandaHome]) assert.ok(version.text.includes(value));
+  const single = await h.cli(["paseo", "status", "--json"], { env: h.env });
+  assert.deepEqual(JSON.parse(single.text).bots.map((b: { profile: string }) => b.profile), ["stark"]);
+  assert.equal((await h.cli(["service", "status"], { env: h.env })).code, 0);
+  assert.equal(h.timeline.at(-1), "status:" + h.stark.unit);
+});
+
+test("subcommand help ignores unbound and drifted runtime routes, but not literal or proxy arguments", async t => {
+  const h = routedFixture(t);
+  const literal = await h.cli(["history", "search", "--json", "--", "--help"], { env: h.env });
+  assert.equal(literal.code, 0); assert.ok(Array.isArray(JSON.parse(literal.text).messages));
+  const proxy = await h.cli(["acp-proxy", "acp", "--help"], { env: h.env, runProxy: async (args, _, launch) => {
+    assert.deepEqual(args, ["acp", "--help"]); assert.equal(launch?.env.STATE_FILE, h.stark.stateFile);
+    return { code: 0, signal: null };
+  } });
+  assert.equal(proxy.code, 0);
+  fs.appendFileSync(h.stark.envFile, "STATE_FILE=" + h.primary.stateFile + "\n");
+  for (const env of [h.env, { WANDA_RUNTIME_ROUTE: '{"v":1,"kind":"unresolved"}' }]) {
+    for (const args of [["skills"], ["memory"], ["history"], ["review"], ["brain-context"], ["paseo"], ["run"], ["init"],
+      ["status"], ["gateway", "stop"], ["service", "uninstall"]]) {
+      for (const flag of ["--help", "-h"]) {
+        const result = await h.cli([...args, flag], { env });
+        assert.equal(result.code, 0, result.text);
+        assert.match(result.text, new RegExp(args.at(-1)!, "i"));
+      }
+    }
+    for (const args of [["history", "search", "--", "--help"], ["acp-proxy", "acp", "-h"]]) {
+      const result = await h.cli(args, { env, runProxy: async () => ({ code: 0, signal: null }) });
+      assert.equal(result.code, 1); assert.match(result.text, /unbound|changed/);
+    }
+  }
+  assert.deepEqual(h.calls, []);
+});
+
+test("init creates the selected WANDA_ENV_FILE, respecting explicit overrides without touching default", async t => {
+  const h = fixture(t), selected = resolve(h.root, "configs/new.env");
+  const env = Object.freeze({ WANDA_ENV_FILE: "configs/new.env", WANDA_RUNTIME_ROUTE: '{"v":1,"kind":"unresolved"}' });
+  const created = await h.cli(["init", "-y"], { env });
+  assert.equal(created.code, 0, created.text);
+  assert.equal(fs.statSync(selected).mode & 0o777, 0o600);
+  assert.ok(parseEnv(fs.readFileSync(selected, "utf8")).STATE_FILE);
+  assert.equal(fs.existsSync(h.layout("default").envFile), false);
+  fs.appendFileSync(selected, "KEEP=yes\n");
+  assert.equal((await h.cli(["init", "-y", "--force", "--env-file", "explicit.env"], { env })).code, 0);
+  assert.ok(fs.existsSync(resolve(h.root, "explicit.env")));
+  assert.match(fs.readFileSync(selected, "utf8"), /KEEP=yes/);
+  assert.equal(fs.existsSync(h.layout("default").envFile), false);
+});
+
+test("missing public env file still selects the target for inspection and service recovery", async t => {
+  const h = routedFixture(t), missing = resolve(h.home, "gone.env");
+  h.install("default", true);
+  for (const route of [h.env, { WANDA_RUNTIME_ROUTE: "broken" }]) {
+    const env = { ...route, WANDA_ENV_FILE: missing };
+    const version = await h.cli(["version"], { env });
+    assert.equal(version.code, 0); assert.ok(version.text.includes(missing));
+    for (const args of [["stop"], ["uninstall"], ["status"], ["logs"], ["gateway", "stop"], ["service", "uninstall"]]) {
+      const result = await h.cli([...args, "--dry-run"], { env });
+      assert.equal(result.code, 0, result.text);
+      assert.match(result.text, /wanda\.service/); assert.doesNotMatch(result.text, /wanda-stark/);
+    }
+  }
+  assert.equal(fs.existsSync(missing), false);
+  assert.deepEqual(h.calls, []);
+});
+
+test("unbound/corrupt routing, missing winning selector, unsafe file and target drift fail closed without blocking explicit recovery", async t => {
+  const h = routedFixture(t);
+  for (const WANDA_RUNTIME_ROUTE of ["broken-private-data", '{"v":9}', '{"v":1,"kind":"unresolved"}']) {
+    const env = { WANDA_RUNTIME_ROUTE };
+    const version = await h.cli(["version"], { env });
+    assert.match(version.text, /unbound/); assert.doesNotMatch(version.text, /env:|profile:|private-data/);
+    for (const args of [...brainCommands.map(c => c.args), ["brain-context"], ["skills", "proposals", "--all"], ["review", "list", "--all"],
+      ["run"], ["acp-proxy", "acp", "--", "--env-file", "literal"], ["service", "start"], ["paseo", "sync"], ["init"]]) {
+      const result = await h.cli(args, { env });
+      assert.equal(result.code, 1); assert.match(result.text, /-p <name>/); assert.doesNotMatch(result.text, /private-data/);
+    }
+    for (const args of [["-p", "pepper", "brain-context", "--json"], ["brain-context", "--json", "--env-file", h.pepper.envFile]]) {
+      const result = await h.cli(args, { env });
+      assert.equal(result.code, 0); assert.equal(JSON.parse(result.text).defaultCwd, h.pepper.workspace);
+    }
+  }
+  const env = { ...h.env, WANDA_ENV_FILE: resolve(h.home, "missing") };
+  for (const args of [...brainCommands.map(c => c.args), ["brain-context"], ["run"], ["acp-proxy", "acp"]]) {
+    const result = await h.cli(args, { env });
+    assert.equal(result.code, 1); assert.match(result.text, /WANDA_ENV_FILE is missing/);
+  }
+  assert.equal((await h.cli(["-p", "pepper", "memory", "read"], { env })).code, 0);
+  assert.equal((await h.cli(["memory", "read", "--env-file", h.pepper.envFile], { env })).code, 0);
+  for (const file of [resolve(h.home, "custom.env"), h.stark.envFile]) {
+    fs.writeFileSync(file, fs.readFileSync(h.stark.envFile));
+    const selected = h.runtime(file);
+    fs.appendFileSync(file, "STATE_FILE=" + h.primary.stateFile + "\n");
+    assert.match((await h.cli(["skills", "proposals"], { env: selected })).text, /changed/);
+    fs.unlinkSync(file); assert.equal((await h.cli(["run"], { env: selected })).code, 1);
+    fs.symlinkSync(h.primary.envFile, file);
+    assert.equal((await h.cli(["brain-context"], { env: selected })).code, 1);
+  }
+  assert.deepEqual(h.calls, []);
+});
+
+test("custom runtime env file drives run, ACP and version but cannot implicitly operate a default service", async t => {
+  const h = routedFixture(t), file = resolve(h.home, "custom.env");
+  fs.copyFileSync(h.stark.envFile, file);
+  const env = h.runtime(file), version = await h.cli(["version"], { env });
+  assert.ok(version.text.includes(file)); assert.doesNotMatch(version.text, /profile:/);
+  for (const args of [["init"], ["paseo", "sync"], ...["status", "doctor", "logs", "install", "uninstall", "start", "stop", "restart"].map(cmd => [cmd])])
+    assert.equal((await h.cli(args, { env })).code, 1);
+  assert.deepEqual(h.calls, []);
+  assert.equal((await h.cli(["run"], { env, runForeground: async e => { assert.equal(e.STATE_FILE, h.stark.stateFile); } })).code, 0);
+  assert.equal((await h.cli(["acp-proxy", "acp", "--", "--env-file", "literal"], { env, runProxy: async (_, e, launch) => {
+    assert.equal(e.WANDA_ENV_FILE, file); assert.equal(launch?.env.STATE_FILE, h.stark.stateFile);
+    return { code: 0, signal: null };
+  } })).code, 0);
+});
+
+test("real wanda run entry: one profile snapshot drives instance lock, RestartGuard, config and routing", t => {
+  const h = fixture(t), p = h.configure("stark", "AGENT_BACKEND=claude\nCLAUDE_BINARY=./offline-claude\n");
+  // Stop deliberately at the version gate (after routing, before Telegram or any backend I/O).
+  const script = `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    import { backendCli } from "./src/backend/registry.ts";
+    import { inspectInstanceLock } from "./src/ops/instance-lock.ts";
+    import { runCli } from "./src/cli.ts";
+    const file = ${JSON.stringify(p.envFile)}, ino = fs.statSync(file).ino;
+    const read = fs.readFileSync;
+    let reads = 0, locked = false, binary;
+    fs.readFileSync = function(path, ...rest) {
+      const result = read(path, ...rest);
+      if (path === file || typeof path === "number" && fs.fstatSync(path).ino === ino) {
+        reads++;
+        fs.writeFileSync(file, "AGENT_BACKEND=invalid\\n");
+      }
+      return result;
+    };
+    syncBuiltinESMExports();
+    backendCli.claude.checkVersion = async value => {
+      binary = value;
+      locked = inspectInstanceLock(${JSON.stringify(p.stateFile)}) === "occupied";
+      throw new Error("offline fixture");
+    };
+    const code = await runCli(["-p", "stark", "run"], { cwd: ${JSON.stringify(h.root)} });
+    if (code === 1 && reads === 1 && locked && binary === ${JSON.stringify(resolve(h.root, "offline-claude"))}
+      && !process.env.TELEGRAM_BOT_TOKEN) process.exitCode = 0;
+    else process.exitCode = 2;
+  `;
+  const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
+    env: { HOME: h.home, PATH: process.env.PATH }, timeout: 15000,
+  });
+  assert.equal(result.status, 0);
+  assert.ok(fs.existsSync(restartGuardPath(p.stateFile)));
+  assert.ok(!fs.existsSync(restartGuardPath(h.layout("default").stateFile)));
 });
