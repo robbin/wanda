@@ -50,6 +50,12 @@ export function mockTelegram(t: TestContext, services: BotServices = {}, mode = 
     if (method === "editForumTopic" || method === "deleteForumTopic") result = true;
     if (method === "sendMessage") result = { message_id: next++, date: 0, chat: { id: Number(record.chat_id), type: "private" },
       ...(record.message_thread_id === undefined ? {} : { message_thread_id: record.message_thread_id, is_topic_message: true }), text: record.text };
+    if (method === "sendMediaGroup") result = Array.isArray(record.media)
+      ? record.media.map(() => ({
+        message_id: next++, date: 0, chat: { id: Number(record.chat_id), type: "private" },
+        ...(record.message_thread_id === undefined ? {} : { message_thread_id: record.message_thread_id, is_topic_message: true }),
+      }))
+      : [];
     if (method === "getFile") {
       result = files.get(String(record.file_id));
       if (!result) throw new Error("https://api.telegram.org/file/bot" + TEST_TOKEN + "/private");

@@ -9,6 +9,16 @@ import { protectedStatePaths, isProtectedStatePath, readFdBounded, FileReadLimit
 export const MAX_OUTBOUND_FILE_BYTES = 50 * 1024 * 1024;
 export const MAX_OUTBOUND_PHOTO_BYTES = 10 * 1024 * 1024;
 export const MAX_OUTBOUND_FILES_PER_TURN = 10;
+export const MAX_OUTBOUND_MEDIA_GROUP_ITEMS = 10;
+export const MAX_OUTBOUND_MEDIA_GROUP_BYTES = 45 * 1024 * 1024;
+export const OUTBOUND_MEDIA_GROUP_BASE_OVERHEAD_BYTES = 1024;
+export const OUTBOUND_MEDIA_GROUP_ITEM_OVERHEAD_BYTES = 512;
+export function estimateOutboundMediaGroupItemBytes(file: Pick<OutboundFile, "data" | "filename" | "caption">): number {
+  return file.data.byteLength
+    + Buffer.byteLength(file.filename)
+    + (file.caption ? Buffer.byteLength(JSON.stringify(file.caption)) : 0)
+    + OUTBOUND_MEDIA_GROUP_ITEM_OVERHEAD_BYTES;
+}
 export const MAX_CAPTION_LENGTH = 1024;
 export interface OutboundFileRequest { rawPath: string; caption?: string }
 export type OutboundFileErrorCode = "invalidPath" | "notFound" | "notFile" | "notAllowed" | "blocked" | "empty" | "tooLarge";
