@@ -66,7 +66,7 @@ Wanda 工具审批透传已有 Telegram 权限卡片；支持的 `extension_ui_r
 
 安装 Claude Code 2.1.346 或更新版，在宿主机完成 Pro/Max OAuth 登录，或配置 API 凭据／`apiKeyHelper`。设置 `AGENT_BACKEND=claude`。每会话独立 stream-json 进程，默认最多 8 个（含启动及关闭中）。支持图片、逐题提问、`/compact [说明]` 与 CLI 返回的模型、推理档位。不支持插话；运行中请用 `/queue`。`/usage` 不唤醒会话，显示活跃会话的上下文、token、估算费用（不是订阅账单）和 CLI 提供的订阅额度。
 
-`/sessions` 只查当前 Bot 在所选目录（默认 `DEFAULT_CWD`）登记的 UUID，不扫描终端、Paseo 或其他 Bot。仅显示显式标题、摘要或短 ID 与时间。恢复时重新核对文件和目录；无效、超过 32 MiB 或无法验证的记录不可恢复。隔离任务不持久化。仅加载用户设置来源并严格限制 MCP；不挂载额外技能目录，通过 Wanda 的技能索引读取，遵守 `KNOWLEDGE_SKILLS` 和私有优先级。见[权限边界](./permissions.zh-CN.md)。
+`/sessions` 只查当前 Bot 在所选目录（默认 `DEFAULT_CWD`）登记的 UUID，不扫描终端、Paseo 或其他 Bot。仅显示显式标题、摘要或短 ID 与时间。列举和恢复时核对文件身份和目录，只读取有界的首尾片段。开头须包含匹配的会话元数据，不扫描中间内容。隔离任务不持久化。仅加载用户设置来源并严格限制 MCP；不挂载额外技能目录，通过 Wanda 的技能索引读取，遵守 `KNOWLEDGE_SKILLS` 和私有优先级。见[权限边界](./permissions.zh-CN.md)。
 
 复盘独立使用 `--safe-mode --tools "" --strict-mcp-config --no-session-persistence --permission-prompts none`，不用 `--bare`，保留 Claude 登录和 helper。工具、MCP、提问或 hook 执行迹象均使复盘失败。托管策略及其 hook 仍可能生效；这是检查与防护，不是 OS 沙箱。
 

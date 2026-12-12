@@ -70,7 +70,7 @@ const delta = z.object({ index: count, delta: block });
  * per message. Also accept cumulative snapshots and snapshots without deltas. */
 export class Output {
   private id?: string;
-  private index?: number;
+  private lastTextIndex?: number;
   private text = new Map<string, string>();
   private tools = new Map<string, string>();
   private bytes = 0;
@@ -89,21 +89,26 @@ export class Output {
     if (f.type === "stream_event") {
       const e = f.event;
       if (e.type === "message_start") {
-        this.id = z.object({ id: identifier }).parse(e.message).id; this.index = undefined;
+        this.id = z.object({ id: identifier }).parse(e.message).id; this.lastTextIndex = undefined;
       } else if (e.type === "content_block_start") {
-        const b = start.parse(e); this.index = b.index;
+        const b = start.parse(e);
         if (!this.id) throw invalid();
-        if (b.content_block.type === "text") this.append(`${this.id}:${this.index}`, b.content_block.text);
+        if (b.content_block.type === "text") {
+          this.lastTextIndex = b.index;
+          this.append(`${this.id}:${b.index}`, b.content_block.text);
+        }
       } else if (e.type === "content_block_delta") {
         const d = delta.parse(e);
         if (!this.id) throw invalid();
-        this.index = d.index;
-        if (d.delta.type === "text_delta") this.append(`${this.id}:${d.index}`, d.delta.text);
+        if (d.delta.type === "text_delta") {
+          this.lastTextIndex = d.index;
+          this.append(`${this.id}:${d.index}`, d.delta.text);
+        }
       }
     } else if (f.type === "assistant") {
       const { id, content } = f.message;
       for (const [i, b] of content.entries()) {
-        const index = content.length === 1 && id === this.id ? this.index ?? i : i;
+        const index = content.length === 1 && id === this.id ? this.lastTextIndex ?? i : i;
         if (b.type === "text") this.append(`${id}:${index}`, b.text, true);
         if (b.type !== "tool_use") continue;
         const t = tool.parse(b);
@@ -130,8 +135,11 @@ const context = z.object({ totalTokens: count, maxTokens: count.positive(), perc
 const windowSchema = z.object({ utilization: z.number().min(0).max(100), resets_at: z.union([z.string(), count]).nullish() });
 function rateWindow(raw: unknown, windowDurationMins: number) {
   const w = windowSchema.safeParse(raw); if (!w.success) return;
-  const at = w.data.resets_at, resetsAt = typeof at === "string" ? Date.parse(at) / 1000 : at;
-  return { usedPercent: w.data.utilization, windowDurationMins, resetsAt: resetsAt && Number.isFinite(resetsAt) && resetsAt < 8640000000000 ? resetsAt : undefined };
+  const at = w.data.resets_at;
+  let seconds = typeof at === "string" ? Date.parse(at) / 1000 : at ?? NaN;
+  if (typeof at === "number" && at > 1e11) seconds = at / 1000;
+  const resetsAt = seconds >= 0 && seconds <= 253402300799 ? Math.floor(seconds) : undefined;
+  return { usedPercent: w.data.utilization, windowDurationMins, resetsAt };
 }
 export function parseStats(sessionId: string, raw: unknown, rawContext: unknown): SessionUsageStats {
   const usageResult = usage.safeParse(raw), contextResult = context.safeParse(rawContext);

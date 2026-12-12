@@ -389,6 +389,7 @@ function formatApprovalText(toolCall: PermissionRequest["toolCall"]): string {
   const allowedSummaryKeys = isPiCapture
     ? ["command", "commandline", "cmd", "path", "file_path", "filepath", "cwd", "url", "mode", "title", "contentlength"]
     : ["command", "commandline", "cmd", "path", "file_path", "filepath", "cwd", "url"];
+  if (toolCall.title === "Claude: WebSearch") allowedSummaryKeys.push("query");
   let summary = input && typeof input === "object" ? Object.entries(input)
     .filter(([key, value]) => allowedSummaryKeys.includes(key.toLowerCase()) && typeof value === "string")
     .map(([key, value]) => key + ": " + (key.toLowerCase() === "title" && containsHighRiskSecret(String(value)) ? "[REDACTED]" : redact(String(value)))).join("\n") : "";

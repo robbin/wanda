@@ -1,8 +1,8 @@
-import { opendirSync, realpathSync } from "node:fs";
+import { constants, fstatSync, lstatSync, opendirSync, openSync, readSync, realpathSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { optionalStat, readSafe, writePrivateJson } from "../../bridge/secure-json-file.js";
+import { close, directories, optionalStat, readSafe, same, verifyDirectories, writePrivateJson } from "../../bridge/secure-json-file.js";
 import { validateCwd } from "../../config.js";
 import { redact } from "../../logger.js";
 import type { BrainMcpOptions } from "../brain-mcp.js";
@@ -12,7 +12,59 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 const record = z.strictObject({ id: z.string().regex(uuid), cwd: z.string(), sent: z.boolean(), identity: z.string().optional() });
 type Owner = z.infer<typeof record>;
 const invalid = () => new Error("claude_session_unavailable");
-const fileLimit = 32 * 1024 * 1024;
+const windowBytes = 256 * 1024, windowLines = 256;
+const inspectionLimit = 2 * windowBytes + 1; // One lookbehind byte at the tail boundary.
+
+function readWindow(fd: number, offset: number, length: number) {
+  const data = Buffer.allocUnsafe(length);
+  for (let pos = 0; pos < length;) {
+    const n = readSync(fd, data, pos, length - pos, offset + pos);
+    if (!n) throw invalid();
+    pos += n;
+  }
+  return data;
+}
+
+function unchanged(before: Stats, after: Stats) {
+  return same(before, after) && after.isFile() && after.nlink === 1 && before.size === after.size &&
+    before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs;
+}
+
+/** Sample both ends through one verified descriptor. Align to LF in bytes
+ * before decoding: either cut can fall inside a UTF-8 sequence or a large image. */
+function transcriptEdges(file: string, owner: Owner, budget: { remaining: number }) {
+  const dirs = directories(file), before = lstatSync(file);
+  if (!owner.sent || !before.isFile() || before.nlink !== 1 || !before.size || realpathSync(file) !== file ||
+      owner.identity && owner.identity !== `${before.dev}:${before.ino}`) throw invalid();
+  const bytes = Math.min(before.size, inspectionLimit);
+  if (bytes > budget.remaining) throw invalid();
+  budget.remaining -= bytes;
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    verifyDirectories(dirs);
+    if (!unchanged(before, stat)) throw invalid();
+    const whole = stat.size <= inspectionLimit;
+    const head = readWindow(fd, 0, whole ? stat.size : windowBytes);
+    const tail = whole ? head : readWindow(fd, stat.size - windowBytes - 1, windowBytes + 1);
+    const end = fstatSync(fd), current = lstatSync(file);
+    verifyDirectories(dirs);
+    if (!unchanged(stat, end) || !unchanged(stat, current) || realpathSync(file) !== file || tail.at(-1) !== 10) throw invalid();
+
+    let headEnd = 0, tailStart = tail.length;
+    for (let i = 0; i < windowLines; i++) {
+      const lf = head.indexOf(10, headEnd);
+      if (lf < 0) break;
+      headEnd = lf + 1;
+    }
+    // For disjoint windows the first tail fragment may not be a complete row.
+    const lower = whole ? headEnd : tail.indexOf(10) + 1;
+    for (let i = 0; i < windowLines && tailStart > lower; i++) {
+      tailStart = tail.lastIndexOf(10, tailStart - 2) + 1;
+    }
+    return { stat, head: head.subarray(0, headEnd), tail: tail.subarray(tailStart) };
+  } finally { close(fd); }
+}
 
 /** Private receipts are the only discovery source. An encoded project path is neither
  * evidence of ownership nor a reversible encoding of cwd. Never enumerate HOME. */
@@ -61,25 +113,21 @@ export class ClaudeSessions {
   }
   private inspect(owner: Owner, budget: { remaining: number }): SessionInfo {
     const { id, cwd } = owner, file = this.file(id, cwd);
-    // readSafe uses O_NOFOLLOW|O_NONBLOCK, checks parent chains, nlink and both
-    // fstats, and decodes fatal UTF-8. Reject partial or oversized transcripts.
-    const size = optionalStat(file)?.size;
-    if (!owner.sent || !size || size > fileLimit || size > budget.remaining || realpathSync(file) !== file) throw invalid();
-    budget.remaining -= size;
-    const { stat, data } = readSafe(file, size);
-    if (owner.identity && owner.identity !== `${stat.dev}:${stat.ino}` || data.at(-1) !== 10) throw invalid();
-    let found = false, title = "", summary = "", start = 0;
-    for (let lines = 0; start < data.length; lines++) {
-      const end = data.indexOf(10, start);
-      if (end < 0 || end - start > 16 * 1024 * 1024 || lines >= 50_000) throw invalid();
-      const row = JSON.parse(data.toString("utf8", start, end)); start = end + 1;
-      if (!row || typeof row.type !== "string" || row.sessionId !== undefined && row.sessionId !== id ||
-          row.cwd !== undefined && row.cwd !== cwd) throw invalid();
-      if (row.cwd === cwd && row.sessionId === id) found = true;
-      if (row.type === "custom-title" && typeof row.customTitle === "string") title = row.customTitle;
-      if (row.type === "summary" && typeof row.summary === "string") summary = row.summary;
+    const { stat, head, tail } = transcriptEdges(file, owner, budget);
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    let found = false, title = "", summary = "";
+    for (const data of [head, tail]) {
+      for (let start = 0; start < data.length;) {
+        const end = data.indexOf(10, start);
+        const row = JSON.parse(decoder.decode(data.subarray(start, end))); start = end + 1;
+        if (!row || typeof row.type !== "string" || row.sessionId !== undefined && row.sessionId !== id ||
+            row.cwd !== undefined && row.cwd !== cwd) throw invalid();
+        if (row.cwd === cwd && row.sessionId === id) found = true;
+        if (row.type === "custom-title" && typeof row.customTitle === "string") title = row.customTitle;
+        if (row.type === "summary" && typeof row.summary === "string") summary = row.summary;
+      }
+      if (!found) throw invalid(); // The tail cannot establish ownership on its own.
     }
-    if (!found) throw invalid();
     const updatedAt = stat.mtime.toISOString();
     const clean = redact((title || summary).slice(0, 2048)).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim().slice(0, 120);
     return { sessionId: id, cwd, updatedAt, title: clean || `${id.slice(0, 8)} · ${updatedAt}` };
@@ -89,7 +137,7 @@ export class ClaudeSessions {
       const { owner } = this.load(id);
       if (!owner || owner.cwd !== cwd) throw invalid();
       if (!owner.sent && !optionalStat(this.file(id, cwd))) return "--session-id";
-      this.inspect(owner, { remaining: fileLimit });
+      this.inspect(owner, { remaining: inspectionLimit });
       return "--resume";
     } catch { throw invalid(); } // JSON parser diagnostics can contain private transcript bytes.
   }

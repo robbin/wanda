@@ -33,6 +33,8 @@ function runReview() {
   event({ type: "system", subtype: "ui_invalidate" });
   if (scenario !== "missing") event({ type: "system", subtype: "init", tools: scenario === "tools" ? ["Read"] : [],
     mcp_servers: scenario === "mcp" ? [{ name: "server" }] : [] });
+  if (scenario === "auth") event({ type: "auth_status", isAuthenticating: false, output: ["not answer text"] });
+  if (scenario === "auth-tool") event({ type: "auth_status", event: tool });
   if (scenario === "tool") assistant([tool]);
   if (scenario === "nested") event({ type: "system", subtype: "status", event: { type: "tool_result" } });
   if (scenario === "control") ask("Read", { file_path: "file" });
@@ -103,6 +105,11 @@ for await (const raw of createInterface({ input: process.stdin })) {
       const questions = [question(" Exact? ")];
       if (current !== "single") questions.push(question(current === "ask" ? "Second?" : " Exact? ", true));
       ask("AskUserQuestion", { questions }); continue;
+    }
+    if (current === "web") {
+      ask("WebSearch", { query: "docs token=private-query" });
+      ask("WebFetch", { url: "https://example.org/private-path?token=private-url", prompt: "private-prompt" });
+      continue;
     }
     if (current === "permissions") {
       ask("Bash", { command: "pwd" }); ask("Bash", { command: "rm -rf folder" }); ask("Bash", {}); ask("Unknown", {});

@@ -6,6 +6,9 @@ import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSy
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ClaudeCodeClient } from "../src/backend/claude/client.js";
+import { claudeAuthEnvironment } from "../src/backend/claude/environment.js";
+import { Output, parseStats } from "../src/backend/claude/protocol.js";
+import { redact, redactSecrets, redactStreamingSecrets } from "../src/logger.js";
 import { ClaudeDecoder } from "../src/backend/claude/transport.js";
 import { classify, modes } from "../src/backend/claude/approvals.js";
 import { checkClaudeVersion, parseSupportedClaudeVersion } from "../src/backend/claude/version.js";
@@ -48,6 +51,45 @@ test("Claude config and baseline gate, no hardcoded effort/model list", async t 
   assert.throws(() => loadConfig({ ...custom, CLAUDE_APPROVAL_MODE: "bypassPermissions" }, home));
   assert.equal(await checkClaudeVersion("offline", async () => "2.1.346 (Claude Code)"), "2.1.346");
   for (const v of ["2.1.345", "2.1.346-rc.1", "unknown"]) assert.throws(() => parseSupportedClaudeVersion(v));
+});
+test("Claude registers credentials, not ordinary base URLs, feature flags or content types", () => {
+  const env = {
+    ANTHROPIC_API_KEY: "mock-api-value", ANTHROPIC_AUTH_TOKEN: "mock-auth-value", CLAUDE_CODE_OAUTH_TOKEN: "mock-oauth-value",
+    ANTHROPIC_BASE_URL: "https://api.anthropic.com",
+    ANTHROPIC_CUSTOM_HEADERS: "X-Flag: 1\nAccept: application/json\nX-Key: 2\nAuthorization: Bearer mock-header-value\nX-API-Key: mock-key-value",
+  };
+  assert.deepEqual(claudeAuthEnvironment(env), env);
+  const plain = "1 2 https://api.anthropic.com application/json";
+  assert.equal(redactSecrets(plain), plain);
+  assert.equal(redactStreamingSecrets("Step 1"), "Step 1");
+  const headers = "X-Flag: 1\nAccept: application/json";
+  claudeAuthEnvironment({ ANTHROPIC_CUSTOM_HEADERS: headers });
+  assert.equal(redactSecrets(headers), headers);
+  claudeAuthEnvironment({ ANTHROPIC_BASE_URL: "https://user:mock%40password@example.org?token=mock-query-value&model=ordinary-model" });
+  assert.equal(redactSecrets("ordinary-model"), "ordinary-model");
+  for (const secret of [env.ANTHROPIC_API_KEY, env.ANTHROPIC_AUTH_TOKEN, env.CLAUDE_CODE_OAUTH_TOKEN,
+    "mock-header-value", "mock-key-value", "mock@password", "mock%40password", "mock-query-value"])
+    assert.equal(redactSecrets(secret), "[credential hidden]");
+});
+test("Claude reconciles delayed text snapshots against the text block, not the following tool", () => {
+  const chunks: string[] = [], output = new Output(u => chunks.push((u.content as { text: string }).text));
+  const stream = (event: { type: string; [key: string]: unknown }) => output.observe({ type: "stream_event", session_id: "s", event });
+  stream({ type: "message_start", message: { id: "m" } });
+  stream({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+  stream({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hello" } });
+  stream({ type: "content_block_start", index: 1, content_block: { type: "tool_use" } });
+  stream({ type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: "{}" } });
+  output.observe({ type: "assistant", session_id: "s", message: { id: "m", content: [{ type: "text", text: "hello" }] } });
+  assert.deepEqual(chunks, ["hello"]);
+});
+test("Claude reset timestamps normalize ISO, seconds and milliseconds and reject invalid dates", () => {
+  const reset = (resets_at: string | number) => parseStats("s", {
+    session: { total_cost_usd: 0, model_usage: {} }, rate_limits: { five_hour: { utilization: 10, resets_at } },
+  }, { totalTokens: 0, maxTokens: 100, percentage: 0 }).rateLimits?.primary?.resetsAt;
+  const iso = "2026-04-01T00:00:00Z", ms = Date.parse(iso);
+  for (const value of [iso, ms, ms / 1000]) assert.equal(reset(value), ms / 1000);
+  assert.equal(reset(253402300799000), 253402300799);
+  for (const value of [253402300800000, "+010000-01-01T00:00:00Z", "invalid", "1969-01-01T00:00:00Z"]) assert.equal(reset(value), undefined);
 });
 test("Claude decoder handles UTF-8, multi-frame chunks, truncation, size and ambiguous envelopes", () => {
   const frames: unknown[] = [], d = new ClaudeDecoder(f => frames.push(f));
@@ -148,6 +190,33 @@ for (const policy of ["strict", "relaxed"] as const) for (const mode of modes) t
     ["mcp__wanda-brain__memory_write", {}], ["Write", { file_path: "file" }]] as const)
     assert.equal(classify(name, input, mode, policy, h.cwd, h.brain), "deny");
 });
+test("Claude Grep accepts file-plus-glob without weakening path checks", t => {
+  const h = setup(t), src = resolve(h.cwd, "src"); mkdirSync(src);
+  writeFileSync(resolve(src, "index.ts"), "foo");
+  const grep = (path: string, glob: string, mode: "plan" | "default" = "plan") =>
+    classify("Grep", { pattern: "foo", path, glob }, mode, "strict", h.cwd, h.brain);
+  assert.equal(grep("src/index.ts", "*.ts"), "allow");
+  assert.equal(grep("src/index.ts", "*.ts", "default"), "allow");
+  assert.equal(grep("src", "*.ts"), "allow");
+  for (const glob of ["../*.ts", ".env", ".claude/*"]) assert.equal(grep("src/index.ts", glob), "deny");
+  assert.equal(grep("src/.env", "*.ts"), "deny");
+});
+test("Claude strict web cards show a safe destination and redacted search query, never the prompt", async t => {
+  const h = setup(t, "normal", { permissionPolicy: "strict" });
+  const manager = new SessionManager(h.client, new StateStore(h.brain.stateFile), { ...h.brain, cancelTimeoutMs: 2000, quietNoticeMs: 0 });
+  t.after(() => manager.dispose());
+  const cards: { text: string; raw: unknown; token: string }[] = [];
+  manager.onEvent(e => {
+    if (e.kind === "approval") cards.push({ text: e.approval.text, raw: e.approval.request.toolCall.rawInput, token: e.approval.token });
+  });
+  await manager.prompt("1", "web"); await until(() => cards.length === 2);
+  assert.deepEqual(cards[0]!.raw, { query: redact("docs token=private-query") });
+  assert.deepEqual(cards[1]!.raw, { url: redact("https://example.org/private-path?token=private-url") });
+  assert.match(cards[0]!.text, /query: docs/); assert.match(cards[1]!.text, /example\.org/);
+  assert.doesNotMatch(JSON.stringify(cards), /private-/);
+  for (const card of cards) await manager.approve("1", card.token, 1);
+  await until(() => !manager.snapshot("1").turn);
+});
 test("Claude withdrawal stales callback; three explicit denials interrupt", async t => {
   const h = setup(t), { sessionId: id } = await h.client.newSession(h.cwd), keys: number[] = [];
   h.client.onPermissionRequest(r => keys.push(Number(r.rpcId)));
@@ -196,6 +265,27 @@ test("Claude lists only owned matching cwd; no first message; rejects changed in
   renameSync(file, file + ".old"); writeFileSync(file, original); await assert.rejects(h.client.resumeSession(id, h.cwd));
   renameSync(file, file + ".new"); symlinkSync(file + ".new", file); await assert.rejects(h.client.resumeSession(id, h.cwd));
   assert.deepEqual(await h.client.listSessions(), []);
+});
+test("Claude lists and resumes large transcripts with UTF-8 split across both sample boundaries", async t => {
+  const h = setup(t), { sessionId: id } = await h.client.newSession(h.cwd);
+  await h.client.prompt(id, "private first message").promise; await h.client.closeSession(id);
+  const file = h.file(id), window = 256 * 1024, prefix = '{"type":"assistant","text":"', suffix = '"}\n';
+  const title = JSON.stringify({ type: "custom-title", customTitle: "最新标题" }) + "\n";
+  const pad = window - statSync(file).size - prefix.length - 1;
+  appendFileSync(file, prefix + "x".repeat(pad) + "界" + suffix);
+  const batch = (prefix + "x".repeat(680) + suffix).repeat(1024);
+  for (let n = 0; n < 50; n++) appendFileSync(file, batch);
+  appendFileSync(file, prefix + "界" + "y".repeat(window - Buffer.byteLength(suffix + title) - 1) + suffix + title);
+  assert.ok(statSync(file).size > 32 * 1024 * 1024);
+  assert.equal((await h.client.listSessions())[0]?.title, "最新标题");
+  await h.client.resumeSession(id, h.cwd); assert.equal(arg(h.launches.at(-1)!, "--resume"), id);
+  await h.client.closeSession(id);
+  renameSync(file, file + ".original");
+  symlinkSync(file + ".original", file);
+  assert.deepEqual(await h.client.listSessions(), []); await assert.rejects(h.client.resumeSession(id, h.cwd));
+  renameSync(file, file + ".symlink"); renameSync(file + ".original", file);
+  appendFileSync(file, JSON.stringify({ type: "user", sessionId: id, cwd: h.root }) + "\n");
+  assert.deepEqual(await h.client.listSessions(), []); await assert.rejects(h.client.resumeSession(id, h.cwd));
 });
 test("Claude local skill index applies private shadowing, allowlist and frontmatter validation", t => {
   const h = setup(t), knowledgeRoot = resolve(h.root, "knowledge");

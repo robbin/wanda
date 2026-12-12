@@ -1,4 +1,5 @@
-import { resolve } from "node:path";
+import { lstatSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import { protectedStatePaths } from "../../bridge/file-safety.js";
 import { redact } from "../../logger.js";
@@ -60,12 +61,25 @@ export function classify(name: string, input: Input, mode: Mode, policy: Permiss
     const command = input.command as string;
     return relaxed && !sensitiveShell(command, { cwd, states }) ? "allow" : { title, rawInput: { command: redact(command) } };
   }
-  if (name === "WebSearch" || name === "WebFetch") return relaxed ? "allow" : { title, rawInput: {} };
+  if (name === "WebSearch") return relaxed ? "allow" : { title, rawInput: { query: redact(String(input.query)) } };
+  if (name === "WebFetch") {
+    if (relaxed) return "allow";
+    // redact() hides whole URLs. Show the destination without userinfo, path or query.
+    const url = String(input.url);
+    return { title: `${title} (${redact(new URL(url).host)})`, rawInput: { url: redact(url) } };
+  }
   const read = readTools.includes(name);
   const base = (input.file_path ?? input.notebook_path ?? input.path ?? cwd) as string;
   const glob = (name === "Glob" ? input.pattern : input.glob) as string | undefined;
   const safe = (value: string, root: string) => !value.startsWith("~") && safePath(value, root, read ? "read" : "write", states, brain);
-  if ((read || relaxed || mode === "accept-edits") && safe(base, cwd) && (!glob || safe(glob, resolve(cwd, base)))) return "allow";
+  if ((read || relaxed || mode === "accept-edits") && safe(base, cwd)) {
+    if (!glob) return "allow";
+    const absolute = resolve(cwd, base);
+    try {
+      const root = name === "Grep" && lstatSync(absolute, { throwIfNoEntry: false })?.isFile() ? dirname(absolute) : absolute;
+      if (safe(glob, root)) return "allow";
+    } catch { /* A changed or inaccessible base is not safe to auto-approve. */ }
+  }
   if (mode === "plan") return "deny";
   return { title, rawInput: { path: redact(glob ? `${base} · ${glob}` : base) } };
 }

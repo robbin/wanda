@@ -54,7 +54,7 @@ export async function runIsolatedClaudeReview(binary: string, prompt: string, si
       if (session) return fail();
       session = init.parse(f).session_id; evidence.stage = "prompt"; return;
     }
-    if (f.type === "keep_alive" || f.type === "rate_limit_event" || f.type === "thinking_tokens" ||
+    if (f.type === "keep_alive" || f.type === "auth_status" || f.type === "rate_limit_event" || f.type === "thinking_tokens" ||
         f.type === "system" && (f.subtype === "status" || f.subtype === "ui_invalidate" || f.subtype === "thinking_tokens")) return;
     if (!session || f.session_id !== session || complete) return fail();
     if (f.type === "assistant") {

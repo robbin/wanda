@@ -28,6 +28,12 @@ test("Claude review uses stdin and fresh no-tools process; requires clean exit a
   const h = run("ok"); assert.equal(await h.result, '{"proposals":[]}');
   assert.equal(h.evidence().exitCode, 0); assert.equal(h.evidence().toolCallsObserved, 0);
 });
+test("Claude review ignores benign OAuth status but still inspects nested events", async () => {
+  const h = run("auth"); assert.equal(await h.result, '{"proposals":[]}');
+  assert.equal(h.evidence().toolCallsObserved, 0);
+  const unsafe = run("auth-tool"); await assert.rejects(unsafe.result, /model_failed/);
+  assert.equal(unsafe.evidence().toolCallsObserved, 1);
+});
 for (const scenario of ["missing", "tools", "mcp", "control", "tool", "nested", "result-tool", "hook", "exit", "truncated", "large", "scan"]) {
   test(`Claude review fails closed: ${scenario}`, async () => {
     const h = run(scenario); await assert.rejects(h.result, /model_failed/); h.evidence();
