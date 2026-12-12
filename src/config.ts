@@ -1,11 +1,12 @@
 import { mkdirSync, statSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
+import { basename, isAbsolute } from "node:path";
 import { z } from "zod";
 import { canonicalPath, expandPath, isValidInboxRelativePath, SKILL_NAME_PATTERN, within } from "./path-utils.js";
 import { isSensitivePath } from "./sensitive-paths.js";
 import { isProtectedStatePath, protectedStatePaths, validateInboxPrefixChain } from "./bridge/file-safety.js";
 import { UiError, UiErrorCode, type LocalePreference } from "./i18n.js";
-import { registerSecret } from "./logger.js";
+import { log, registerSecret } from "./logger.js";
 import { inferWandaHome } from "./profiles.js";
 import { AGENT_BACKENDS, DEFAULT_BACKEND, type AgentBackendKind } from "./backend/types.js";
 import type { PermissionPolicy } from "./backend/permission-policy.js";
@@ -26,18 +27,49 @@ export function validateCwd(path: string, roots: string[], stateFile: string, ho
     throw new UiError(UiErrorCode.CwdNotAllowed);
   return cwd;
 }
-/** Validate without creating a user's knowledge directory, including lexical aliases. */
-export function validateKnowledgeRoot(path: string, roots: string[], stateFile: string, home = homedir(), readOnly = false): string {
-  const raw = expandPath(path.trim(), home), canonical = canonicalPath(raw);
+/** Strict workspace policy checks both the lexical alias and its target without creating either. */
+function validateWorkspace(raw: string, roots: string[], stateFile: string, allowMissing = false): string {
+  const canonical = canonicalPath(raw);
   if (!roots.some(root => within(canonical, canonicalPath(root)))) throw new UiError(UiErrorCode.CwdNotAllowed);
   const states = protectedStatePaths(stateFile);
   if (states.some(state => within(state, canonical) || within(state, raw))) throw new UiError(UiErrorCode.CwdContainsState);
   if ([raw, canonical].some(p => isSensitivePath(p) || isProtectedStatePath(p, states)))
     throw new UiError(UiErrorCode.CwdNotAllowed);
-  if ((!readOnly || existsSync(canonical)) && (!existsSync(canonical) || !statSync(canonical).isDirectory()))
+  if ((!allowMissing || existsSync(canonical)) && (!existsSync(canonical) || !statSync(canonical).isDirectory()))
     throw new UiError(UiErrorCode.CwdNotDirectory);
   return canonical;
 }
+export function validateKnowledgeRoot(path: string, roots: string[], stateFile: string, home = homedir(), readOnly = false): string {
+  return validateWorkspace(expandPath(path.trim(), home), roots, stateFile, readOnly);
+}
+
+export interface CwdBookmark { label: string; rawPath: string; path: string }
+export const MAX_CWD_BOOKMARKS = 20;
+
+export function validateBookmarkCwd(path: string, roots: string[], stateFile: string, home = homedir()): string {
+  if (!isAbsolute(path) && path !== "~" && !path.startsWith("~/")) throw new UiError(UiErrorCode.CwdNotAllowed);
+  return validateWorkspace(expandPath(path, home), roots, stateFile);
+}
+
+function configuredBookmarks(value: string, roots: string[], stateFile: string, home: string): CwdBookmark[] {
+  const bookmarks = new Map<string, CwdBookmark>();
+  let invalid = 0, excess = 0;
+  for (const entry of value.split(",")) {
+    if (bookmarks.size >= MAX_CWD_BOOKMARKS) { excess++; continue; }
+    const separator = entry.indexOf("=");
+    const label = separator > 0 ? entry.slice(0, separator).trim() : "";
+    const input = entry.slice(separator + 1).trim();
+    try {
+      const path = validateBookmarkCwd(input, roots, stateFile, home);
+      const rawPath = expandPath(input, home);
+      if (!bookmarks.has(path)) bookmarks.set(path, { label: label || basename(rawPath), rawPath, path });
+    } catch { invalid++; } // Never log filesystem errors, paths or labels.
+  }
+  if (invalid) log("cwd_bookmark_invalid", { count: invalid });
+  if (excess) log("cwd_bookmark_limit", { count: excess });
+  return [...bookmarks.values()];
+}
+
 function configuredKnowledgeRoot(path: string, defaultCwd: string, roots: string[], stateFile: string, home: string, readOnly = false): string | undefined {
   if (!path) return undefined;
   const root = validateKnowledgeRoot(path, roots, stateFile, home, readOnly);
@@ -86,6 +118,7 @@ const envSchema = z.object({
   BOT_LOCALE: z.enum(["auto", "en", "zh"]).default("auto"),
   TELEGRAM_BOT_TOKEN: z.string().trim().min(1),
   TELEGRAM_ALLOWED_USER_IDS: z.string().trim().regex(/^[1-9]\d*(\s*,\s*[1-9]\d*)*$/),
+  CWD_BOOKMARKS: z.string().trim().default(""),
   DEFAULT_CWD: z.string().default("~/.wanda/workspace"),
   KNOWLEDGE_ROOT: z.string().trim().default(""),
   KNOWLEDGE_SKILLS: z.string().trim().default(""),
@@ -185,12 +218,14 @@ export function sanitizeChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.P
   const clean = { ...env };
   delete clean.TELEGRAM_BOT_TOKEN;
   delete clean.TELEGRAM_ALLOWED_USER_IDS;
+  delete clean.CWD_BOOKMARKS;
   delete clean.GEMINI_FALLBACK_API_KEY;
   delete clean.GEMINI_API_KEY;
   return clean;
 }
 
 export interface Config extends CodexConfig, ClaudeConfig {
+  cwdBookmarks?: CwdBookmark[];
   codexServiceTier?: z.infer<typeof envSchema>["CODEX_SERVICE_TIER"];
   codexApprovalMode?: z.infer<typeof envSchema>["CODEX_APPROVAL_MODE"];
   replyFooterEnabled?: boolean;
@@ -238,7 +273,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
   const knowledgeRoot = configuredKnowledgeRoot(e.KNOWLEDGE_ROOT, defaultCwd, roots, stateFile, home, options.readOnly);
   const knowledgeInbox = configuredKnowledgeInbox(e.KNOWLEDGE_INBOX, e.KNOWLEDGE_ROOT, knowledgeRoot, stateFile);
   if (!options.readOnly) mkdirSync(defaultCwd, { recursive: true, mode: 0o700 });
-  return { ...(knowledgeRoot ? { knowledgeRoot } : {}), ...(knowledgeSkills !== undefined ? { knowledgeSkills } : {}), ...(knowledgeInbox ? { knowledgeInbox } : {}), ...(wandaHome ? { wandaHome } : {}), sharedContextEnabled: e.SHARED_CONTEXT_ENABLED === "true", rosterEnabled: e.ROSTER_ENABLED === "true", skillNudgeMinTools: e.SKILL_NUDGE_MIN_TOOLS, mcpEnabled: e.WANDA_MCP_ENABLED === "true", cronEnabled: e.CRON_ENABLED === "true", cronMaxConcurrency: e.CRON_MAX_CONCURRENCY, autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true", historyArchiveEnabled: e.HISTORY_ARCHIVE_ENABLED === "true", contextWarnPercent: e.CONTEXT_WARN_PERCENT, messageBatchMs: e.MESSAGE_BATCH_MS, albumDebounceMs: e.ALBUM_DEBOUNCE_MS, locale: e.BOT_LOCALE, token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids),
+  return {
+    ...(e.CWD_BOOKMARKS ? { cwdBookmarks: configuredBookmarks(e.CWD_BOOKMARKS, roots, stateFile, home) } : {}),
+    ...(knowledgeRoot ? { knowledgeRoot } : {}), ...(knowledgeSkills !== undefined ? { knowledgeSkills } : {}), ...(knowledgeInbox ? { knowledgeInbox } : {}), ...(wandaHome ? { wandaHome } : {}), sharedContextEnabled: e.SHARED_CONTEXT_ENABLED === "true", rosterEnabled: e.ROSTER_ENABLED === "true", skillNudgeMinTools: e.SKILL_NUDGE_MIN_TOOLS, mcpEnabled: e.WANDA_MCP_ENABLED === "true", cronEnabled: e.CRON_ENABLED === "true", cronMaxConcurrency: e.CRON_MAX_CONCURRENCY, autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true", historyArchiveEnabled: e.HISTORY_ARCHIVE_ENABLED === "true", contextWarnPercent: e.CONTEXT_WARN_PERCENT, messageBatchMs: e.MESSAGE_BATCH_MS, albumDebounceMs: e.ALBUM_DEBOUNCE_MS, locale: e.BOT_LOCALE, token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids),
     defaultCwd: options.readOnly && !existsSync(defaultCwd)
       ? canonicalPath(defaultCwd) : validateCwd(defaultCwd, roots, stateFile, home), stateFile,
     allowedCwdRoots: roots, agyBinary: e.AGY_BINARY,

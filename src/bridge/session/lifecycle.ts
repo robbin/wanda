@@ -336,6 +336,13 @@ export class SessionLifecycle {
 
   setCwd(chatKey: string, path: string): Promise<void> {
     this.host.userInput(chatKey);
-    return this.host.control(chatKey, async () => { const r = this.host.runtime(chatKey); r.state.defaultCwd = this.host.cwd(path); this.host.save(chatKey, r); });
+    return this.host.control(chatKey, async () => this.saveDefaultCwd(chatKey, this.host.runtime(chatKey), this.host.cwd(path)));
+  }
+
+  /** Called inside a chat control with an already validated directory. save() also mutates updatedAt. */
+  saveDefaultCwd(chatKey: string, r: Runtime, defaultCwd: string): void {
+    const previous = r.state;
+    r.state = { ...previous, defaultCwd };
+    try { this.host.save(chatKey, r); } catch (error) { r.state = previous; throw error; }
   }
 }

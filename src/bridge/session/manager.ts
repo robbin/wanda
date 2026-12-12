@@ -14,7 +14,7 @@ import {
 } from "../../backend/types.js";
 import type { PermissionPolicy } from "../../backend/permission-policy.js";
 import { Watch } from "./watch.js";
-import { validateCwd, type Config } from "../../config.js";
+import { validateBookmarkCwd, validateCwd, type Config } from "../../config.js";
 import { redact, log } from "../../logger.js";
 import { sessionBackend, StateStore, type FrontendProvider } from "../state-store.js";
 import { buildHandoff } from "./handoff.js";
@@ -1129,6 +1129,32 @@ export class SessionManager {
   listSessions(chatKey: string, all = false): Promise<SessionInfo[]> { return this.lifecycle.listSessions(chatKey, all); }
   resolveSession(chatKey: string, query: string, cached: SessionInfo[] = []): Promise<SessionInfo> { return this.lifecycle.resolveSession(chatKey, query, cached); }
   setConfig(chatKey: string, id: string, value: string): Promise<void> { return this.lifecycle.setConfig(chatKey, id, value); }
+  canSetCwdBookmark(chatKey: string): boolean {
+    if (this.stopping || this.switching || this.deletingChats.has(chatKey)) return false;
+    // A late click cannot bootstrap a deleted topic, even after its deletion control has drained.
+    return !this.chatGenerations.has(chatKey) || (this.runtimes.has(chatKey) && !!this.store.get(chatKey));
+  }
+  async setCwdBookmark(chatKey: string, rawPath: string, expectedCanonicalPath: string,
+    live: () => boolean = () => true): Promise<"applied" | "unchanged" | "expired"> {
+    if (!this.canSetCwdBookmark(chatKey)) return "expired";
+    try {
+      return await this.guarded<"applied" | "unchanged" | "expired">(chatKey, async () => {
+        if (!live() || !this.canSetCwdBookmark(chatKey)) return "expired";
+        let cwd: string;
+        try { cwd = validateBookmarkCwd(rawPath, this.config.allowedCwdRoots, this.config.stateFile); }
+        catch { return "expired"; }
+        if (cwd !== expectedCanonicalPath) return "expired";
+        const r = this.runtime(chatKey);
+        if (cwd === r.state.defaultCwd) return "unchanged";
+        this.lifecycle.saveDefaultCwd(chatKey, r, cwd);
+        this.userInput(chatKey);
+        return "applied";
+      }, "expired");
+    } catch (error) {
+      if (error instanceof UiError && error.code === UiErrorCode.Stopping) return "expired";
+      throw error;
+    }
+  }
   resetCwd(chatKey: string): Promise<void> { return this.lifecycle.resetCwd(chatKey); }
   setCwd(chatKey: string, path: string): Promise<void> { return this.lifecycle.setCwd(chatKey, path); }
   answerQuestion(chatKey: string, token: string, action: string, callbackId?: string): Promise<"submitted" | "updated" | "expired" | "invalid"> {

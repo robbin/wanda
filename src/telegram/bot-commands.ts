@@ -13,6 +13,7 @@ import { backendMessageKeys, commands, help, resolveLocale, type Locale, type Me
 import { log, redact, redactSecrets } from "../logger.js";
 import type { BotMemoryAction, BotMenu, BotSessionMenu } from "./bot-events.js";
 import type { BotServices } from "./bot.js";
+import type { createCwdUi } from "./cwd-ui.js";
 import type { createCronUi } from "./cron-ui.js";
 import { formatContextUsage, renderTables, splitText, telegramError, type telegramRetry as retryFn } from "./formatter.js";
 import type { ProgressRenderer } from "./progress-renderer.js";
@@ -40,6 +41,7 @@ export interface BotCommandsDeps {
   chatActivity: Map<string, number>;
   finalJobs: Map<string, Promise<void>>;
   batcher: { clearChat(chatKey: string): void; drop(chatKey: string): boolean };
+  cwdUi: ReturnType<typeof createCwdUi>;
   cronUi: ReturnType<typeof createCronUi>;
   reviewUi: ReturnType<typeof createReviewUi>;
   skillsUi: ReturnType<typeof createSkillsUi>;
@@ -51,7 +53,7 @@ export function registerBotCommands(deps: BotCommandsDeps) {
   const {
     host, backend, services, getProviderEpoch, providerName, clearProviderCards,
     providerCard, providerActions, sharedUsage, menus, sessionMenus, memoryActions,
-    renderers, chatActivity, finalJobs, batcher, cronUi, reviewUi, skillsUi, telegramRetry,
+    renderers, chatActivity, finalJobs, batcher, cwdUi, cronUi, reviewUi, skillsUi, telegramRetry,
   } = deps;
   const {
     bot, config, manager, shutdownSignal, isTopicDeleted, markTopicDeleted,
@@ -323,10 +325,13 @@ export function registerBotCommands(deps: BotCommandsDeps) {
   }));
 
   bot.command("cwd", safe(async ctx => {
-    await flushInbound(key(ctx));
-    const arg = argument(ctx);
-    if (arg) { if (arg === "reset") await manager.resetCwd(key(ctx)); else await manager.setCwd(key(ctx), arg); await reply(ctx, ct(ctx, "cwdUpdated")); }
-    else { const s = manager.snapshot(key(ctx)).state; await reply(ctx, ct(ctx, "cwdView", { cwd: s.activeSessionCwd ?? ct(ctx, "notCreated"), defaultCwd: s.defaultCwd }) + (config.knowledgeRoot ? "\n" + ct(ctx, "knowledgeRoot", { path: config.knowledgeRoot }) : "")); }
+    const arg = argument(ctx), chatKey = key(ctx);
+    if (!arg) return cwdUi.show(ctx);
+    await flushInbound(chatKey);
+    if (arg === "reset") await manager.resetCwd(chatKey);
+    else await manager.setCwd(chatKey, arg);
+    cwdUi.clearChat(chatKey);
+    await reply(ctx, ct(ctx, "cwdUpdated"));
   }));
 
   const topicsEnabled = () => bot.isInited() && Boolean(bot.botInfo.has_topics_enabled);
@@ -361,7 +366,7 @@ export function registerBotCommands(deps: BotCommandsDeps) {
       markTopicDeleted(chatKey);
       batcher.clearChat(chatKey); menus.delete(chatKey); sessionMenus.delete(chatKey); providerActions.clear(chatKey);
       for (const [token, action] of memoryActions) if (action.chatKey === chatKey) memoryActions.delete(token);
-      cronUi.clearChat(chatKey); reviewUi.clearChat(chatKey); skillsUi.clearChat(chatKey);
+      cwdUi.clearChat(chatKey, false); cronUi.clearChat(chatKey); reviewUi.clearChat(chatKey); skillsUi.clearChat(chatKey);
       chatActivity.delete(chatKey);
       finalJobs.delete(chatKey);
       for (const [id, entry] of renderers) {
