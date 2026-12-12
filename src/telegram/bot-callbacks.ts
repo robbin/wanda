@@ -4,6 +4,7 @@ import { sessionBackend, type FrontendProvider } from "../bridge/state-store.js"
 import { memoryConsolidationPrompt } from "../i18n.js";
 import { log } from "../logger.js";
 import type { BotMemoryAction, BotMenu, BotSessionMenu } from "./bot-events.js";
+import type { createCwdUi } from "./cwd-ui.js";
 import type { createCronUi } from "./cron-ui.js";
 import type { telegramRetry as retryFn } from "./formatter.js";
 import type { ProviderActions } from "./provider-actions.js";
@@ -22,6 +23,7 @@ export interface BotCallbacksDeps {
   memoryActions: Map<string, BotMemoryAction>;
   skillsUi: ReturnType<typeof createSkillsUi>;
   reviewUi: ReturnType<typeof createReviewUi>;
+  cwdUi: ReturnType<typeof createCwdUi>;
   cronUi: ReturnType<typeof createCronUi>;
   summary: (chatKey: string) => string;
   telegramRetry: typeof retryFn;
@@ -30,7 +32,7 @@ export interface BotCallbacksDeps {
 export function registerBotCallbacks(deps: BotCallbacksDeps): void {
   const {
     host, getProviderEpoch, providerActions, providerName,
-    menus, sessionMenus, memoryActions, skillsUi, reviewUi, cronUi, summary, telegramRetry,
+    menus, sessionMenus, memoryActions, skillsUi, reviewUi, cwdUi, cronUi, summary, telegramRetry,
   } = deps;
   const {
     bot, manager, shutdownSignal, isTopicDeleted, key, ct, safe, reply,
@@ -41,6 +43,7 @@ export function registerBotCallbacks(deps: BotCallbacksDeps): void {
     if (shutdownSignal.aborted) return;
     const data = ctx.callbackQuery!.data!, chatKey = key(ctx);
     const ack = (text: string) => telegramRetry(() => ctx.answerCallbackQuery({ text }));
+    if (data.startsWith("cwd:")) return cwdUi.handleCallback(ctx, data.slice(4), ack);
     if (data.startsWith("pv:")) {
       // Validate binding, expiry and action; remove every sibling synchronously before the first await.
       const action = providerActions.consume(data, chatKey, ctx.callbackQuery!.message?.message_id);

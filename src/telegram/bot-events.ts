@@ -8,6 +8,7 @@ import type { GeminiWeeklyQuotaProbe } from "../backend/agy/usage.js";
 import { formatCardStatus, type MessageKey } from "../i18n.js";
 import { redact, redactSecrets } from "../logger.js";
 import type { createBusyUi } from "./busy-ui.js";
+import type { createCwdUi } from "./cwd-ui.js";
 import type { createCronUi } from "./cron-ui.js";
 import { checkAbort, formatReplyFooter, renderTables, splitText, type telegramRetry as retryFn } from "./formatter.js";
 import { ProgressRenderer } from "./progress-renderer.js";
@@ -46,6 +47,7 @@ export interface BotEventsDeps {
   batcher: { clearChat(chatKey: string): void };
   getScheduler: () => CronScheduler | undefined;
   busyUi: ReturnType<typeof createBusyUi>;
+  cwdUi: ReturnType<typeof createCwdUi>;
   cronUi: ReturnType<typeof createCronUi>;
   reviewUi: ReturnType<typeof createReviewUi>;
   skillsUi: ReturnType<typeof createSkillsUi>;
@@ -60,7 +62,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
   const {
     host, providerActions, clearProviderCards, providerCard, quotaProbe,
     menus, sessionMenus, memoryActions, inboundFlights, finalJobs, renderers,
-    chatActivity, batcher, getScheduler, busyUi, cronUi, reviewUi, skillsUi,
+    chatActivity, batcher, getScheduler, busyUi, cwdUi, cronUi, reviewUi, skillsUi,
     telegramRetry, typing, deleteMessage, noticeKey, editMessage,
   } = deps;
   const { config, manager, shutdownSignal, isTopicDeleted, tr, send, sendText, sendFormatted, sendFiles, ordered, deliver, withShutdownSignal, assertTopicOpen, deliveryError, removeProviderButtons } = host;
@@ -141,7 +143,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
 
   return (e: BridgeEvent) => {
     if (e.kind === "provider-switched") {
-      deps.bumpProviderEpoch(); clearProviderCards();
+      deps.bumpProviderEpoch(); clearProviderCards(); cwdUi.clear();
       // Backend-independent proposal menus remain valid; session/model/effort/recovery menus do not.
       for (const [chatKey, menu] of [...menus, ...sessionMenus]) deliver(() => removeProviderButtons(chatKey, menu.messageId));
       menus.clear(); sessionMenus.clear();
@@ -155,7 +157,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
       for (const flight of inboundFlights) if (flight.chatKey === e.chatKey) flight.invalidated = true;
       getScheduler()?.broadcasts.clearChat(e.chatKey);
       for (const [token, action] of memoryActions) if (action.chatKey === e.chatKey) memoryActions.delete(token);
-      busyUi.clearChat(e.chatKey); cronUi.clearChat(e.chatKey); reviewUi.clearChat(e.chatKey); skillsUi.clearChat(e.chatKey);
+      cwdUi.clearChat(e.chatKey, false); busyUi.clearChat(e.chatKey); cronUi.clearChat(e.chatKey); reviewUi.clearChat(e.chatKey); skillsUi.clearChat(e.chatKey);
       chatActivity.delete(e.chatKey);
       finalJobs.delete(e.chatKey); return;
     }

@@ -3,6 +3,7 @@ import { isValidVersionString } from "./version.js";
 
 // Closed schema: never accept arbitrary error strings, RPC bodies or stderr.
 export const LOG_EVENTS = [
+  "cwd_bookmark_invalid", "cwd_bookmark_limit",
   "tool_loop_hint_skipped", "unauthorized_blocked", "outbound_file_blocked", "topic_not_found",
   "bot_instructions_skipped", "shared_user_skipped", "shared_user_truncated", "memory_skipped", "memory_truncated", "topic_memory_skipped", "history_write_failed",
   "mcp_mount_conflict", "mcp_mount_unavailable", "skill_seed_failed", "backend_reset",
