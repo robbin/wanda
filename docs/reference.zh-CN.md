@@ -572,7 +572,7 @@ wanda bot remove writing [--yes|-y] [--force]       # 别名：wanda profile rem
 
 - 共享主人基座 `<WANDA_HOME>/shared/USER.md`：只读加载（硬上限 8 KiB，读取上限 64 KiB，未编辑的纯注释模板自动视为缺省、零 token 注入），在首轮注入于 `BOT.md` 之前（`/btw` 等 `contextOnly` 旁路同样加载，但不注入花名册）。作用域规则：系统安全边界最高；`shared/USER.md` 提供跨分身全局默认背景与通用规则，`BOT.md` 定义该分身专属职责并可局部覆写角色语气与规则；`MEMORY.md` 仅为参考事实，绝不覆盖前者。可用 `SHARED_CONTEXT_ENABLED=false` 关闭。注意：`WANDA_HOME` 不应放在 `.config/wanda`、`.ssh` 等敏感路径下，否则共享基座会被安全策略关闭（`doctor` 会告警）。
 - 跨 Bot 共享技能库 `<WANDA_HOME>/shared/skills/`：严格按 `bot > shared > knowledge` 优先级合并，高优先级同名（含不完整占位目录）绝不穿透回退；覆盖 `/skills`、读取、跨目录索引、只读 `audit`（校验共享树完整性并跳过按单 Bot 统计的 `never_used`/`stale` 误报）、`doctor` 依赖与安全检查，以及 Pi 后端逐项筛选挂载。只需将目标 `<WANDA_HOME>/shared` 纳入 `ALLOWED_CWD_ROOTS`，无需开放整个 `~/.wanda`。
-- 动态花名册：当发现 2 个及以上已配置 Bot 时，首轮自动聚合各 Bot 实际工作区 `BOT.md` 顶部 `summary:`（或首段摘要），生成最多 20 项 / 2 KiB 的只读名录并标出 `(current)`；单 Bot 下零字节静默；删除 Bot 后自动消失无墓碑残留。可用 `ROSTER_ENABLED=false` 独立关闭。
+- 动态花名册：当发现 2 个及以上已配置 Bot 时，首轮自动聚合各 Bot 实际工作区 `BOT.md` 顶部 `summary:`（或首段摘要），生成最多 20 项 / 2 KiB 的只读名录并标出 `(current)`。截断时始终保留当前 Bot。单 Bot 下零字节静默；删除 Bot 后自动消失无墓碑残留。可用 `ROSTER_ENABLED=false` 独立关闭。
 
 跨 Bot 通信（Relay / Mailbox）仍为独立后续任务，详见 [TODO.zh-CN.md](../TODO.zh-CN.md)。
 

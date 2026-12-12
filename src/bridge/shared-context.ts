@@ -196,30 +196,39 @@ export function buildActiveBotsRoster(options: SharedContextOptions, home = home
     if (profiles.length <= 1) return "";
     const currentCwd = canonicalPath(options.defaultCwd);
     const currentState = canonicalPath(options.stateFile);
+    const workspaces: string[] = [];
+    const workspaceAt = (i: number) => workspaces[i] ??= resolveBotWorkspace(profiles[i]!, home, DEFAULT_APP_ROOT);
+    const current = profiles.findIndex((profile, i) => {
+      try { return canonicalPath(workspaceAt(i)) === currentCwd || canonicalPath(profile.stateFile) === currentState; }
+      catch { return false; }
+    });
+
     const lines: string[] = [];
-    const note = (count: number) => `[… ${count} more bots omitted]`;
-    for (const profile of profiles.slice(0, MAX_ROSTER_BOTS)) {
-      const workspace = resolveBotWorkspace(profile, home, DEFAULT_APP_ROOT);
-      let isCurrent = false;
-      try {
-        isCurrent = canonicalPath(workspace) === currentCwd || canonicalPath(profile.stateFile) === currentState;
-      } catch { /* ignore */ }
-      const summary = readBotSummary(workspace, options);
-      const line = `- ${profile.name}${isCurrent ? " (current)" : ""}${summary ? `: ${summary}` : ""}`;
-      const remaining = profiles.length - lines.length - 1;
-      const candidate = [...lines, line, ...(remaining > 0 ? [note(remaining)] : [])].join("\n");
-      if (Buffer.byteLength(candidate) > MAX_ROSTER_BYTES) break;
-      lines.push(line);
+    const render = () => {
+      const omitted = profiles.length - lines.length;
+      return omitted ? [...lines, `[… ${omitted} more bots omitted]`].join("\n") : lines.join("\n");
+    };
+    const withSummary = (label: string, i: number) => {
+      const summary = readBotSummary(workspaceAt(i), options);
+      return summary ? `${label}: ${summary}` : label;
+    };
+
+    // Reserve the current bot and the exact omission note before filling the discovery-order prefix.
+    if (current !== -1) {
+      const label = `- ${profiles[current]!.name} (current)`;
+      lines.push(withSummary(label, current));
+      // Valid profile names are at most 32 ASCII bytes, so the label alone always fits.
+      if (Buffer.byteLength(render()) > MAX_ROSTER_BYTES) lines[0] = label;
     }
-    let omitted = profiles.length - lines.length;
-    if (omitted > 0) {
-      while (lines.length > 0 && Buffer.byteLength([...lines, note(omitted)].join("\n")) > MAX_ROSTER_BYTES) {
-        lines.pop();
-        omitted++;
+    for (let i = 0; i < profiles.length && lines.length < MAX_ROSTER_BOTS; i++) {
+      if (i === current) continue;
+      lines.splice(i, 0, withSummary(`- ${profiles[i]!.name}`, i));
+      if (Buffer.byteLength(render()) > MAX_ROSTER_BYTES) {
+        lines.splice(i, 1);
+        break;
       }
-      if (Buffer.byteLength([...lines, note(omitted)].join("\n")) <= MAX_ROSTER_BYTES) lines.push(note(omitted));
     }
-    return lines.join("\n");
+    return render();
   } catch { return ""; }
 }
 

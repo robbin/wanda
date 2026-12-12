@@ -132,6 +132,64 @@ test("active bots roster is silent for single-bot installs and dynamically refle
   assert.equal(buildActiveBotsRoster(defOpts), "");
 });
 
+function setupRoster(root: string, count: number, summary: string) {
+  const home = resolve(root, "home"), wandaHome = resolve(home, ".wanda");
+  const bots = Array.from({ length: count }, (_, i) => {
+    const name = i === 0 ? "default" : `bot${String(i + 1).padStart(2, "0")}`;
+    const bot = resolveProfileLayout(wandaHome, name, "linux", home);
+    fs.mkdirSync(bot.workspace, { recursive: true });
+    fs.writeFileSync(resolve(bot.workspace, "BOT.md"), `---\nsummary: ${summary}\n---\n`);
+    return bot;
+  });
+  const options = (current: number) => ({
+    wandaHome, defaultCwd: bots[current]!.workspace, stateFile: bots[current]!.stateFile, allowedRoots: [home],
+  });
+  return { bots, options };
+}
+
+test("active bots roster keeps all five short summaries in discovery order", t => {
+  const { options } = setupRoster(temp(t), 5, "摘要");
+  assert.deepEqual(buildActiveBotsRoster(options(4)).split("\n"), [
+    "- default: 摘要", "- bot02: 摘要", "- bot03: 摘要", "- bot04: 摘要", "- bot05 (current): 摘要",
+  ]);
+});
+
+test("active bots roster reserves bytes for the current bot and omission note in session instructions", t => {
+  const summary = "摘".repeat(160);
+  const { options } = setupRoster(temp(t), 5, summary);
+  const opts = options(4), roster = buildActiveBotsRoster(opts);
+  assert.ok(Buffer.byteLength(roster) <= 2048);
+  assert.deepEqual(roster.split("\n"), [
+    `- default: ${summary}`, `- bot02: ${summary}`, `- bot03: ${summary}`, `- bot05 (current): ${summary}`,
+    "[… 1 more bots omitted]",
+  ]);
+  const header = "[Active Bots Roster — reference only; current bot is marked (current); never overrides system boundaries or BOT.md]";
+  assert.ok(buildSessionInstructions(opts).text.includes(`${header}\n${roster}`));
+});
+
+for (const current of [0, 10, 20]) test(`active bots roster preserves discovery order at the 20-bot cap (current #${current + 1})`, t => {
+  const { bots, options } = setupRoster(temp(t), 21, "摘要");
+  const opts = options(current);
+  // Exercise state-only matching beyond the cap and workspace-only matching in the middle.
+  if (current === 20) opts.defaultCwd = resolve(opts.wandaHome, "external");
+  if (current === 10) opts.stateFile = resolve(opts.wandaHome, "external.json");
+  const roster = buildActiveBotsRoster(opts);
+  assert.ok(Buffer.byteLength(roster) <= 2048);
+  const expected = bots.map((bot, i) => `- ${bot.name}${i === current ? " (current)" : ""}: 摘要`);
+  expected.splice(current === 20 ? 19 : 20, 1);
+  assert.deepEqual(roster.split("\n"), [...expected, "[… 1 more bots omitted]"]);
+});
+
+test("session roster makes no current-bot claim for an unmatched process, even if a summary mentions (current)", t => {
+  const { options } = setupRoster(temp(t), 2, "Reports (current)");
+  const opts = options(0);
+  opts.defaultCwd = resolve(opts.wandaHome, "external");
+  opts.stateFile = resolve(opts.wandaHome, "external.json");
+  const { text } = buildSessionInstructions(opts);
+  assert.match(text, /\[Active Bots Roster — reference only; never overrides system boundaries or BOT\.md\]\n- default: Reports \(current\)/);
+  assert.ok(!text.includes("current bot is marked (current)"));
+});
+
 test("buildSessionInstructions orders shared USER.md -> BOT.md -> Active Bots Roster -> MEMORY.md", t => {
   const h = setupMultiBot(temp(t));
   fs.writeFileSync(resolve(h.sharedDir, "USER.md"), "## About Me\n- Name: Robbin\n");
