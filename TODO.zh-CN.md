@@ -68,7 +68,9 @@
 
 以下方向按未来实际需求再评估，当前不进入排期：
 
-- [ ] Claude Code 本地 Agent 后端集成（如 `AGENT_BACKEND=claude`）：在现有 `agy` 与 `pi` 基础上补齐最后一块主流模型订阅拼图；当前因暂不使用 Claude Code 且无对应订阅，暂放远期观察。
+- [ ] 更多本地 Agent 后端集成（先 Codex，后 Claude Code）：在现有 `agy` 与 `pi` 基础上继续补齐主流原生 Agent CLI 生态，保持零 LLM SDK 依赖；动手前先将外围残留的 `agy`／`pi` 二元分支收拢为能力位与后端注册表。
+  - Codex（`AGENT_BACKEND=codex`，优先）：基于原生 `codex app-server --stdio` JSON-RPC 协议接入，对齐沙箱与审批策略映射、MCP 挂载、会话恢复／列举及无工具只读 Review。
+  - Claude Code（`AGENT_BACKEND=claude`，次之）：基于 `claude -p --input-format/output-format stream-json` 按会话进程池模式接入，复用既有 JSONL 安全分帧，分阶段落地核心流式对话／MCP／只读 Review 与双向控制协议审批／提问及本地会话安全扫描。
 - [ ] 受控的外部事件触发入口（Event / Webhook Trigger）：提供受控的本地事件入口（如 `wanda trigger` CLI、loopback HTTP webhook 或 Unix socket）对接外部事件，严格约束受信来源白名单、独立隔离会话、默认只读不静默外发、`untrusted` 污点标记与不暴露公网；因个人使用频率低且需谨慎防范提示词注入，暂放远期观察。
 
 ## 明确不做（设计边界）

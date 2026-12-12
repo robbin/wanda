@@ -68,7 +68,9 @@ Prioritizing heterogeneous multi-bot delegation, shared resource queueing, and c
 
 Re-evaluate based on real usage; not currently scheduled:
 
-- [ ] Claude Code local agent backend integration (e.g., `AGENT_BACKEND=claude`): alongside `agy` and `pi`, this would cover virtually all mainstream model subscription plans; deferred to Backlog for now since Claude Code is not currently in active personal use.
+- [ ] Additional local agent backend integrations (Codex first, then Claude Code): expand native local agent CLI coverage beyond `agy` and `pi` while preserving the zero-LLM-SDK principle; first replace remaining binary `agy`/`pi` branches outside `src/backend/` with capability flags and a backend registry.
+  - Codex (`AGENT_BACKEND=codex`, first): integrate via the native `codex app-server --stdio` JSON-RPC protocol, aligning sandbox/approval policy mapping, MCP attachment, session resume/list, and tool-free read-only Review.
+  - Claude Code (`AGENT_BACKEND=claude`, second): integrate via per-session `claude -p --input-format/output-format stream-json` processes reusing Wanda's safe JSONL framing, phased across core streaming/MCP/read-only Review first and bidirectional control-protocol approvals/elicitations plus safe local session scanning second.
 - [ ] Controlled external event trigger entry (Event / Webhook Trigger): local event entry (`wanda trigger` CLI, loopback HTTP webhook, or Unix socket) with trusted sender allowlists, isolated per-event sessions, read-only default with no silent egress, `untrusted` tainting, and never exposed to the public internet; deferred due to low personal frequency and prompt-injection complexity.
 
 ## Non-Goals (Design Boundaries)
