@@ -109,7 +109,7 @@ export function registerBotCommands(deps: BotCommandsDeps) {
     if (arg && !["on", "off", "status"].includes(arg)) return reply(ctx, ct(ctx, "footerUsage"));
     const enabled = arg === "status" ? manager.footerEnabled(chatKey) :
       manager.setFooterEnabled(chatKey, arg ? arg === "on" : !manager.footerEnabled(chatKey));
-    return reply(ctx, ct(ctx, enabled ? "footerOn" : "footerOff") + "\n⏱ 4.2s · gemini-4-neon (medium) · 28%");
+    return reply(ctx, ct(ctx, enabled ? "footerOn" : "footerOff"));
   }));
 
   bot.command("memory", safe(async ctx => {

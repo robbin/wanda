@@ -32,7 +32,7 @@ for (const locale of ["zh", "en"] as const) test(`/footer is local, bilingual an
   await h.message("still pending");
   const before = readFileSync(h.stateFile, "utf8");
   await h.message("/footer StAtUs");
-  assert.equal(last(h), text(locale, "footerOff") + "\n" + preview);
+  assert.equal(last(h), text(locale, "footerOff"));
   for (const arg of ["other", "on off"]) {
     await h.message("/footer " + arg);
     assert.match(last(h), locale === "zh" ? /^用法：\/footer/ : /^Usage: \/footer/);
@@ -40,7 +40,7 @@ for (const locale of ["zh", "en"] as const) test(`/footer is local, bilingual an
   assert.equal(readFileSync(h.stateFile, "utf8"), before);
   for (const [command, enabled] of [["/footer", true], ["/footer STATUS", true], ["/footer", false], ["/footer On", true], ["/footer OFF", false]] as const) {
     await h.message(command);
-    assert.equal(last(h), text(locale, enabled ? "footerOn" : "footerOff") + "\n" + preview);
+    assert.equal(last(h), text(locale, enabled ? "footerOn" : "footerOff"));
     assert.equal(h.manager.footerEnabled("1"), enabled);
   }
   await h.message("/help");
