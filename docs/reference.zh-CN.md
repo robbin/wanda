@@ -552,7 +552,7 @@ wanda bot remove writing [--yes|-y] [--force]       # 别名：wanda profile rem
 
 `status|start|stop|restart|doctor --all` 同样支持 `gateway` / `service` 别名。顺序处理、分节输出并汇总，单点失败不阻断后续项，任一失败退出码为 1。start/stop/restart 对未安装服务输出 `[SKIP] User service not installed`。空安装友好提示，只有 doctor 返回失败。install/uninstall/logs 拒绝 `--all`，需逐个操作。
 
-`doctor --all` 追加 `=== cross-profile checks ===`：重复非空 Bot Token（SHA-256 比较，输出仅涉及 profile 名）、规范化后状态目录重叠、默认工作区重叠、服务 label 重复均失败。收集敏感配置统一脱敏，不输出 Token 原文、片段或摘要；共享 `KNOWLEDGE_ROOT` 合法放行。
+`doctor --all` 追加 `=== cross-profile checks ===`：重复非空 Bot Token（SHA-256 比较，输出仅涉及 profile 名）、规范化后状态目录重叠、默认工作区重叠、某个 profile 的 `STATE_FILE` 位于另一 profile 的 `DEFAULT_CWD` 内、服务 label 重复均失败。收集敏感配置统一脱敏，不输出 Token 原文、片段或摘要；共享 `KNOWLEDGE_ROOT` 合法放行。
 
 `wanda update` 作用于共享运行时及所有原运行中的 profile，拒绝显式 `-p` / `--profile`（含 `--profile=<name>`），但忽略环境中的 `WANDA_PROFILE`，也不因此加载该 profile 的 dotenv。它在调用 `install.sh --update` 前快照已安装且 status 成功的 profile。安装器只替换共享运行时，保留根级 dotenv/state/workspace、`bots/`、`shared/` 以及旧版 `profiles/` 目录。未传 `--no-restart` 时，仅按顺序重启原运行中的 profile；原停止或未安装者不动。部分重启失败仍处理余项，最终汇报失败名称并非零退出。旧自定义服务 label 不会自动发现。重启会中断该 profile 的在途任务，不是无停机交接。
 
