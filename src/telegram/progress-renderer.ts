@@ -245,7 +245,8 @@ export class ProgressRenderer {
       const proposals = extractSkillProposalDirectives(safeTurnText(turn, outcome !== "completed"));
       const text = proposals.text;
       const outbound = outcome === "completed" ? extractOutboundFiles(text) : undefined;
-      const locale = this.locale(), status = t(locale, outcome === "failed" && turn.failureKind === "overloaded" ? "failedOverloaded" :
+      const locale = this.locale(), status = t(locale, turn.terminationReason === "upstream_aborted" ? "upstreamAborted" :
+        outcome === "failed" && turn.failureKind === "overloaded" ? "failedOverloaded" :
         outcome === "failed" && turn.failureKind === "rate_limited" ? "failedRateLimited" : outcome);
       const result = outbound ? (outbound.text.trim() ? outbound.text : outbound.requests.length
         ? t(locale, "outboundCompleted", { count: outbound.requests.length }) : status) : status + (text ? "\n\n" + text : "");

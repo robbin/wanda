@@ -18,7 +18,8 @@ import { validateBookmarkCwd, validateCwd, type Config } from "../../config.js";
 import { redact, log } from "../../logger.js";
 import { sessionBackend, StateStore, type FrontendProvider } from "../state-store.js";
 import { buildHandoff } from "./handoff.js";
-import { TurnTracker, turnText, rawTurnText, type ActiveTurn } from "./turn-tracker.js";
+import { FailedInputs, RETRY_TTL, type FailedInput } from "./failed-inputs.js";
+import { TurnTracker, turnText, rawTurnText, type ActiveTurn, type CancelSource } from "./turn-tracker.js";
 import { t, UiError, UiErrorCode, documentPrompt, resolveLocale, type Locale, type CardStatus } from "../../i18n.js";
 import { saveUpload, UPLOAD_FAILED } from "../uploads.js";
 import { extractSkillNamesFromToolUpdate, recordSkillUsage } from "../skills/usage.js";
@@ -36,7 +37,7 @@ import { SessionLifecycle } from "./lifecycle.js";
 import { SessionTaskQueue } from "./task-queue.js";
 import {
   MAX_TASK_TEXT_CHARS, StaleChatOperation,
-  type AvailableCommand, type BridgeEvent, type FailedInput, type InboundBatch, type QueuedTask, type Runtime,
+  type AvailableCommand, type BridgeEvent, type InboundBatch, type QueuedTask, type Runtime,
 } from "./types.js";
 export type { PendingQuestion } from "./questions.js";
 export type { PendingApproval } from "./interactions.js";
@@ -71,8 +72,6 @@ export class SessionManager {
   private isolatedRun(client: CompatibleAgentBackend, id: string): IsolatedRun | undefined { return this.isolatedRunner.getRun(client, id); }
   private runtimes = new Map<string, Runtime>();
   private backgroundTasks = new Map<string, BackgroundTaskTracker>();
-  private userCancelledTurns = new WeakSet<ActiveTurn>();
-  private recoveryCancelledTurns = new WeakSet<ActiveTurn>();
   private background(id: string): BackgroundTaskTracker | undefined {
     let tasks = this.backgroundTasks.get(id);
     if (!tasks) {
@@ -105,7 +104,7 @@ export class SessionManager {
   private sessionInstructionsEnabled: boolean;
   private provider: FrontendProvider;
   private switching?: Promise<boolean>;
-  private failedInputs = new Map<string, FailedInput>();
+  private failedInputs = new FailedInputs();
   private failedInputTimer?: ReturnType<typeof setInterval>;
   private idleTimer?: ReturnType<typeof setInterval>;
   private lastIdleTick: number;
@@ -189,7 +188,7 @@ export class SessionManager {
       observeBackground: (sessionId, toolCall, turnId) => this.observeBackground(this.background(sessionId), toolCall, turnId),
       invalidateRecovery: (chatKey, sessionId) => this.recovery.invalidate(chatKey, sessionId, true),
       pauseQueue: (chatKey, r) => this.pauseQueue(chatKey, r as Runtime),
-      cancelRuntime: (chatKey, r) => this.cancelRuntime(chatKey, r as Runtime),
+      cancelRuntime: (chatKey, r) => this.cancelRuntime(chatKey, r as Runtime, "permission"),
       cancelBackgroundTask: (chatKey, id) => this.cancelBackgroundTask(chatKey, id),
       emit: event => this.emit(event),
     });
@@ -261,17 +260,15 @@ export class SessionManager {
       cancelRuntime: (chatKey, r) => this.cancelRuntime(chatKey, r),
       adjustOpeningSessions: delta => (this.openingSessions += delta),
       adjustReadOnlyInFlight: delta => { this.readOnlyInFlight += delta; },
-      adopt: (chatKey, r, candidate, session, cwd, isNew, gen) => this.adopt(chatKey, r, candidate, session, cwd, isNew, gen),
+      adopt: (chatKey, r, candidate, session, cwd, isNew, gen, assertLive) => this.adopt(chatKey, r, candidate, session, cwd, isNew, gen, assertLive),
     });
     this.attachClient(subscriptionClient);
     if ((config.sessionIdleTimeoutMs ?? 0) > 0) {
       this.idleTimer = setInterval(() => this.idleTick(), config.idleTickMs ?? 30_000);
       this.idleTimer.unref();
     }
-    if (this.backendCapabilities().providerFallback && config.geminiFallbackApiKey) {
-      this.failedInputTimer = setInterval(() => this.pruneFailedInputs(), 60_000);
-      this.failedInputTimer.unref();
-    }
+    this.failedInputTimer = setInterval(() => this.failedInputs.prune(), 60_000);
+    this.failedInputTimer.unref();
   }
   private resetIdle(chatKey: string): void {
     const r = this.runtimes.get(chatKey);
@@ -320,7 +317,7 @@ export class SessionManager {
     if (action.action === "abort") {
       turn.loopAborted = true; turn.loopToolName = action.tool;
       this.recovery.invalidate(chatKey, turn.sessionId, true);
-      void this.cancelRuntime(chatKey, r).catch(() => {});
+      void this.cancelRuntime(chatKey, r, "loop").catch(() => {});
       this.emit({ kind: "notice", chatKey, code: "toolLoopAborted", values: { tool: action.tool, count: action.count } });
       return;
     }
@@ -427,10 +424,11 @@ export class SessionManager {
       if (!this.stopping) this.asyncOutput.flush(chatKey);
       this.asyncOutput.resetSession(chatKey);
       this.recovery.invalidate(chatKey, r.state.activeSessionId, !this.stopping);
-      r.loaded = false; r.options = []; r.version++; this.clearMetadata(r);
+      if (reason === "authentication_required" && r.tracker.activeTurn) r.tracker.activeTurn.terminationReason = reason;
+      r.loaded = false; r.version++; this.clearMetadata(r);
       this.invalidateQuestions(chatKey, { code: "reset" }, false);
       this.invalidateApprovals(chatKey, { code: "reset" }, false);
-      r.tracker.abort(); this.pauseQueue(chatKey, r);
+      r.tracker.abort(); r.options = []; this.pauseQueue(chatKey, r);
       if (!this.stopping) this.emit({ kind: "notice", chatKey, code: reason === "authentication_required"
         ? "authNotice" : reason === "cancel_timeout" ? "cancelTimeoutNotice" : "resetNotice" });
     }
@@ -459,7 +457,7 @@ export class SessionManager {
       const closing: Promise<void>[] = [];
       for (const [chatKey, r] of this.runtimes) {
         this.clearQueue(chatKey, true);
-        r.rateLimitRevision = undefined;
+        r.retryOffered = false; r.rateLimitRevision = undefined;
         this.recovery.invalidate(chatKey, r.state.activeSessionId, true);
         this.invalidateApprovals(chatKey, { code: "closed" });
         this.invalidateQuestions(chatKey, { code: "closed" });
@@ -486,9 +484,56 @@ export class SessionManager {
   private closeProviderSession(client: CompatibleAgentBackend, id: string): Promise<void> {
     return this.lifecycle.closeProviderSession(client, id);
   }
-  private pruneFailedInputs(): void {
-    for (const [key, input] of this.failedInputs) if (input.expiresAt <= Date.now()) this.failedInputs.delete(key);
-    while (this.failedInputs.size > 64) this.failedInputs.delete(this.failedInputs.keys().next().value!);
+  private matchesInput(r: Runtime, input: FailedInput): boolean {
+    return !this.stopping && !this.switching && !this.deletingChats.has(input.chatKey) &&
+      this.runtimes.get(input.chatKey) === r && this.ownsSession(r) && this.backendKind() === input.backendKind &&
+      this.provider === input.provider && r.state.activeSessionId === input.sessionId && r.state.activeSessionCwd === input.cwd;
+  }
+  isRetryCurrent(chatKey: string, failureId: string): boolean {
+    const input = this.failedInputs.get(chatKey), r = this.runtimes.get(chatKey);
+    return !!input && !!r && input.failureId === failureId && input.inputRevision === r.inputRevision && this.matchesInput(r, input);
+  }
+  async retryFailed(chatKey: string, failureId: string, options?: { model?: string }): Promise<"started" | "expired" | "busy" | "model_switched_only"> {
+    const r = this.runtimes.get(chatKey), model = options?.model;
+    if (!r || !this.isRetryCurrent(chatKey, failureId) ||
+      (model !== undefined && !this.failedInputs.get(chatKey)?.modelCandidates.includes(model))) return "expired";
+    const busy = () => !!(r.tracker.activeTurn || r.compactFlushPending || this.recovery.isActive(chatKey) ||
+      (!r.queuePaused && (r.queueDrain || r.taskQueue.length)));
+    if (busy()) return "busy";
+    // Claim synchronously. No callback, including a stale sibling, can claim the next failure.
+    const gen = this.generation(chatKey);
+    // Keep the payload in the bounded store (not this async frame) until synchronous dispatch.
+    // Revision mismatch revokes all public claims, and new input/expiry can still free it.
+    const revision = this.advanceInput(chatKey, true);
+    let switched = false;
+    const assertLive = () => {
+      this.checkGeneration(chatKey, gen);
+      const input = this.failedInputs.get(chatKey);
+      if (!input || input.failureId !== failureId || r.inputRevision !== revision || !this.matchesInput(r, input) || busy())
+        throw new StaleChatOperation();
+      return input;
+    };
+    try {
+      return await this.control(chatKey, async () => {
+        assertLive();
+        await this.ensure(r, chatKey, gen, assertLive);
+        const currentModel = assertLive().currentModel;
+        if (!r.loaded) throw new StaleChatOperation();
+        if (model !== undefined) {
+          const current = r.options.find(o => o.id === "model")?.currentValue;
+          if (current === model || current !== currentModel) throw new StaleChatOperation();
+          await this.lifecycle.applyConfig(chatKey, r, gen, "model", model, () => { switched = true; });
+          if (!r.loaded || r.options.find(o => o.id === "model")?.currentValue !== model) throw new StaleChatOperation();
+        }
+        const input = assertLive();
+        this.failedInputs.delete(chatKey);
+        this.startPrompt(chatKey, r, input.content, { archiveText: input.archiveText, explicitSkill: input.explicitSkill });
+        return "started" as const;
+      });
+    } catch {
+      if (this.failedInputs.get(chatKey)?.failureId === failureId) this.failedInputs.delete(chatKey);
+      return switched ? "model_switched_only" : "expired";
+    }
   }
   isRateLimitCurrent(chatKey: string, revision: number): boolean {
     const r = this.runtimes.get(chatKey);
@@ -496,9 +541,8 @@ export class SessionManager {
       !!r && r.inputRevision === revision && r.rateLimitRevision === revision && !r.tracker.activeTurn;
   }
   canRetryLastFailed(chatKey: string): boolean {
-    this.pruneFailedInputs();
     const input = this.failedInputs.get(chatKey);
-    return !!input && input.expiresAt > Date.now() && this.isRateLimitCurrent(chatKey, input.revision);
+    return !!input?.canGeminiRetry && this.isRetryCurrent(chatKey, input.failureId) && this.isRateLimitCurrent(chatKey, input.inputRevision);
   }
   async retryLastFailed(chatKey: string): Promise<void> {
     const input = this.failedInputs.get(chatKey);
@@ -506,7 +550,7 @@ export class SessionManager {
     this.failedInputs.delete(chatKey); // Consume before switching can yield.
     await this.switchProvider("gemini_api");
     // No fresh user input may slip between the switch and replay registration.
-    const revision = input.revision;
+    const revision = input.inputRevision;
     await this.guarded(chatKey, async gen => {
       const r = this.runtime(chatKey);
       if (this.provider !== "gemini_api" || r.inputRevision !== revision || r.tracker.activeTurn)
@@ -547,30 +591,35 @@ export class SessionManager {
       }, (turn, outcome) => {
         r!.idleMs = 0;
         const origin = r!.archiveOrigin;
-        const hadToolCalls = turn.completedTools > 0 || turn.failedTools > 0 || turn.cancelledTools > 0 || turn.activeTools.size > 0 || !!turn.activeToolsOverflow;
+        const hadToolCalls = turn.hadToolCalls || !!turn.activeToolsOverflow || turn.launchedAgents > 0 ||
+          turn.completedTools + turn.failedTools + turn.cancelledTools + turn.activeTools.size > 0;
+        const revision = r!.inputRevision;
+        const eligible = origin === "interactive" && r!.interactiveInputRevision === revision && outcome !== "completed" &&
+          !turn.cancelSource && !turn.loopAborted && turn.terminationReason !== "authentication_required" && !this.stopping &&
+          !this.recovery.isActive(chatKey) && !this.deletingChats.has(chatKey);
+        const fallback = eligible && this.backendCapabilities().providerFallback && this.provider === "subscription" &&
+          !!this.config.geminiFallbackApiKey && turn.failureKind === "rate_limited";
+        const expiresAt = Date.now() + RETRY_TTL;
+        const retryOffer = eligible && turn.steerCount === 0 ? this.failedInputs.fail(chatKey, revision, {
+          failureId: turn.turnId, expiresAt, replayRisk: turn.replayRisk || !!turn.activeToolsOverflow,
+          reason: turn.terminationReason === "upstream_aborted" ? "upstream_aborted" : turn.failureKind ?? "unknown",
+        }, r!.options, fallback && !hadToolCalls) : undefined;
+        if (!retryOffer) this.failedInputs.delete(chatKey);
+        r!.retryOffered = !!retryOffer;
+        if (fallback) r!.rateLimitRevision = revision;
+        r!.interactiveInputRevision = undefined;
         this.watch.finish(turn.sessionId);
         this.invalidateApprovals(chatKey, { code: "ended" });
         this.invalidateQuestions(chatKey, { code: "ended" });
         turn.pendingApprovals.clear(); turn.pendingQuestions.clear(); turn.activeTools.clear();
         if (outcome === "completed" || (outcome === "cancelled" && turn.cancelConfirmed && !turn.loopAborted &&
-          !turn.failureKind && this.userCancelledTurns.has(turn) && !this.recoveryCancelledTurns.has(turn)))
+          !turn.failureKind && turn.cancelSource === "user"))
           this.backgroundTasks.get(turn.sessionId)?.endTurn(turn.turnId);
         this.recovery.settled(chatKey, turn, outcome);
         if (r!.compactFlushPending?.turn === turn) r!.compactFlushPending.outcome = outcome;
         if (r!.archiveTurn) this.archive(chatKey, "assistant", outcome === "completed" ? "message" : "partial", extractOutboundFiles(extractSkillProposalDirectives(turnText(turn)).text).text, turn.sessionId, origin);
-        this.emit({ kind: "turn-end", chatKey, turn, outcome, origin });
-        if (this.backendCapabilities().providerFallback && origin === "interactive" && this.provider === "subscription" && this.config.geminiFallbackApiKey &&
-          turn.failureKind === "rate_limited" && !turn.loopAborted && !turn.canceling && !this.stopping) {
-          const input = r!.turnInput;
-          if (!hadToolCalls && turn.steerCount === 0 && input?.revision === r!.inputRevision) {
-            this.pruneFailedInputs();
-            this.failedInputs.set(chatKey, { ...input, expiresAt: Date.now() + 15 * 60_000 });
-            this.pruneFailedInputs();
-          }
-          r!.rateLimitRevision = r!.inputRevision;
-          this.emit({ kind: "rate-limit-detected", chatKey, hadToolCalls, revision: r!.inputRevision });
-        }
-        r!.turnInput = undefined;
+        this.emit({ kind: "turn-end", chatKey, turn, outcome, origin, retryOffer, rateLimitPending: fallback });
+        if (fallback) this.emit({ kind: "rate-limit-detected", chatKey, hadToolCalls, revision, expiresAt, retryOffer });
         if (origin === "interactive") {
           try { recordSkillUsage(this.memoryOptions(), { skills: [...turn.usedSkills], explicitSkills: [...turn.explicitSkills],
             channel: "telegram", waitForLock: false, hadFailure: outcome !== "completed" || turn.failedTools > 0 }); } catch { /* Best-effort observation. */ }
@@ -579,7 +628,7 @@ export class SessionManager {
         if (outcome === "completed") this.warnContext(chatKey, turn.sessionId);
         if (outcome !== "completed" || turn.loopAborted) this.pauseQueue(chatKey, r!);
         else this.scheduleQueue(chatKey, r!);
-      }) };
+      }, { backendKind: caps.kind }) };
       this.runtimes.set(chatKey, r);
     }
     return r;
@@ -641,11 +690,20 @@ export class SessionManager {
     return r;
   }
   // Invalidate synchronously, before queued controls, downloads or other awaits.
-  userInput(chatKey: string): void {
+  userInput(chatKey: string): void { this.advanceInput(chatKey); }
+  private advanceInput(chatKey: string, claiming = false): number {
+    const revision = ++this.nextInputRevision;
     const r = this.runtimes.get(chatKey);
-    if (r) { r.compactFlushPending = undefined; r.idleMs = 0; r.inputRevision = ++this.nextInputRevision; r.consecutivePermissionDenies = 0; }
-    this.failedInputs.delete(chatKey);
+    const invalidate = r?.retryOffered || r?.rateLimitRevision !== undefined;
+    if (r) {
+      r.retryOffered = false;
+      r.interactiveInputRevision = r.rateLimitRevision = undefined;
+      r.compactFlushPending = undefined; r.idleMs = 0; r.inputRevision = revision; r.consecutivePermissionDenies = 0;
+    }
+    if (!claiming) this.failedInputs.delete(chatKey);
     this.recovery.invalidate(chatKey, r?.state.activeSessionId);
+    if (invalidate) this.emit({ kind: "retry-invalidated", chatKey });
+    return revision;
   }
   private clearMetadata(r: Runtime): void {
     if (r.state.activeSessionId) this.backgroundTasks.delete(r.state.activeSessionId);
@@ -775,12 +833,12 @@ export class SessionManager {
     } finally { this.readOnlyInFlight--; }
   }
   ensureSession(chatKey: string): Promise<void> { return this.guarded(chatKey, gen => this.ensure(this.runtime(chatKey), chatKey, gen), undefined); }
-  private ensure(r: Runtime, chatKey: string, gen: number): Promise<void> {
-    return this.lifecycle.ensure(r, chatKey, gen);
+  private ensure(r: Runtime, chatKey: string, gen: number, assertLive?: () => void): Promise<void> {
+    return this.lifecycle.ensure(r, chatKey, gen, assertLive);
   }
   private adopt(chatKey: string, r: Runtime, candidate: Runtime,
-    session: { sessionId: string; configOptions: AcpConfigOption[] }, cwd: string, isNew: boolean, gen: number): Promise<void> {
-    return this.lifecycle.adopt(chatKey, r, candidate, session, cwd, isNew, gen);
+    session: { sessionId: string; configOptions: AcpConfigOption[] }, cwd: string, isNew: boolean, gen: number, assertLive?: () => void): Promise<void> {
+    return this.lifecycle.adopt(chatKey, r, candidate, session, cwd, isNew, gen, assertLive);
   }
   async prompt(chatKey: string, content: string | PromptContentBlock[], archiveText?: string, explicitSkill?: string): Promise<void> {
     this.userInput(chatKey);
@@ -823,14 +881,9 @@ export class SessionManager {
     const archiveText = options?.archiveText ?? [images ? images === 1 ? "[image]" : `[${images} images]` : "", caption].filter(Boolean).join("\n");
     const archive = options?.archive !== false && (options?.archiveText !== undefined ||
       !(typeof content === "string" && /^\s*\//.test(content)));
-    const inputContent = typeof content === "string" ? content : content.map(block => ({ ...block }));
-    if (!r.tracker.activeTurn) {
-      // Cache only bounded user input, never injected instructions/history or automatic continuations.
-      const bytes = typeof inputContent === "string" ? Buffer.byteLength(inputContent) : Buffer.byteLength(JSON.stringify(inputContent));
-      r.turnInput = this.backendCapabilities().providerFallback && this.provider === "subscription" && !!this.config.geminiFallbackApiKey && archive &&
-        (options?.origin ?? "interactive") === "interactive" && bytes <= 10 * 1024 * 1024
-        ? { content: inputContent, archiveText, explicitSkill: options?.explicitSkill, revision: r.inputRevision, expiresAt: Date.now() + 15 * 60_000 } : undefined;
-    }
+    // Keep the original, not the session instructions, handoff or skill delta.
+    const replayable = !r.tracker.activeTurn && archive && (options?.origin ?? "interactive") === "interactive";
+    const inputContent = replayable ? (typeof content === "string" ? content : content.map(block => ({ ...block }))) : undefined;
     const handoff = !r.instructionsInFlight && options?.injectInstructions !== false ? r.handoffPending : undefined;
     const handoffText = handoff ? buildHandoff({ ...this.memoryOptions(), historyArchiveEnabled: this.config.historyArchiveEnabled }, {
       chatKey, ...handoff, toProvider: this.provider, excludeUserText: options?.excludeHandoffUserText,
@@ -879,7 +932,13 @@ export class SessionManager {
     };
     let request: ReturnType<CompatibleAgentBackend["prompt"]>;
     try {
-      request = this.client.prompt(sessionId, content, { onSent: () => {
+      request = this.client.prompt(sessionId, content, { onPermissionAbort: () => {
+        const turn = r.tracker.activeTurn;
+        if (turn?.sessionId !== sessionId || r.sessionEpoch !== epoch || !turn.inFlightPrompts.has(request.rpcId)) return;
+        this.recovery.invalidate(chatKey, sessionId, true);
+        r.tracker.cancel("permission");
+        this.watch.cancel(sessionId);
+      }, onSent: () => {
         // Resuming the same session id still requires a fresh epoch. Deleted chats
         // must never be resurrected by a late write, including after setLocale().
         const live = this.runtimes.get(chatKey) === r && r.loaded && r.sessionEpoch === epoch && r.state.activeSessionId === sessionId;
@@ -893,6 +952,11 @@ export class SessionManager {
         clearPendingSkills();
       } });
     } catch (error) { releaseInstructions(); clearPendingSkills(); throw error; }
+    if (inputContent !== undefined && !this.stopping) {
+      r.interactiveInputRevision = r.inputRevision;
+      this.failedInputs.capture({ chatKey, inputRevision: r.inputRevision, sessionId, cwd: r.state.activeSessionCwd!,
+        backendKind: this.backendKind(), provider: this.provider, content: inputContent, archiveText, explicitSkill: options?.explicitSkill });
+    }
     if (archive) this.archive(chatKey, "user", "message", archiveText, undefined, origin);
     return this.trackPrompt(chatKey, r, request, options?.explicitSkill, () => { releaseInstructions(); clearPendingSkills(); });
   }
@@ -903,15 +967,20 @@ export class SessionManager {
     if (explicitSkill) r.tracker.recordSkills([explicitSkill], true);
     this.watch.activity(r.state.activeSessionId!, this.busy(r));
     void promise.then(result => {
+      if (r.tracker.activeTurn !== turn) return;
       // Do not let a late response from a reset/closed turn repopulate usage.
-      if (r.tracker.activeTurn === turn && result.usage !== undefined) r.lastTurnUsage = result.usage;
-      const failure = r.tracker.activeTurn === turn && result.stopReason === "end_turn"
+      if (result.usage !== undefined) r.lastTurnUsage = result.usage;
+      const failure = result.stopReason === "end_turn"
         ? classifyExecutorFailureForBackend(this.backendCapabilities(), rawTurnText(turn)) : undefined;
-      if (failure === "rate_limited") turn.failureKind = "rate_limited";
+      if (failure === "rate_limited" || failure === "overloaded") turn.failureKind = failure;
+      if (failure === "authentication_required") turn.terminationReason = failure;
       r.tracker.settle(rpcId, failure !== undefined, result.stopReason === "cancelled");
     }, error => {
       onFailure?.();
-      if (r.tracker.activeTurn === turn && error instanceof AcpRpcError) turn.failureKind = error.kind;
+      if (r.tracker.activeTurn !== turn) return;
+      if (error instanceof AcpRpcError) turn.failureKind = error.kind;
+      if ((error instanceof AcpRpcError && error.authenticationRequired) || (error instanceof Error && error.message === "authentication_required"))
+        turn.terminationReason = "authentication_required";
       r.tracker.settle(rpcId, true);
     });
     return turn;
@@ -921,6 +990,7 @@ export class SessionManager {
     options?: { injectInstructions?: boolean; archive?: boolean; archiveText?: string; explicitSkill?: string }): Promise<void> {
     const previous = r.tracker.activeTurn;
     if (previous && !this.backendCapabilities().steer) throw new UiError(UiErrorCode.TurnBusy);
+    if (previous && options?.archive !== false) r.interactiveInputRevision = r.inputRevision;
     if (!previous || !this.client.steer) { this.startPrompt(chatKey, r, content, options); return; }
     if (previous.canceling) throw new UiError(UiErrorCode.Canceling);
     const gen = this.generation(chatKey), epoch = r.sessionEpoch;
@@ -1060,7 +1130,9 @@ export class SessionManager {
   }
   cancel(chatKey: string): Promise<boolean> {
     this.userInput(chatKey);
-    const r = this.runtimes.get(chatKey); if (r) this.pauseQueue(chatKey, r);
+    const r = this.runtimes.get(chatKey);
+    if (r?.tracker.activeTurn) r.tracker.activeTurn.cancelSource ??= "user";
+    if (r) this.pauseQueue(chatKey, r);
     return this.control(chatKey, () => this.cancelRuntime(chatKey, this.runtime(chatKey), "user"));
   }
   private resetAfterCancel(sessionId: string, reason: "cancel_timeout" | "cancel_failed"): void {
@@ -1074,12 +1146,10 @@ export class SessionManager {
     }
     void this.client.forceReset(reason).catch(() => {});
   }
-  private async cancelRuntime(chatKey: string, r: Runtime, source?: "user" | "recovery"): Promise<boolean> {
+  private async cancelRuntime(chatKey: string, r: Runtime, source: CancelSource = "lifecycle"): Promise<boolean> {
     const turn = r.tracker.activeTurn;
     if (!turn) return false;
-    if (source === "user") this.userCancelledTurns.add(turn);
-    if (source === "recovery") this.recoveryCancelledTurns.add(turn);
-    r.tracker.cancel();
+    r.tracker.cancel(source);
     this.watch.cancel(turn.sessionId); // Arm before attempting a potentially backpressured write.
     this.invalidateApprovals(chatKey, { code: "cancelled" });
     this.invalidateQuestions(chatKey, { code: "cancelled" });
@@ -1091,7 +1161,9 @@ export class SessionManager {
     return this.lifecycle.newSession(chatKey, path, force);
   }
   deleteChat(chatKey: string, force = false): Promise<void> {
-    if (this.runtimes.get(chatKey)?.tracker.activeTurn && !force) return Promise.reject(new UiError(UiErrorCode.TaskRunning));
+    const turn = this.runtimes.get(chatKey)?.tracker.activeTurn;
+    if (turn && !force) return Promise.reject(new UiError(UiErrorCode.TaskRunning));
+    if (turn) turn.cancelSource ??= "lifecycle";
     const deletion = ++this.nextChatGeneration;
     this.chatGenerations.set(chatKey, deletion); this.deletingChats.set(chatKey, deletion);
     const sideDones = this.isolatedRunner.abortChatSideRuns(chatKey);
@@ -1122,7 +1194,7 @@ export class SessionManager {
   enqueueTask(chatKey: string, text: string): Promise<{ position: number; item?: QueuedTask } | undefined> { return this.taskQueue.enqueue(chatKey, text); }
   removeQueuedTask(chatKey: string, idOrIndex: string | number): boolean { return this.taskQueue.remove(chatKey, idOrIndex); }
   clearQueue(chatKey: string, notify = false): void { this.taskQueue.clear(chatKey, notify); }
-  resumeQueue(chatKey: string): void { this.taskQueue.resume(chatKey); }
+  resumeQueue(chatKey: string): void { this.userInput(chatKey); this.taskQueue.resume(chatKey); }
   private pauseQueue(chatKey: string, r: Runtime): void { this.taskQueue.pause(chatKey, r); }
   private scheduleQueue(chatKey: string, r: Runtime): void { this.taskQueue.schedule(chatKey, r); }
   resumeSession(chatKey: string, session: SessionInfo): Promise<void> { return this.lifecycle.resumeSession(chatKey, session); }
@@ -1196,11 +1268,16 @@ export class SessionManager {
   async dispose(): Promise<void> {
     this.stopping = true; this.asyncOutput.dispose(); this.recovery.dispose(); this.watch.dispose();
     clearInterval(this.failedInputTimer);
+    this.failedInputs.clear();
+    for (const [chatKey, r] of this.runtimes) {
+      if (r.tracker.activeTurn) r.tracker.activeTurn.cancelSource ??= "lifecycle";
+      this.emit({ kind: "retry-invalidated", chatKey });
+    }
     clearInterval(this.idleTimer); this.idleTimer = undefined;
     for (const r of this.runtimes.values()) for (const done of [...r.commandsWaiters]) done();
     await this.isolatedRunner.dispose();
     await this.switching?.catch(() => {});
-    this.failedInputs.clear(); this.backgroundTasks.clear();
+    this.backgroundTasks.clear();
     await Promise.allSettled([this.subscriptionClient.dispose(), this.disposeApiClient()]);
     for (const unsubscribes of this.clientSubscriptions.values()) for (const unsubscribe of unsubscribes) unsubscribe();
     this.clientSubscriptions.clear();

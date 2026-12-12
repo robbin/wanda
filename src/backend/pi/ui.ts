@@ -32,7 +32,7 @@ export function decodePiDialog(frame: PiFrame, sessionId: string): PiDialog | un
     const rawInput = Object.fromEntries(Object.entries(summary).map(([k, v]) => [k, clean(v as string, 300)]));
     const kind = ["bash", "powershell"].includes(data.toolName) ? "execute" : ["write", "edit"].includes(data.toolName) ? "edit" : "other";
     return { kind: "permission", choices: frame.options, request: { rpcId: frame.id, sessionId,
-      toolCall: { title: data.toolName, kind, rawInput }, options: frame.options.map(optionId => ({ optionId,
+      toolCall: { name: data.toolName, title: data.toolName, kind, rawInput }, options: frame.options.map(optionId => ({ optionId,
         name: optionId === "allow_once" ? "Allow once" : optionId === "allow_session" ? "Allow this tool for session" : "Deny",
         kind: optionId === "allow_once" ? "allow_once" : optionId === "allow_session" ? "allow_always" : "reject_once" })) } };
   }

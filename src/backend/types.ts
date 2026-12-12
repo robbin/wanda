@@ -126,16 +126,27 @@ export function capabilitiesFor(backend?: AgentBackendKind | BackendCapabilities
   return typeof backend === "string" ? capabilitiesByKind[backend] : backend ?? AGY_CAPABILITIES;
 }
 export type BackendErrorKind = "overloaded" | "rate_limited" | "unknown";
+function errorText(message: string, data?: unknown): string {
+  if (data === undefined) return message;
+  try { return message + "\n" + JSON.stringify(data); } catch { return message; }
+}
+export function authenticationRequired(text: string): boolean {
+  return /\b(?:401|unauthenticated|unauthorized|authentication[ _-](?:required|error|failed)|invalid[ _-]api[ _-]key|not logged in|expired[ _-]token|token[ _-]expired)\b/i.test(text);
+}
 export class BackendRpcError extends Error {
-  constructor(readonly code: number, readonly kind: BackendErrorKind = "unknown") {
+  static from(code: number, message: string, data?: unknown): BackendRpcError {
+    const text = errorText(message, data), kind = backendErrorKind(text);
+    // Do not retain the remote message or data: either may contain user input or secrets.
+    const auth = code === 401 || authenticationRequired(text);
+    return new BackendRpcError(code, kind === "unknown" ? backendErrorKind(String(code)) : kind, auth);
+  }
+  constructor(readonly code: number, readonly kind: BackendErrorKind = "unknown", readonly authenticationRequired = code === 401) {
     // Preserve the ACP public error surface, including instanceof through its alias.
     super("ACP 请求失败（错误代码 " + code + "）"); this.name = "AcpRpcError";
   }
 }
 export function backendErrorKind(message: string, data?: unknown): BackendErrorKind {
-  let serialized = "";
-  try { serialized = JSON.stringify(data) ?? ""; } catch { /* Classification only. */ }
-  const text = message + "\n" + serialized;
+  const text = errorText(message, data);
   if (/\b503\b|\bUNAVAILABLE\b|no capacity available|overloaded|service unavailable/i.test(text)) return "overloaded";
   if (/\b429\b|\bRESOURCE_EXHAUSTED\b|rate.?limit|quota (?:exceeded|reached)|too many requests/i.test(text)) return "rate_limited";
   return "unknown";
@@ -143,6 +154,8 @@ export function backendErrorKind(message: string, data?: unknown): BackendErrorK
 export interface AcpCallOptions {
   signal?: AbortSignal; timeoutMs?: number; resetOnTimeout?: boolean;
   onLateResult?: (result: unknown) => void; onSent?: () => void;
+  /** Local safety circuit: notify before responding/interrupting, even if the transport fails. */
+  onPermissionAbort?: () => void;
 }
 export type SteerResult =
   | { status: "delivered"; disposition: "queued" | "handled" | "started"; rpcId?: RpcId; promise?: Promise<PromptResult> }
@@ -163,7 +176,7 @@ export interface AccountRateLimits {
   credits?: { unlimited: boolean; balance?: string; hasCredits: boolean };
 }
 export interface SessionOpenOptions extends AcpCallOptions {
-  ephemeral?: boolean; approvalMode?: string; interactive?: boolean; approvedFull?: boolean;
+  requireExisting?: boolean; ephemeral?: boolean; approvalMode?: string; interactive?: boolean; approvedFull?: boolean;
 }
 export interface AgentBackend {
   readonly capabilities: BackendCapabilities;
@@ -171,7 +184,7 @@ export interface AgentBackend {
   ensureConnected(): Promise<void>;
   configureBrain?(options: BrainMcpOptions): void;
   newSession(cwd: string, options?: SessionOpenOptions): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
-  resumeSession(sessionId: string, cwd: string, options?: Pick<SessionOpenOptions, "approvalMode">): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
+  resumeSession(sessionId: string, cwd: string, options?: Pick<SessionOpenOptions, "approvalMode" | "requireExisting">): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
   loadSession?(sessionId: string, cwd: string): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
   closeSession(sessionId: string, options?: AcpCallOptions): Promise<void>;
   listSessions(cwd?: string): Promise<SessionInfo[]>;

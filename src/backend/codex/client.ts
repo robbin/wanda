@@ -5,7 +5,7 @@ import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environme
 import { redact } from "../../logger.js";
 import type { BrainMcpOptions } from "../brain-mcp.js";
 import { CONSECUTIVE_DENY_LIMIT, type PermissionPolicy } from "../permission-policy.js";
-import { CODEX_CAPABILITIES, BackendRpcError, backendErrorKind, type AcpCallOptions, type AgentBackend,
+import { CODEX_CAPABILITIES, BackendRpcError, type AcpCallOptions, type AgentBackend,
   type CompactResult, type ElicitationRequest, type ElicitationResult, type PermissionOutcome, type PermissionRequest,
   type PromptContentBlock, type PromptResult, type RpcId, type SessionInfo, type SessionOpenOptions, type SessionUpdate, type SteerResult } from "../types.js";
 import { classify, commandMethod, decision, mcpMethod, modes, patchMethod, PatchIndex, policy, sandboxPolicy, validMcpServer, type Mode } from "./approvals.js";
@@ -20,7 +20,7 @@ interface Session extends Settings {
   id: string; cwd: string; unattended: boolean; brain?: BrainMcpOptions; turn?: Turn; used?: number;
 }
 interface Turn {
-  id?: string; cancelled: boolean; compact: boolean; denies: number; patches: PatchIndex;
+  id?: string; cancelled: boolean; compact: boolean; denies: number; onPermissionAbort?: () => void; patches: PatchIndex;
   streamed: Set<string>; done: ReturnType<typeof Promise.withResolvers<PromptResult>>;
 }
 interface Callback { server: CodexServer; session: Session; turn: Turn; method: string; id: RpcId; form: boolean; itemId?: string }
@@ -184,6 +184,7 @@ export class CodexAppServerClient implements AgentBackend {
   prompt(id: string, content: string | PromptContentBlock[], options: AcpCallOptions = {}) {
     options.signal?.throwIfAborted();
     const s = this.get(id), server = this.server!, input = inputBlocks(content), turn = this.begin(s, false);
+    turn.onPermissionAbort = options.onPermissionAbort;
     if (options.signal) {
       const abort = () => { if (s.turn === turn && this.server === server) void this.cancel(id).catch(() => {}); };
       options.signal.addEventListener("abort", abort, { once: true });
@@ -256,7 +257,7 @@ export class CodexAppServerClient implements AgentBackend {
     if (f.method === "turn/completed" && object(p.turn) && p.turn.id === turn.id) {
       if (p.turn.status === "interrupted") turn.cancelled = true;
       const failed = !turn.cancelled && (p.turn.status !== "completed" || p.turn.error != null);
-      this.finish(s, turn, failed ? new BackendRpcError(-1, backendErrorKind("", p.turn.error)) : undefined);
+      this.finish(s, turn, failed ? BackendRpcError.from(-1, "", p.turn.error) : undefined);
       return;
     }
     if (p.turnId !== turn.id || turn.cancelled) return;
@@ -269,8 +270,12 @@ export class CodexAppServerClient implements AgentBackend {
       if (turn.streamed.size >= 4096 && !turn.streamed.has(p.itemId)) throw invalid();
       turn.streamed.add(p.itemId);
       this.emit(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: p.delta } });
-    } else if ((f.method === "item/started" || f.method === "item/completed") && object(p.item) && validId(p.item.id)) {
+    } else if ((f.method === "item/started" || f.method === "item/completed") && object(p.item)) {
       const item = p.item, completed = f.method === "item/completed", itemId = p.item.id;
+      if (!validId(itemId)) {
+        if (typeof item.type === "string" && toolNames.has(item.type)) this.emit(s.id, { sessionUpdate: "tool_call", name: item.type });
+        return;
+      }
       turn.patches.observe(item, completed);
       this.clearCallbacks(turn, itemId);
       if (item.type === "agentMessage" && completed && !turn.compact && !turn.streamed.has(itemId) && typeof item.text === "string") {
@@ -319,9 +324,11 @@ export class CodexAppServerClient implements AgentBackend {
     if (!cb || cb.form || cb.session.turn !== cb.turn || cb.turn.cancelled) return;
     this.callbacks.delete(rpcId);
     const allow = outcome.outcome === "selected" && outcome.optionId === "allow";
+    const trip = !allow && outcome.outcome === "selected" && ++cb.turn.denies >= CONSECUTIVE_DENY_LIMIT;
+    if (trip) cb.turn.onPermissionAbort?.();
     cb.server.send({ id: cb.id, result: decision(cb.method, allow) });
     if (allow) cb.turn.denies = 0;
-    else if (outcome.outcome === "selected" && ++cb.turn.denies >= CONSECUTIVE_DENY_LIMIT) await this.cancel(cb.session.id);
+    else if (trip) await this.cancel(cb.session.id);
   }
   async respondElicitation(rpcId: RpcId, result: ElicitationResult) {
     const cb = this.callbacks.get(rpcId);

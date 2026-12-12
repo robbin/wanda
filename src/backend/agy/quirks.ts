@@ -1,3 +1,5 @@
+import { authenticationRequired } from "../types.js";
+
 /** agy-specific wire quirks. Callers must gate these at the backend boundary. */
 export const relayedSubagentToolCallId =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:.+$/i;
@@ -18,7 +20,7 @@ export function isExecutorRateLimit(text: string): boolean {
  * Preserve the established rate-limit rules; other executor failures require a
  * standalone message or a terminal warning outside Markdown code fences.
  */
-export function executorFailure(text: string): "rate_limited" | "unknown" | undefined {
+export function executorFailure(text: string): "rate_limited" | "overloaded" | "authentication_required" | "unknown" | undefined {
   if (isExecutorRateLimit(text)) return "rate_limited";
   const lines = text.replace(/\r\n/g, "\n").replace(/\n+$/, "").split("\n");
   let fence: string | undefined;
@@ -35,7 +37,10 @@ export function executorFailure(text: string): "rate_limited" | "unknown" | unde
     const pattern = lines.length === 1
       ? /^(?:⚠\ufe0f?[ \t]*)?(?:agent executor error|failed to construct executor): [^\r\n]+$/
       : /^⚠\ufe0f?[ \t]*(?:agent executor error|failed to construct executor): [^\r\n]+$/;
-    if (pattern.test(line)) return "unknown";
+    if (pattern.test(line)) {
+      if (authenticationRequired(line)) return "authentication_required";
+      return /\b503\b/.test(line) ? "overloaded" : "unknown";
+    }
   }
   return undefined;
 }

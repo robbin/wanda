@@ -5,7 +5,7 @@ import { buildBrainMcp, type BrainMcpOptions, type StdioMcpServer } from "../bra
 import type { OwnedTransport } from "./transport.js";
 import { log } from "../../logger.js";
 import {
-  AGY_CAPABILITIES, BackendRpcError as AcpRpcError, backendErrorKind as errorKind,
+  AGY_CAPABILITIES, BackendRpcError as AcpRpcError,
   configOptionSchema, elicitationSchema, permissionSchema, sessionInfoSchema, sessionSchema, updateSchema,
   type AcpCallOptions, type AcpConfigOption, type AgentBackend, type CompatibleAgentBackend,
   type ElicitationRequest, type ElicitationResult, type JsonRpcMessage, type PermissionOutcome,
@@ -147,7 +147,7 @@ export class RpcAcpClient implements AgentBackend {
         }
         this.pending.delete(frame.id); if (pending.timer) clearInterval(pending.timer); pending.cleanup?.();
         // Never propagate remote error.message/data: they can contain prompts or credentials.
-        if (frame.error) pending.reject(new AcpRpcError(frame.error.code, errorKind(frame.error.message, frame.error.data)));
+        if (frame.error) pending.reject(AcpRpcError.from(frame.error.code, frame.error.message, frame.error.data));
         else pending.resolve(frame.result);
       }
     } catch { void this.forceReset("invalid_protocol").catch(() => {}); }
@@ -160,7 +160,9 @@ export class RpcAcpClient implements AgentBackend {
   async newSession(cwd: string, options?: AcpCallOptions & { ephemeral?: boolean }) { return sessionSchema.parse(await this.call("session/new", { cwd, mcpServers: this.mcpServers() }, options)); }
   private async restoreSession(method: "session/load" | "session/resume", sessionId: string, cwd: string) {
     const result = await this.call(method, { sessionId, cwd, mcpServers: this.mcpServers() });
-    // ACP restore may omit sessionId; the requested id remains authoritative.
+    // ACP restore may omit sessionId, but a different explicit binding is never safe.
+    if (result && typeof result === "object" && "sessionId" in result && result.sessionId !== sessionId)
+      throw new Error("session_mismatch");
     return sessionSchema.parse({ ...(typeof result === "object" && result ? result : {}), sessionId });
   }
   async loadSession(sessionId: string, cwd: string) { return this.restoreSession("session/load", sessionId, cwd); }

@@ -1,6 +1,7 @@
 import type {
-  AcpConfigOption, ContextUsage, PromptContentBlock,
+  AcpConfigOption, ContextUsage,
 } from "../../backend/types.js";
+import type { RetryOffer } from "./failed-inputs.js";
 import type { NoticeCode } from "../../i18n.js";
 import type { HistoryOrigin } from "../memory/history.js";
 import type { SkillSnapshot } from "../skills/skills.js";
@@ -28,7 +29,8 @@ export type BridgeEvent =
   | { kind: "queue-dispatched"; chatKey: string; item: QueuedTask; remaining: number }
   | { kind: "queue-paused"; chatKey: string; count: number }
   | { kind: "provider-switched"; provider: FrontendProvider }
-  | { kind: "rate-limit-detected"; chatKey: string; hadToolCalls: boolean; revision: number }
+  | { kind: "rate-limit-detected"; chatKey: string; hadToolCalls: boolean; revision: number; expiresAt?: number; retryOffer?: RetryOffer }
+  | { kind: "retry-invalidated"; chatKey: string }
   | { kind: "chat-deleted"; chatKey: string }
   | { kind: "skill-nudge"; chatKey: string; sessionId: string; reason: "skill_friction" | "complex_recovery" | "complex_workflow"; skillName?: string; completedTools: number; failedTools: number }
   | { kind: "context-warning"; chatKey: string; sessionId: string; tier: 1 | 2; usage: ContextUsage & { percent: number } }
@@ -36,7 +38,7 @@ export type BridgeEvent =
   | { kind: "async-typing"; chatKey: string }
   | { kind: "turn-start"; chatKey: string; turn: ActiveTurn }
   | { kind: "turn-update"; chatKey: string; turn: ActiveTurn }
-  | { kind: "turn-end"; chatKey: string; turn: ActiveTurn; outcome: TurnOutcome; origin?: HistoryOrigin }
+  | { kind: "turn-end"; chatKey: string; turn: ActiveTurn; outcome: TurnOutcome; origin?: HistoryOrigin; rateLimitPending?: boolean; retryOffer?: RetryOffer }
   | { kind: "approval"; chatKey: string; approval: PendingApproval }
   | { kind: "approval-end"; chatKey: string; approval: PendingApproval }
   | { kind: "question"; chatKey: string; question: PendingQuestion }
@@ -44,17 +46,12 @@ export type BridgeEvent =
   | { kind: "question-end"; chatKey: string; question: PendingQuestion }
   | { kind: "notice"; chatKey: string; code: NoticeCode; values?: Record<string, string | number> };
 
-export interface FailedInput {
-  content: string | PromptContentBlock[]; archiveText: string; explicitSkill?: string;
-  revision: number; expiresAt: number;
-}
-
 export interface Runtime {
   taskQueue: QueuedTask[]; queuePaused: boolean; queueDrain?: symbol;
   guard: ToolLoopGuard; archiveTurn: boolean;
   compactFlushPending?: { epoch: number; gen: number; outcome?: TurnOutcome; turn?: ActiveTurn };
   idleMs: number;
-  inputRevision: number; rateLimitRevision?: number; turnInput?: FailedInput;
+  inputRevision: number; rateLimitRevision?: number; interactiveInputRevision?: number; retryOffered?: boolean;
   handoffPending?: { fromProvider: FrontendProvider; previousSessionId?: string };
   state: ChatState; loaded: boolean; options: AcpConfigOption[]; version: number; tracker: TurnTracker;
   archiveOrigin: HistoryOrigin; // Original turn source; retained for automatic continuation, never persisted.

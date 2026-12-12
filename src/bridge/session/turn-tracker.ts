@@ -1,5 +1,6 @@
 import { SKILL_NAME_PATTERN } from "../skills/skills.js";
-import { unwrapMcpTool } from "../../backend/types.js";
+import { classifyReplayRisk } from "../../backend/replay-risk.js";
+import { unwrapMcpTool, type AgentBackendKind } from "../../backend/types.js";
 import { redactSecrets, redactStreamingSecrets } from "../../logger.js";
 import { UiError, UiErrorCode } from "../../i18n.js";
 import { randomUUID } from "node:crypto";
@@ -19,7 +20,10 @@ function isAgentTool(update: SessionUpdate): boolean {
   return [update.name, update.kind, update.title].some(value => typeof value === "string" &&
     (collaborationTool.test(value) || collaborationTitle.test(value.trim())));
 }
+export type CancelSource = "user" | "recovery" | "loop" | "permission" | "lifecycle";
 export interface ActiveTurn {
+  cancelSource?: CancelSource; terminationReason?: "upstream_aborted" | "authentication_required";
+  replayRisk: boolean; hadToolCalls: boolean;
   turnId: string; sessionId: string; inFlightPrompts: Set<RpcId>; steerCount: number; canceling: boolean;
   loopAborted?: boolean; loopToolName?: string;
   failureKind?: AcpErrorKind; substantiveProgress: boolean; cancelConfirmed?: boolean;
@@ -45,10 +49,11 @@ export class TurnTracker {
   done: Promise<void> = Promise.resolve();
   private failed = false;
   private finishedToolIds = new Set<string>();
+  private readonly readTools = new Set<string>();
   private agentToolIds = new Set<string>();
   constructor(private changed: (turn: ActiveTurn, start: boolean) => void,
     private completed: (turn: ActiveTurn, outcome: TurnOutcome) => void,
-    private options: { maxOutputChars?: number } = {}) {
+    private options: { backendKind?: AgentBackendKind; maxOutputChars?: number } = {}) {
     if (options.maxOutputChars !== undefined && (!Number.isSafeInteger(options.maxOutputChars) || options.maxOutputChars < 0))
       throw new Error("invalid_output_limit");
   }
@@ -58,10 +63,10 @@ export class TurnTracker {
     if (!this.activeTurn) {
       const now = Date.now();
       this.activeTurn = { turnId: randomUUID(), sessionId, inFlightPrompts: new Set(), steerCount: 0,
-        canceling: false, substantiveProgress: false, textChars: 0, textTruncated: false, thoughtChars: 0, currentSegmentText: "", completedSegments: [],
+        canceling: false, replayRisk: false, hadToolCalls: false, substantiveProgress: false, textChars: 0, textTruncated: false, thoughtChars: 0, currentSegmentText: "", completedSegments: [],
         completedTools: 0, failedTools: 0, cancelledTools: 0, launchedAgents: 0, lastFinishedTool: undefined, recentTools: [],
         usedSkills: new Set(), explicitSkills: new Set(), activeTools: new Map(), pendingApprovals: new Set(), pendingQuestions: new Set(), startedAt: now, lastActivityAt: now };
-      this.failed = false; this.finishedToolIds.clear(); this.agentToolIds.clear();
+      this.failed = false; this.readTools.clear(); this.finishedToolIds.clear(); this.agentToolIds.clear();
       this.done = new Promise(resolve => { this.resolveDone = resolve; });
     } else this.activeTurn.steerCount++;
     this.activeTurn.inFlightPrompts.add(rpcId);
@@ -85,6 +90,23 @@ export class TurnTracker {
       }
     }
   }
+  approvedTool(tool: Readonly<Record<string, unknown>>): void {
+    const turn = this.activeTurn;
+    if (!turn) return;
+    turn.hadToolCalls = true;
+    turn.replayRisk ||= classifyReplayRisk(this.options.backendKind ?? "agy", tool) !== "readonly";
+  }
+  private observeRisk(turn: ActiveTurn, update: SessionUpdate): void {
+    turn.hadToolCalls = true;
+    if (turn.replayRisk) return;
+    const id = update.toolCallId;
+    if (!id?.trim() || isAgentTool(update)) { turn.replayRisk = true; return; }
+    // Only a continuation may omit its identity. Never evict a known id and then assume safety.
+    if (update.sessionUpdate === "tool_call_update" && update.name == null && this.readTools.has(id)) return;
+    if ((!this.readTools.has(id) && this.readTools.size >= MAX_TOOL_IDS) ||
+      classifyReplayRisk(this.options.backendKind ?? "agy", update) !== "readonly") turn.replayRisk = true;
+    else this.readTools.add(id);
+  }
   update(update: SessionUpdate): void {
     const t = this.activeTurn;
     if (!t) return;
@@ -106,6 +128,7 @@ export class TurnTracker {
     if (update.sessionUpdate === "usage_update" && t.currentSegmentText.trim()) {
       t.completedSegments.push(t.currentSegmentText); t.currentSegmentText = "";
     }
+    if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") this.observeRisk(t, update);
     if ((update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") && update.toolCallId) {
       const old = t.activeTools.get(update.toolCallId);
       const status = update.status ?? old?.status ?? "pending";
@@ -144,10 +167,15 @@ export class TurnTracker {
     if (!t.inFlightPrompts.size) this.finish(this.failed ? "failed" : t.canceling ? "cancelled" : "completed");
     else this.changed(t, false);
   }
-  cancel(): void { if (this.activeTurn) { this.activeTurn.canceling = true; this.changed(this.activeTurn, false); } }
+  cancel(source: CancelSource = "user"): void {
+    const t = this.activeTurn;
+    if (t) { t.cancelSource ??= source; t.canceling = true; this.changed(t, false); }
+  }
   abort(): void { if (this.activeTurn) { this.activeTurn.inFlightPrompts.clear(); this.finish("failed"); } }
   private finish(outcome: TurnOutcome): void {
     const t = this.activeTurn!;
+    if (t.cancelConfirmed && !t.cancelSource && !t.loopAborted && !t.terminationReason) t.terminationReason = "upstream_aborted";
+    this.readTools.clear();
     this.activeTurn = undefined;
     this.resolveDone?.(); this.resolveDone = undefined;
     this.completed(t, outcome);

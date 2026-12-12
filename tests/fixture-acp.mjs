@@ -207,6 +207,10 @@ if (mode.startsWith("usage-")) {
     else if (method === "test/env") response(id, { hasToken: !!process.env.TELEGRAM_BOT_TOKEN, hasIds: !!process.env.TELEGRAM_ALLOWED_USER_IDS });
     else if (method === "session/prompt") {
       const text = params.prompt.filter(block => block.type === "text").map(block => block.text).join("\n");
+      if (text === "silent-abort") return response(id, { stopReason: "cancelled" });
+      if (text.startsWith("error:tool:")) update(params.sessionId, {
+        sessionUpdate: "tool_call", toolCallId: "tool", name: text.split(":")[2], status: "completed",
+      });
       if (text === "crash") { process.exit(9); }
       if (text.startsWith("error:")) {
         update(params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "partial safe output" } });

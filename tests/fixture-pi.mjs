@@ -58,6 +58,7 @@ function reply(req) {
   if (req.type !== "prompt") return error(req);
   const text = req.message;
   if (text.startsWith("/wanda-internal-mode ")) return mode === "bad-mode-ack" ? response(req, { disposition: "started" }) : response(req, { disposition: "handled" });
+  if (text.startsWith("error:")) return error(req, text.slice(6));
   if (text === "reject") return error(req);
   if (text === "exit-before-ack") return process.exit(2);
   if (text === "hang-ack") return;
@@ -77,6 +78,7 @@ function reply(req) {
     for (const frame of frames) output({ type: "extension_ui_request", ...frame });
     return;
   }
+  if (text === "silent-abort") return settled(true);
   if (text === "hold") { delta("holding"); return; }
   if (text === "worker") {
     worker = spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"], { stdio: "ignore" });

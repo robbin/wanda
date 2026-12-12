@@ -231,7 +231,7 @@ export class InteractionCoordinator {
     const chatKey = isolated?.chatKey ?? match![0], r = match?.[1];
     const autoApproveOption = this.autoApproveReadOnlyBrainOption(req);
     if (autoApproveOption) {
-      if (r) this.host.watchActivity(req.sessionId, this.host.busy(r));
+      if (r) { r.tracker.approvedTool(req.toolCall); this.host.watchActivity(req.sessionId, this.host.busy(r)); }
       void client.respondPermission(req.rpcId, { outcome: "selected", optionId: autoApproveOption.optionId }).catch(() => {});
       return;
     }
@@ -258,6 +258,7 @@ export class InteractionCoordinator {
         && !!classification.sessionKey && r.sessionAllowedPermissions.has(classification.sessionKey);
       if (allowOnce && (relaxedAllowed || sessionAllowed)) {
         if (r) {
+          r.tracker.approvedTool(req.toolCall);
           this.host.observeBackground(req.sessionId, req.toolCall, r.tracker.activeTurn?.turnId);
           this.host.watchActivity(req.sessionId, this.host.busy(r));
         }
@@ -308,7 +309,10 @@ export class InteractionCoordinator {
     if (r) {
       // Waiting approvals already block recovery. Only an allowed launcher is
       // evidence of background work; denied/cancelled tools may never emit exit.
-      if (!rejected) this.host.observeBackground(approval.sessionId, approval.request.toolCall, r.tracker.activeTurn?.turnId);
+      if (!rejected) {
+        r.tracker.approvedTool(approval.request.toolCall);
+        this.host.observeBackground(approval.sessionId, approval.request.toolCall, r.tracker.activeTurn?.turnId);
+      }
       this.host.watchActivity(approval.sessionId, this.host.busy(r));
     }
     let triggerCircuitBreak = false;
@@ -319,6 +323,8 @@ export class InteractionCoordinator {
         else if (++r.consecutivePermissionDenies >= CONSECUTIVE_DENY_LIMIT) {
           r.consecutivePermissionDenies = 0;
           triggerCircuitBreak = true;
+          const turn = r.tracker.activeTurn;
+          if (turn && turn.turnId === approval.turnId && r.inputRevision === approval.inputRevision) turn.cancelSource ??= "permission";
         }
       } else if (isolated && approval.bgTaskId) {
         if (!rejected) isolated.consecutivePermissionDenies = 0;
@@ -327,6 +333,12 @@ export class InteractionCoordinator {
           triggerBgCircuitBreak = true;
         }
       }
+    }
+    // Pi's extension blocks on the third explicit denial, without issuing a manager cancel RPC.
+    if (r && this.host.backendCapabilities().kind === "pi") {
+      if (!rejected) r.consecutivePermissionDenies = 0;
+      else if (++r.consecutivePermissionDenies >= CONSECUTIVE_DENY_LIMIT && r.tracker.activeTurn)
+        r.tracker.activeTurn.cancelSource ??= "permission";
     }
     this.host.emit({ kind: "approval-end", chatKey, approval });
     await (isolated?.client ?? client).respondPermission(approval.request.rpcId, { outcome: "selected", optionId: option.optionId });
@@ -363,6 +375,7 @@ export class InteractionCoordinator {
     }
     r.consecutivePermissionDenies = 0;
     approval.status = { code: "selected", value: redact(option.name + " (session)").slice(0, 100) };
+    r.tracker.approvedTool(approval.request.toolCall);
     this.host.observeBackground(approval.sessionId, approval.request.toolCall, r.tracker.activeTurn?.turnId);
     this.host.watchActivity(approval.sessionId, this.host.busy(r));
     this.host.emit({ kind: "approval-end", chatKey, approval });

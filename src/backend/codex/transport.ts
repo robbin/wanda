@@ -4,7 +4,7 @@ import { captureProcessFingerprint } from "../../ops/process-fingerprint.js";
 import { MAX_FRAME_BYTES } from "../agy/transport.js";
 import { JsonlDecoder } from "../jsonl.js";
 import { stopProcessGroup } from "../process-group.js";
-import { BackendRpcError, backendErrorKind, type AcpCallOptions, type RpcId } from "../types.js";
+import { BackendRpcError, type AcpCallOptions, type RpcId } from "../types.js";
 
 export type Fields = Record<string, unknown>;
 export const object = (v: unknown): v is Fields => !!v && typeof v === "object" && !Array.isArray(v);
@@ -68,7 +68,7 @@ export class CodexServer {
       if (!p) return; // A timed-out caller no longer owns the reply.
       if (frame.error) {
         if (sqliteBusy.test(frame.error.message)) this.sqliteContention = true;
-        p.reject(new BackendRpcError(frame.error.code, backendErrorKind(frame.error.message)));
+        p.reject(BackendRpcError.from(frame.error.code, frame.error.message));
       } else p.resolve(frame.result);
     }, options.maxOutput ? 256 * 1024 : MAX_FRAME_BYTES);
     let received = 0;

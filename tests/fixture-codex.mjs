@@ -52,6 +52,9 @@ async function work(threadId, turnId, text) {
     finish(threadId, turnId); return;
   }
   if (text === "hang") return;
+  if (text === "silent-abort") return finish(threadId, turnId, "interrupted");
+  if (text.startsWith("error:")) return event("turn/completed", { threadId,
+    turn: { id: turnId, status: "failed", error: { message: text.slice(6) } } });
   if (text === "crash") { console.error("DO_NOT_FORWARD"); process.exit(2); }
   if (text === "malformed") { process.stdout.write("{bad}\n"); return; }
   if (text === "partial") { process.stdout.write('{"id":'); process.exit(1); }
