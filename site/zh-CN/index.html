@@ -14,7 +14,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Wanda — 把 AI 时代的个人数据资产，牢牢握在自己手里</title>
-  <meta name="description" content="极致简洁、极快速度、极其易用的本地优先 Personal AI Bot 中枢。原生桥接本机 Agent CLI（agy / codex / pi）与 Telegram、Paseo，将你的长期记忆、专属技能、脱敏历史与知识库以明文文件永久留在自己手里。">
+  <meta name="description" content="极致简洁、极快速度、极其易用的本地优先 Personal AI Bot 中枢。原生桥接本机 Agent CLI（agy / claude / codex / pi）与 Telegram、Paseo，将你的长期记忆、专属技能、脱敏历史与知识库以明文文件永久留在自己手里。">
   <meta name="theme-color" content="#FAF8F5">
   <link rel="icon" href="/favicon.svg?v=20261212" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20261212">
@@ -125,6 +125,7 @@
             <div class="hub-meta">极致轻量 · 无需云服务器<br>全部资料留在自己电脑里</div>
             <div class="hub-badges">
               <span class="hub-badge">agy</span>
+              <span class="hub-badge">claude</span>
               <span class="hub-badge">codex</span>
               <span class="hub-badge">pi</span>
               <span class="hub-badge">多角色分身</span>
@@ -193,8 +194,8 @@
         <div class="grid-3">
           <div class="card">
             <span class="card-tag">底层 · 本地 AI 引擎</span>
-            <h3>对接本地 Agent CLI（agy / codex / pi）</h3>
-            <p>直接复用你电脑上已经登录好的 <span class="inline-code">agy</span>、<span class="inline-code">codex</span> 或 <span class="inline-code">pi</span>，不用重复买模型接口，不同分身也能自由选配。</p>
+            <h3>对接本地 Agent CLI（agy / claude / codex / pi）</h3>
+            <p>直接复用你电脑上已经登录好的 <span class="inline-code">agy</span>、<span class="inline-code">claude</span>、<span class="inline-code">codex</span> 或 <span class="inline-code">pi</span>，不用重复买模型接口，不同分身也能自由选配。</p>
           </div>
           <div class="card highlight">
             <span class="card-tag">中间层 · Wanda 中枢</span>
@@ -312,7 +313,7 @@
         <div class="section-head">
           <div class="section-kicker">快速开始</div>
           <h2>四步跑起你的个人大脑。</h2>
-          <p class="section-desc">前提：一台保持开机的 macOS 或 Linux 电脑、Node.js &ge; 24、已完成本机认证的 <span class="inline-code">agy</span>、<span class="inline-code">codex</span> 或 <span class="inline-code">pi</span> CLI，以及一个 Telegram 账号。</p>
+          <p class="section-desc">前提：一台保持开机的 macOS 或 Linux 电脑、Node.js &ge; 24、已完成本机认证的 <span class="inline-code">agy</span>、<span class="inline-code">claude</span>、<span class="inline-code">codex</span> 或 <span class="inline-code">pi</span> CLI，以及一个 Telegram 账号。</p>
         </div>
         <div class="steps-grid">
           <div class="step-card">
@@ -351,7 +352,7 @@
         <div class="quickstart-extra">
           <div class="quickstart-extra-copy">
             <h3>可选：一键接入 Paseo 桌面端（Agent 模式）</h3>
-            <p>自动把本机所有 <span class="inline-code">agy</span> / <span class="inline-code">codex</span> / <span class="inline-code">pi</span> 分身同步到 Paseo，并按需安装内置 <span class="inline-code">paseo-wanda-brain</span> 插件，双端共享同一颗大脑。</p>
+            <p>自动把本机所有 <span class="inline-code">agy</span> / <span class="inline-code">claude</span> / <span class="inline-code">codex</span> / <span class="inline-code">pi</span> 分身同步到 Paseo，并按需安装内置 <span class="inline-code">paseo-wanda-brain</span> 插件，双端共享同一颗大脑。</p>
           </div>
           <div class="code-block">
             <code>wanda paseo sync --all --install-plugin --reload</code>
@@ -378,7 +379,7 @@
           </details>
           <details class="faq-item">
             <summary>需要额外买各家大模型的 API Key 吗？<span class="faq-plus">+</span></summary>
-            <p>Wanda 不内置模型 SDK，而是直接调用你本机已经完成登录认证的原生 Agent CLI——Google Antigravity CLI（<span class="inline-code">agy</span>）、Codex CLI（<span class="inline-code">codex</span>）或 Pi Agent（<span class="inline-code">pi</span>），自然复用你现有的模型订阅或配置。</p>
+            <p>Wanda 不内置模型 SDK，而是直接调用你本机已经完成登录认证的原生 Agent CLI——Google Antigravity CLI（<span class="inline-code">agy</span>）、Claude Code（<span class="inline-code">claude</span>）、Codex CLI（<span class="inline-code">codex</span>）或 Pi Agent（<span class="inline-code">pi</span>），自然复用你现有的模型订阅或配置。</p>
           </details>
           <details class="faq-item">
             <summary>安全吗？Bot 会不会乱改我电脑上的文件或擅自修改大脑？<span class="faq-plus">+</span></summary>

@@ -40,7 +40,7 @@ Agent loop (agy / claude / codex / pi)  <--->  Personal Bot Hub (Wanda)  <--->  
 
 Telegram (Bot Mode)             <-- long polling -->  Wanda (~/.wanda)     <-- ACP / Claude JSONL / Codex NDJSON / Pi RPC -->  agy / claude / codex / pi
 Paseo (agy bots · Agent Mode)   <-- stdio ACP    -->  wanda acp-proxy      <-- stdio ACP                   -->  Official agy CLI
-Paseo (claude / codex / pi bots)         <-- hook plugin  -->  paseo-wanda-brain    <-- wanda CLI                   -->  Wanda (~/.wanda)
+Paseo (claude / codex / pi)     <-- hook plugin  -->  paseo-wanda-brain    <-- wanda CLI                   -->  Wanda (~/.wanda)
 ```
 
 - Top layer (Bot Mode & Agent Mode in their lanes): Telegram for mobile check-ins, proactive pushes, and parallel private threads (Bot Mode); Paseo for focused per-task desktop sessions (Agent Mode)—both sharing one brain.
@@ -131,7 +131,17 @@ Authenticate in Pi locally first. `PI_MODEL` optionally selects `provider/modelI
 
 Pi loads a thin, dependency-free approval/MCP extension via `-e`, preserving native extensions and `builtin:mcp`. All four backends share the same permission policy (`PERMISSION_POLICY=relaxed` by default, `strict` optional) and `/mode` (`default`/`accept-edits`/`auto`/`plan`). This is not an OS sandbox. See the [permission guide](./docs/permissions.md) and [backend reference](./docs/reference.md#local-agent-backends).
 
-For Claude Code, sign in locally with Pro/Max OAuth or configure API credentials or `apiKeyHelper`, then set `AGENT_BACKEND=claude`. Blank model and effort use CLI defaults. Use `/queue` instead of steering. Cron defaults to read-only; see [configuration and isolation limits](./docs/reference.md#claude-code).
+For Claude Code, sign in locally with Pro/Max OAuth (`claude auth login`) or configure API credentials / `apiKeyHelper`, then set these values for the bot:
+
+```dotenv
+AGENT_BACKEND=claude
+CLAUDE_BINARY=claude
+CLAUDE_MODEL=
+CLAUDE_EFFORT=
+CLAUDE_APPROVAL_MODE=default
+```
+
+Blank model and effort use CLI defaults. Use `/queue` instead of steering. Claude Cron defaults to read-only; see [configuration and isolation limits](./docs/reference.md#claude-code).
 
 For Codex, run `codex login` on the host, then set these values for the bot:
 

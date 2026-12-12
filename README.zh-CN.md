@@ -40,7 +40,7 @@ Agent loop (agy / claude / codex / pi)  <--->  Personal Bot 中枢 (Wanda)  <---
 
 Telegram（Bot 模式）          <-- 长轮询    --> Wanda（~/.wanda）    <-- ACP / Claude JSONL / Codex NDJSON / Pi RPC --> agy / claude / codex / pi
 Paseo（agy Bot · Agent 模式） <-- stdio ACP --> wanda acp-proxy      <-- stdio ACP                   --> 官方 agy CLI
-Paseo（claude / codex / pi Bot）       <-- 钩子插件  --> paseo-wanda-brain    <-- wanda CLI                   --> Wanda（~/.wanda）
+Paseo（claude / codex / pi）  <-- 钩子插件  --> paseo-wanda-brain    <-- wanda CLI                   --> Wanda（~/.wanda）
 ```
 
 - 上层不做 UI/UX（Bot 模式与 Agent 模式各归其位）：碎片交流、主动推送与多话题并行走 Telegram（Bot 模式），桌面端干重活按任务开独立 session 走 Paseo（Agent 模式），双端共享同一大脑。
@@ -131,7 +131,17 @@ PI_APPROVAL_MODE=default
 
 Pi 通过 `-e` 追加极薄零依赖审批/MCP 扩展，保留原扩展与 `builtin:mcp`。`agy`、`pi`、`claude` 与 `codex` 共享同一套权限策略（默认 `PERMISSION_POLICY=relaxed`，可选 `strict`）与 `/mode`（`default`/`accept-edits`/`auto`/`plan`），不是 OS 沙箱。详见[权限策略指南](./docs/permissions.zh-CN.md)与[后端参考](./docs/reference.zh-CN.md#本地-agent-后端)。
 
-使用 Claude Code 时，先在宿主机完成 Pro/Max OAuth 登录，或配置 API 凭据／`apiKeyHelper`，再设置 `AGENT_BACKEND=claude`。模型和推理档位留空时采用 CLI 默认值。运行中的任务不支持插话，请用 `/queue`。定时任务默认只读；参见[配置与隔离边界](./docs/reference.zh-CN.md#claude-code)。
+使用 Claude Code 时，先在宿主机完成 Pro/Max OAuth 登录（`claude auth login`），或配置 API 凭据／`apiKeyHelper`，再为该 Bot 设置：
+
+```dotenv
+AGENT_BACKEND=claude
+CLAUDE_BINARY=claude
+CLAUDE_MODEL=
+CLAUDE_EFFORT=
+CLAUDE_APPROVAL_MODE=default
+```
+
+模型和推理档位留空时采用 CLI 默认值。运行中的任务不支持插话，请用 `/queue`。Claude 定时任务默认只读；参见[配置与隔离边界](./docs/reference.zh-CN.md#claude-code)。
 
 使用 Codex 时，先在宿主机运行 `codex login`，再为该 Bot 设置：
 

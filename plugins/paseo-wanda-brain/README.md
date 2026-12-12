@@ -2,7 +2,7 @@
 
 English | [简体中文](./README.zh-CN.md) · [Full Paseo Guide](../../docs/paseo.md)
 
-A minimal server-only [Paseo](https://paseo.sh) hook plugin that attaches any Wanda bot's shared brain (`shared/USER.md`, `BOT.md`, `MEMORY.md`, topic memory, skills index, `KNOWLEDGE_ROOT` guidance, and `wanda-brain` stdio MCP server) to configured Paseo custom providers—especially Pi Agent (`extends: "pi"`) and Codex (`extends: "codex"`) or other non-ACP providers that cannot use `wanda acp-proxy`.
+A minimal server-only [Paseo](https://paseo.sh) hook plugin that attaches any Wanda bot's shared brain (`shared/USER.md`, `BOT.md`, `MEMORY.md`, topic memory, skills index, `KNOWLEDGE_ROOT` guidance, and `wanda-brain` stdio MCP server) to configured Paseo custom providers—especially Claude Code (`extends: "claude"`), Codex (`extends: "codex"`), and Pi Agent (`extends: "pi"`) or other non-ACP providers that cannot use `wanda acp-proxy`.
 
 ## How it works
 
@@ -95,7 +95,7 @@ paseo reload
 
 ## Security boundaries
 
-- Only provider IDs explicitly listed in `~/.wanda/paseo-providers.json` are touched; built-in `pi`, `codex`, `better-paseo-antigravity`, and all other providers are left untouched.
+- Only provider IDs explicitly listed in `~/.wanda/paseo-providers.json` are touched; built-in `pi`, `codex`, `claude`, `better-paseo-antigravity`, and all other providers are left untouched.
 - `~/.wanda/paseo-providers.json` is read with `O_NOFOLLOW | O_NONBLOCK`, single-link regular-file verification, and a 64 KiB cap; parse failures never echo file contents into logs.
 - All bot `.env`, memory, skill, path-isolation, redaction, and history-write boundaries are enforced by Wanda's own CLI (`brain-context` and `history append`).
 - Active agent bindings are frozen at `agent.open.before`; if `~/.wanda/paseo-providers.json` is re-bound mid-session, archiving is skipped rather than cross-writing to a different bot.
