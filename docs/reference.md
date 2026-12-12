@@ -22,7 +22,7 @@ This document holds the full behavioral specifications, security boundaries, env
 
 ## Local agent backends
 
-Each profile selects `AGENT_BACKEND=agy|pi`; agy remains the default. Pi requires a locally authenticated `pi >= 1.8.0`. Set `PI_BINARY` to a persistent absolute path for background services, optionally `PI_MODEL=provider/modelId` and `PI_THINKING=off|minimal|low|medium|high|xhigh|max` (empty keeps Pi defaults; levels depend on the model). See the [design and acceptance contract](./agent-backend-design.md) for full protocol details.
+Each profile selects `AGENT_BACKEND=agy|pi`; agy remains the default. Pi requires a locally authenticated `pi >= 1.8.0`. Set `PI_BINARY` to a persistent absolute path for background services, optionally `PI_MODEL=provider/modelId` and `PI_THINKING=off|minimal|low|medium|high|xhigh|max` (empty keeps Pi defaults; levels depend on the model).
 
 Pi uses one JSONL RPC process per session, with a bounded pool and failure isolation. Persistent sessions use `dirname(STATE_FILE)/pi-sessions`; isolated tasks use `--no-session`. `/sessions` reads bounded metadata without launching Pi; `/resume` requires an exact valid session ID and never silently creates a blank replacement. Session IDs are backend-bound. Changing a profile's backend does not convert its old sessions. The `wanda acp-proxy` entry remains agy-only, not a Pi-to-ACP adapter.
 
@@ -336,6 +336,8 @@ Defaults match the bot: `~/.wanda/workspace`, `~/.wanda/state/state.json`, allow
 
 ### One-command Paseo configuration sync (recommended)
 
+For the full walkthrough—including plugin installation options, manual JSON templates, and troubleshooting—see the dedicated [Paseo Integration & Plugin Setup Guide](./paseo.md).
+
 Instead of editing Paseo JSON files by hand, use `wanda paseo` to inspect or sync single or all Wanda bots automatically according to each bot's backend (`agy` or `pi`):
 
 ```sh
@@ -371,7 +373,7 @@ With `better-paseo-antigravity >= 0.12.0` (supporting any `better-paseo-antigrav
         "label": "Wanda · 共享大脑",
         "command": [
           "/Users/YOUR_USER/.local/bin/wanda",
-          "acp-proxy",
+          "-p", "default", "acp-proxy",
           "acp", "--disable-telemetry", "--process-per-session"
         ]
       },
@@ -486,7 +488,7 @@ One profile is one independent Node process, dotenv file, workspace, state direc
 - Named bots live at `<WANDA_HOME>/bots/<name>/{.env,workspace/,state/}`; `WANDA_HOME` defaults to `~/.wanda`. Cross-bot shared assets live at `<WANDA_HOME>/shared/{USER.md,skills/}`. If a legacy `<WANDA_HOME>/profiles/` directory is present, Wanda emits a non-destructive `[WARN]` listing detected names and migration steps without moving files or uninstalling legacy services.
 - Names match `^[a-z0-9][a-z0-9_-]{0,31}$`. Reserved: `default`, `all`, `app`, `bin`, `state`, `workspace`, `profiles`, `bots`, `shared`. These cannot be created or removed as named bots.
 - Selecting a missing named bot fails with a `wanda bot create <name>` hint (or targeted migration steps when a legacy `profiles/<name>` exists). Selection cannot be combined with explicit `--env-file` / `--env-file=` options before `--` (including in `acp-proxy`), service `--all` (including `gateway` / `service` aliases), or a service `--label` override. Brain subcommands retain their own `--all`: `wanda -p writing skills proposals --all` and `wanda -p writing review list --all` are valid. History terms after `--`, such as `wanda -p writing history search -- --env-file`, are literal; the proxy likewise preserves `--` and all following arguments for `agy` without treating them as Wanda options.
-- Routing covers services, `run`, `init`, `history`, `memory`, `review`, `skills`, and `acp-proxy`. `version` shows the selected bot and dotenv path. The proxy receives `WANDA_ENV_FILE`; global selectors never reach `agy`, and direct `WANDA_BOT` invocation of `acp-proxy` also uses `readProfileEnv` safety checks.
+- Routing covers services, `run`, `init`, `paseo`, `brain-context`, `history`, `memory`, `review`, `skills`, and `acp-proxy`. `version` shows the selected bot and dotenv path. The proxy receives `WANDA_ENV_FILE`; global selectors never reach `agy`, and direct `WANDA_BOT` invocation of `acp-proxy` also uses `readProfileEnv` safety checks.
 - `wanda mcp` rejects explicit `-p`/`-b`, ignores `WANDA_PROFILE`/`WANDA_BOT`, and never loads dotenv: only explicit brain environment is accepted. Bot lifecycle commands manage the whole installation, independent of environment selectors.
 
 | Profile | launchd label / log basename | systemd unit | Description |
@@ -516,7 +518,7 @@ Removal rejects default and symlink paths. Without `--yes` / `-y`, a TTY must co
 
 `doctor --all` appends `=== cross-profile checks ===`: duplicate nonempty Bot Tokens (SHA-256 comparisons, names only in output), overlapping canonical state directories, overlapping default workspaces, and duplicate service labels fail. Sensitive configuration is collected for output redaction; token values, fragments and digests are not printed. Shared `KNOWLEDGE_ROOT` is explicitly legal.
 
-`wanda update` operates on the shared runtime and all previously running profiles: it rejects explicit `-p` / `--profile` (including `--profile=<name>`), while ignoring ambient `WANDA_PROFILE` without loading that profile's dotenv. It snapshots installed profiles whose status succeeds before invoking `install.sh --update`. The installer replaces only the shared runtime, preserving root dotenv/state/workspace and the entire profiles tree. Unless `--no-restart` is set, only those previously running profiles restart sequentially. Stopped/uninstalled profiles stay untouched; partial restart failures are reported after remaining profiles are attempted, with a nonzero exit code. Legacy custom service labels are not automatically discovered. Restart interrupts active tasks in that profile; this is not zero-downtime handover.
+`wanda update` operates on the shared runtime and all previously running profiles: it rejects explicit `-p` / `--profile` (including `--profile=<name>`), while ignoring ambient `WANDA_PROFILE` without loading that profile's dotenv. It snapshots installed profiles whose status succeeds before invoking `install.sh --update`. The installer replaces only the shared runtime, preserving root dotenv/state/workspace, `bots/`, `shared/`, and any legacy `profiles/` tree. Unless `--no-restart` is set, only those previously running profiles restart sequentially. Stopped/uninstalled profiles stay untouched; partial restart failures are reported after remaining profiles are attempted, with a nonzero exit code. Legacy custom service labels are not automatically discovered. Restart interrupts active tasks in that profile; this is not zero-downtime handover.
 
 ### Step 2: knowledge subsets and operational resilience
 
@@ -536,7 +538,7 @@ Child-process cleanup compares `(pid, start_time)` before TERM/KILL, logging `pi
 - Cross-bot shared skills `<WANDA_HOME>/shared/skills/`: strict precedence `bot > shared > knowledge` with no fallthrough when a higher-precedence entry exists (even if incomplete or unsafe). Applies consistently across `/skills`, reads, cross-cwd index, read-only `audit` (checks shared tree integrity and skips per-bot `never_used`/`stale` findings), `doctor` checks, and per-skill filtered Pi mounting. Allowing `<WANDA_HOME>/shared` in `ALLOWED_CWD_ROOTS` suffices without exposing all of `~/.wanda`.
 - Dynamic bots roster: when 2+ configured bots exist, Wanda reads each bot's effective workspace `BOT.md` summary at session start into a compact read-only list (up to 20 bots / 2 KiB, marking `(current)`). Single-bot installs stay 0 bytes; removing a bot clears it immediately with no tombstones. Disable independently with `ROSTER_ENABLED=false`.
 
-Cross-Bot communication (Relay / Mailbox) remains a separate follow-up; Pi adaptation has its own [Step 1–2 contract](./agent-backend-design.md). See the [Step 2 contract](./multi-profile-step2-design.md).
+Cross-Bot communication (Relay / Mailbox) remains a separate follow-up in [TODO.md](../TODO.md).
 
 ## Keep It Running
 
@@ -558,7 +560,7 @@ wanda uninstall --dry-run
 wanda uninstall
 ```
 
-`install` writes and starts a user service (replacing/reloading the selected label on macOS); `start` and `stop` control an installed service; `update` refreshes `~/.wanda/app` in place while keeping `.env`, `state/`, `workspace/`, and `profiles/` untouched (and rolls restarts across profiles running before the update unless `--no-restart` is set); `uninstall` stops/removes the service while preserving `.env`, state, workspace and logs. Restart interrupts active bot tasks. Do not run two services for the same bot token.
+`install` writes and starts a user service (replacing/reloading the selected label on macOS); `start` and `stop` control an installed service; `update` refreshes `~/.wanda/app` in place while keeping `.env`, `state/`, `workspace/`, `bots/`, `shared/`, and any legacy `profiles/` untouched (and rolls restarts across profiles running before the update unless `--no-restart` is set); `uninstall` stops/removes the service while preserving `.env`, state, workspace and logs. Restart interrupts active bot tasks. Do not run two services for the same bot token.
 
 - macOS defaults: label `com.wanda.service`, configuration `~/Library/LaunchAgents/<label>.plist`, logs `~/Library/Logs/<label>.log`. Run in the logged-in desktop user's GUI session.
 - Linux defaults: unit `wanda.service`, configuration `~/.config/systemd/user/<unit>`. Uses `systemctl --user` and `journalctl --user`, not system-wide services; a running user manager/session bus is required. Continued operation after logout may require an administrator to enable lingering for your user; the CLI does not change that policy.

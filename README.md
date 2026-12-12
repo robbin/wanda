@@ -9,6 +9,7 @@
   </p>
   <p>
     <a href="./PHILOSOPHY.md">Design Philosophy</a> ·
+    <a href="./docs/paseo.md">Paseo Setup</a> ·
     <a href="./docs/memory-architecture.md">Memory Architecture</a> ·
     <a href="./docs/usage-guide.md">Usage Guide</a> ·
     <a href="./TODO.md">Roadmap</a> ·
@@ -31,8 +32,9 @@ Wanda does not spend energy building UI/UX or reinventing an agent loop. It sits
 ```text
 Agent loop (agy / pi)  <--->  Personal Bot Hub (Wanda)  <--->  UI / Entry (Telegram / Paseo)
 
-Telegram (Phone / Desktop)  <-- long polling -->  Wanda (~/.wanda)  <-- ACP / Pi RPC -->  agy / pi
-Paseo / other ACP hosts     <-- stdio        -->  wanda acp-proxy   <-- stdio ACP -->  Official agy CLI
+Telegram (Phone / Desktop)  <-- long polling -->  Wanda (~/.wanda)     <-- ACP / Pi RPC -->  agy / pi
+Paseo (agy bots)            <-- stdio ACP    -->  wanda acp-proxy      <-- stdio ACP    -->  Official agy CLI
+Paseo (pi / non-ACP bots)   <-- hook plugin  -->  paseo-wanda-brain    <-- wanda CLI    -->  Wanda (~/.wanda)
 ```
 
 - Top layer (Telegram + Paseo): mobile check-ins, proactive pushes, and long threads on Telegram; focused per-task desktop sessions on Paseo—both sharing one brain.
@@ -59,7 +61,7 @@ Read [PHILOSOPHY.md](./PHILOSOPHY.md) for the full design philosophy, compoundin
 - Layered long-term memory & history recall: three-tier progressive disclosure across shared `shared/USER.md`, frozen `BOT.md` + 16 KiB `MEMORY.md`, and on-demand `memory/<topic>.md` notes with atomic pre-write backups; redacted monthly `history/YYYY-MM.jsonl`, thin stdio MCP (`wanda-brain`), local `/history` search, and topic-aware anti-entropy `/review` proposals with one-tap approval. ([Architecture](./docs/memory-architecture.md) · [Details](./docs/reference.md#long-term-memory-and-local-history))
 - Self-evolving skill lifecycle: proposal-first Bot skills under `.agents/skills/`, supporting `scripts/` and `references/`, usage telemetry, read-only `/skills audit`, post-turn nudges, and content-addressed snapshot rollback. ([Details](./docs/reference.md#skill-manager))
 - Resilient Cron & Heartbeat: isolated temporary-session schedules, digest-bound approval, decoupled delivery retry, per-job KV state, deterministic `preflight` scripts, `contextFrom` chaining, incident deduplication, quota backoff, and reply-to-broadcast continuity. ([Details](./docs/reference.md#scheduled-tasks-and-heartbeat))
-- Paseo / ACP shared brain: one-command `wanda paseo sync --all` integration—`agy` bots run via `wanda acp-proxy` (automatically using named `better-paseo-antigravity` slots when installed, or generic ACP otherwise), while Pi Agent and other non-`agy` bots share the single bundled [`plugins/paseo-wanda-brain`](./plugins/paseo-wanda-brain/README.md) hook plugin so desktop and Telegram sessions share `BOT.md`, `MEMORY.md`, skills, and history without Telegram credentials. ([Details](./docs/reference.md#paseo--generic-acp-shared-brain-proxy) · [Templates](./templates/paseo/paseo.config.providers.example.json))
+- Paseo / ACP shared brain: one-command `wanda paseo sync --all --install-plugin --reload` integration—`agy` bots run via `wanda acp-proxy` (automatically using named `better-paseo-antigravity` slots when installed, or generic ACP otherwise), while Pi Agent and future non-ACP bots share the single bundled [`paseo-wanda-brain`](./plugins/paseo-wanda-brain/README.md) hook plugin so desktop and Telegram sessions share `BOT.md`, `MEMORY.md`, skills, and history without Telegram credentials. ([Paseo Setup Guide](./docs/paseo.md) · [Templates](./templates/paseo/paseo.config.providers.example.json))
 
 ## Quick Start
 
@@ -120,7 +122,7 @@ PI_APPROVAL_MODE=default
 
 Authenticate in Pi locally first. `PI_MODEL` optionally selects `provider/modelId`; `PI_THINKING` accepts `off|minimal|low|medium|high|xhigh|max` (empty uses Pi defaults). `/model` selects Pi providers/models; `/provider` explains this instead of offering Gemini fallback. `/status` identifies the backend. Pi sessions are stored under `dirname(STATE_FILE)/pi-sessions`, never mixed with agy sessions.
 
-Pi loads a thin, dependency-free approval/MCP extension via `-e`, preserving native extensions and `builtin:mcp`. Both `agy` and `pi` share the same permission policy (`PERMISSION_POLICY=relaxed` by default: ordinary reads/writes, all `git`/dev commands, `wanda-brain` tools, and external MCP tools auto-approve, while high-risk redlines require once-only confirmation; `strict` optional), with `/mode` switching `default`/`accept-edits`/`auto`/`plan`. Unattended Cron Pi tasks map `full` to `auto`; every non-auto mode denies all tools, including reads. This is not an OS sandbox. See the [permission guide](./docs/permissions.md), [backend reference](./docs/reference.md#local-agent-backends), and the [design contract](./docs/agent-backend-design.md).
+Pi loads a thin, dependency-free approval/MCP extension via `-e`, preserving native extensions and `builtin:mcp`. Both `agy` and `pi` share the same permission policy (`PERMISSION_POLICY=relaxed` by default, `strict` optional) and `/mode` (`default`/`accept-edits`/`auto`/`plan`). This is not an OS sandbox. See the [permission guide](./docs/permissions.md) and [backend reference](./docs/reference.md#local-agent-backends).
 
 ### 4. Verify and Start
 
@@ -156,7 +158,7 @@ wanda -p writing acp-proxy acp      # Desktop sessions share this bot's brain
 
 Processes under the same OS user are not filesystem sandboxes. Profiles can share `KNOWLEDGE_ROOT` and select knowledge skills with `KNOWLEDGE_SKILLS`: empty preserves all existing behavior; `NONE` hides knowledge skills only; a comma-separated allowlist selects up to 50 names. Bot-private skills remain available. Use `BOT.md` and `knowledge_search scope` for role focus, not `DOMAIN_PATHS`.
 
-`wanda doctor --all --quiet-if-clean` prints only `[[NO_NOTIFY]]` when entirely healthy (also supported for a single profile). Three fatal failures within five minutes open a persistent restart circuit; inspect `doctor` / `logs`, then use `start`, `restart`, `install`, or foreground `run` to reset it. Process fingerprints guard against PID reuse. Existing service installations need `wanda [-p <name>] install` to adopt the updated restart policy. See [multi-profile reference](./docs/reference.md#multi-profile) and the [Step 2 contract](./docs/multi-profile-step2-design.md).
+`wanda doctor --all --quiet-if-clean` prints only `[[NO_NOTIFY]]` when healthy. Three fatal failures within five minutes open a persistent restart circuit; inspect `doctor` / `logs`, then use `start`, `restart`, `install`, or foreground `run` to reset it. See the [multi-profile reference](./docs/reference.md#multi-profile).
 
 ### Development from Source
 
@@ -206,10 +208,12 @@ Idle session processes automatically hibernate after `SESSION_IDLE_TIMEOUT_MINUT
 # Service management (launchd / systemd --user)
 wanda doctor | install | status | start | stop | restart | logs -n 50 | update | uninstall
 
-# Shared brain & automation utilities
+# Shared brain, Paseo & automation utilities
+wanda paseo status|sync|unlink [--all] [--install-plugin] [--reload]
 wanda acp-proxy acp --disable-telemetry --process-per-session
-wanda history search|scroll|sessions ...
-wanda memory read|write ...
+wanda brain-context [--cwd <path>] [--json]
+wanda history search|scroll|sessions|append ...
+wanda memory read|write|topics|backups|restore ...
 wanda review run|list|show|approve|reject ...
 wanda skills propose|proposals|show|approve|reject|history|rollback|audit ...
 wanda mcp
@@ -222,15 +226,13 @@ Full environment variables, service options, and migration steps from `agy-teleg
 | Document | Purpose |
 | --- | --- |
 | [PHILOSOPHY.md](./PHILOSOPHY.md) | Product philosophy, three-layer boundaries, and engineering tenets |
+| [docs/paseo.md](./docs/paseo.md) | One-command Paseo provider sync (`agy` + `pi`) and `paseo-wanda-brain` plugin setup |
+| [docs/memory-architecture.md](./docs/memory-architecture.md) | Three-tier progressive disclosure memory (`USER.md` / `MEMORY.md` / `memory/<topic>.md`) and atomic backups |
 | [docs/usage-guide.md](./docs/usage-guide.md) | When to use raw agent CLIs vs. Wanda, plus daily asset-compounding habits |
 | [docs/permissions.md](./docs/permissions.md) | Permission policies (`relaxed`/`strict`), `/mode` levels, high-risk redlines, and circuit breakers |
 | [docs/reference.md](./docs/reference.md) | Complete feature specs, environment variables, ACP proxy, and service ops |
 | [TODO.md](./TODO.md) | Upcoming P0 / P1 / P2 roadmap, backlog, and non-goals |
-| [docs/DONE.md](./docs/DONE.md) | Archive of delivered milestones (P0–P4) |
-| [docs/agent-backend-design.md](./docs/agent-backend-design.md) | agy/Pi Step 1–2 contract, approvals, MCP, review and usage |
-| [docs/multi-profile-design.md](./docs/multi-profile-design.md) | Multi-profile Step 1 layout, CLI, service isolation and acceptance contract |
-| [docs/memory-design.md](./docs/memory-design.md) | Detailed design for memory governance, history schema v2, and review flow |
-| [docs/knowledge-workspace-design.md](./docs/knowledge-workspace-design.md) | Optional knowledge workspace binding (`KNOWLEDGE_ROOT`), asset boundaries, and multi-profile domain mounting |
+| [docs/DONE.md](./docs/DONE.md) | Archive of delivered milestones |
 
 ## Security & Development
 

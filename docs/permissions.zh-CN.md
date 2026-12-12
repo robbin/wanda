@@ -21,7 +21,7 @@ Wanda 把权限分成两个职责清晰的控制面，同时覆盖 `agy` 和 `pi
 决定这个 Bot 分身的长期性格，配置一次即可，日常不需要改：
 
 - `relaxed`（默认，便利优先）：常规读写、普通命令与外部 MCP 全部静默放行，只守高危红线。
-- `strict`（保守审批）：只自动放行非凭据只读和 `wanda-brain` 三个只读工具，其余写文件、执行命令、`memory_write` 与外部 MCP 均弹窗确认。
+- `strict`（保守审批）：只自动放行非凭据只读和 `wanda-brain` 只读工具，其余写文件、执行命令、`memory_write`、`knowledge_capture` 与外部 MCP 均弹窗确认。
 
 ### 2. 会话级模式（Telegram 中的 `/mode`，共 4 档）
 

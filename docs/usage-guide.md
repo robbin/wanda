@@ -1,6 +1,6 @@
 # Wanda Usage Boundaries & Daily Workflow Guide
 
-English | [简体中文](./usage-guide.zh-CN.md) · [Back to README](../README.md) · [Memory Architecture](./memory-architecture.md) · [Philosophy](../PHILOSOPHY.md) · [Roadmap](../TODO.md)
+English | [简体中文](./usage-guide.zh-CN.md) · [Back to README](../README.md) · [Paseo Setup](./paseo.md) · [Memory Architecture](./memory-architecture.md) · [Philosophy](../PHILOSOPHY.md) · [Roadmap](../TODO.md)
 
 ## Core Principle: Decide by Asset Compounding and Context Purity
 
@@ -26,7 +26,7 @@ Examples: running `pi -p` or `agy -p` across dozens of documents for extraction,
 
 ## Everything Else: Default to Wanda (~70%–80%)
 
-Outside those three cases, default to Wanda (Telegram on mobile, or Paseo via `wanda acp-proxy` on desktop) so every session compounds your personal data asset:
+Outside those three cases, default to Wanda (Telegram on mobile, or Paseo via `wanda paseo`—using `wanda acp-proxy` for `agy` bots and `paseo-wanda-brain` for `pi` bots—on desktop; see [Paseo Setup Guide](./paseo.md)) so every session compounds your personal data asset:
 
 - Daily thinking, idea exploration, decision-making, planning, and information triage;
 - Cross-project coordination and work that benefits from knowing your personal habits and history;
@@ -61,7 +61,7 @@ While chats are archived automatically into `history/YYYY-MM.jsonl`, turning raw
 ### 3. Quick Capture & Structural Gardening for Mounted Knowledge Vaults
 
 - With `KNOWLEDGE_ROOT` configured, any session can inspect vault layout, search notes, and check backlinks across working directories via `knowledge_overview`, `knowledge_search`, and `knowledge_links`; on mobile, `/note` saves quick captures directly to the inbox at zero token cost (alongside `knowledge_capture`).
-- Add an optional weekly `heartbeat: true` Cron job calling `knowledge_health` (see the [full reference](./reference.md#scheduled-tasks-and-proactive-outreach)) to stay silent with `[[NO_NOTIFY]]` when clean and notify only when broken links, malformed frontmatter, or sync conflicts appear.
+- Add an optional weekly `heartbeat: true` Cron job calling `knowledge_health` (see the [full reference](./reference.md#scheduled-tasks-and-heartbeat)) to stay silent with `[[NO_NOTIFY]]` when clean and notify only when broken links, malformed frontmatter, or sync conflicts appear.
 - If you have not built your own task planning, contact management, inbox-triage / conversation-save, or calm decompression workflows yet, opt-in starter skill templates are provided under `templates/skills/` (`knowledge-tasks`, `knowledge-contacts`, `knowledge-inbox-triage`, `relax`); they are never auto-injected and defer to your vault's `AGENTS.md` and existing skills.
 
 ## Recommended Daily Loop

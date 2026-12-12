@@ -21,7 +21,7 @@ Wanda separates long-lived profile posture from per-session execution mode acros
 Sets the profile's baseline behavior once:
 
 - `relaxed` (default, convenience-first): silently allows ordinary reads/writes, regular shell commands, `wanda-brain` tools, and external MCP tools; prompts only on high-risk redlines.
-- `strict` (conservative): auto-allows only non-credential reads and the three read-only `wanda-brain` tools; prompts on writes, shell commands, `memory_write`, and external MCP tools.
+- `strict` (conservative): auto-allows only non-credential reads and read-only `wanda-brain` tools; prompts on writes, shell commands, `memory_write`, `knowledge_capture`, and external MCP tools.
 
 ### 2. Session Mode (`/mode` in Telegram, 4 levels)
 

@@ -9,6 +9,7 @@
   </p>
   <p>
     <a href="./PHILOSOPHY.zh-CN.md">产品设计哲学</a> ·
+    <a href="./docs/paseo.zh-CN.md">Paseo 接入指南</a> ·
     <a href="./docs/memory-architecture.zh-CN.md">记忆架构指南</a> ·
     <a href="./docs/usage-guide.zh-CN.md">日常工作流指南</a> ·
     <a href="./TODO.zh-CN.md">演进路线</a> ·
@@ -31,8 +32,9 @@ Wanda 不把精力浪费在做 UI/UX 上，也不重复造 Agent loop，只守�
 ```text
 Agent loop (agy / pi)  <--->  Personal Bot 中枢 (Wanda)  <--->  交互入口 (Telegram / Paseo)
 
-Telegram（手机 / 桌面端） <-- 长轮询 --> Wanda（~/.wanda） <-- ACP / Pi RPC --> agy / pi
-Paseo / 其他 ACP 宿主     <-- stdio  --> wanda acp-proxy   <-- stdio ACP --> 官方 agy CLI
+Telegram（手机 / 桌面端） <-- 长轮询    --> Wanda（~/.wanda）    <-- ACP / Pi RPC --> agy / pi
+Paseo（agy Bot）          <-- stdio ACP --> wanda acp-proxy      <-- stdio ACP    --> 官方 agy CLI
+Paseo（pi 等非 ACP Bot）  <-- 钩子插件  --> paseo-wanda-brain    <-- wanda CLI    --> Wanda（~/.wanda）
 ```
 
 - 上层不做 UI/UX：手机端日常触达、碎片交流与长会话走 Telegram，桌面端干重活按任务开独立 session 走 Paseo，双端共享同一大脑。
@@ -59,7 +61,7 @@ Paseo / 其他 ACP 宿主     <-- stdio  --> wanda acp-proxy   <-- stdio ACP -->
 - 分层长期记忆与历史检索：跨 `shared/USER.md`、首轮冻结 `BOT.md` 与 16 KiB `MEMORY.md`、按需加载 `memory/<topic>.md` 的三级渐进加载与改前原子轻备份；月度脱敏归档 `history/YYYY-MM.jsonl`、极薄本地 stdio MCP（`wanda-brain`）、本地 `/history` 检索，以及支持主题分流、零模型过期清理与一键审批的防熵增 `/review`。（[记忆架构](./docs/memory-architecture.zh-CN.md) · [查看细则](./docs/reference.zh-CN.md#长期记忆与本地历史检索)）
 - 技能自进化闭环：`.agents/skills/` 提案先行与摘要绑定审批、配套 `scripts/` 与 `references/` 联动、使用遥测、本地只读 `/skills audit`、回合后轻提醒及内容寻址快照回滚账本。（[查看细则](./docs/reference.zh-CN.md#技能自维护skill-manager)）
 - 高韧性定时任务与 Heartbeat：临时隔离会话执行、64 位摘要审阅授权、执行与投递解耦、每任务持久 KV、确定性 `preflight` 零成本过滤、`contextFrom` 串联、故障签名去重、配额退避与播报回复续聊。（[查看细则](./docs/reference.zh-CN.md#定时任务与主动触达cron--heartbeat)）
-- Paseo / ACP 共享大脑：`wanda paseo sync --all` 一键接入桌面端——`agy` Bot 走 `wanda acp-proxy`（装有 `better-paseo-antigravity` 时自动启用命名加固槽位，未装时自动降级原生 ACP），Pi Agent 等非 `agy` Bot 统一复用内置钩子插件 [`plugins/paseo-wanda-brain`](./plugins/paseo-wanda-brain/README.md)，与手机 Telegram 无缝共享记忆、技能与历史且不接触 Telegram 凭据。（[查看细则](./docs/reference.zh-CN.md#paseo--通用-acp-共享大脑代理) · [配置模板](./templates/paseo/paseo.config.providers.example.json)）
+- Paseo / ACP 共享大脑：`wanda paseo sync --all --install-plugin --reload` 一键接入桌面端——`agy` Bot 走 `wanda acp-proxy`（装有 `better-paseo-antigravity` 时自动启用命名加固槽位，未装时自动降级原生 ACP），Pi Agent 及后续非 ACP 后端统一复用内置钩子插件 [`paseo-wanda-brain`](./plugins/paseo-wanda-brain/README.zh-CN.md)，与手机 Telegram 无缝共享记忆、技能与历史且不接触 Telegram 凭据。（[Paseo 接入指南](./docs/paseo.zh-CN.md) · [配置模板](./templates/paseo/paseo.config.providers.example.json)）
 
 ## 快速开始
 
@@ -120,7 +122,7 @@ PI_APPROVAL_MODE=default
 
 先在本机 Pi 完成认证。`PI_MODEL` 可填 `provider/modelId`；`PI_THINKING` 支持 `off|minimal|low|medium|high|xhigh|max`，留空使用 Pi 默认值。`/model` 选择 Pi provider/model；`/provider` 提供此提示，不提供 Gemini 回退；`/status` 标明后端。Pi 会话位于 `dirname(STATE_FILE)/pi-sessions`，不与 agy 会话混用。
 
-Pi 通过 `-e` 追加极薄零依赖审批/MCP 扩展，保留原扩展与 `builtin:mcp`。`agy` 与 `pi` 共享同一套权限策略（默认 `PERMISSION_POLICY=relaxed`，常规读写、全部 `git`/开发命令、`wanda-brain` 读写与外部 MCP 自动放行，仅对高危红线弹单次确认；可选 `strict`），日常通过 `/mode` 在 `default`/`accept-edits`/`auto`/`plan` 间切换。无人值守 Cron Pi 任务的 `full` 映射 `auto`，非 auto 全部拒绝，包含读取。这不是 OS 沙箱。详见[权限策略指南](./docs/permissions.zh-CN.md)、[后端参考](./docs/reference.zh-CN.md#本地-agent-后端)与[设计契约](./docs/agent-backend-design.md)。
+Pi 通过 `-e` 追加极薄零依赖审批/MCP 扩展，保留原扩展与 `builtin:mcp`。`agy` 与 `pi` 共享同一套权限策略（默认 `PERMISSION_POLICY=relaxed`，可选 `strict`）与 `/mode`（`default`/`accept-edits`/`auto`/`plan`），不是 OS 沙箱。详见[权限策略指南](./docs/permissions.zh-CN.md)与[后端参考](./docs/reference.zh-CN.md#本地-agent-后端)。
 
 ### 4. 自检与启动
 
@@ -156,7 +158,7 @@ wanda -p writing acp-proxy acp      # 桌面会话共享该 Bot 的大脑
 
 同一 OS 用户下的进程不是文件系统沙箱。允许共享 `KNOWLEDGE_ROOT`，并用 `KNOWLEDGE_SKILLS` 选择知识库技能：留空完全沿用原行为，`NONE` 只隐藏知识库技能，逗号分隔白名单最多 50 项；Bot 私有技能不受影响。角色关注目录由 `BOT.md` 与 `knowledge_search scope` 软约定，不新增 `DOMAIN_PATHS`。
 
-`wanda doctor --all --quiet-if-clean` 全部健康时仅输出 `[[NO_NOTIFY]]`，单 profile 同样支持。5 分钟内累计 3 次致命异常会持久熔断自动恢复；先检查 `doctor` / `logs`，再用 `start`、`restart`、`install` 或前台 `run` 重置。进程指纹防止 PID 复用误杀。已有服务需执行 `wanda [-p <name>] install` 才能更新服务重启策略。详见[多 profile 参考](./docs/reference.zh-CN.md#multi-profile-多角色部署)与 [Step 2 契约](./docs/multi-profile-step2-design.md)。
+`wanda doctor --all --quiet-if-clean` 全部健康时仅输出 `[[NO_NOTIFY]]`。5 分钟内累计 3 次致命异常会持久熔断自动恢复；先检查 `doctor` / `logs`，再用 `start`、`restart`、`install` 或前台 `run` 重置。详见[多 profile 参考](./docs/reference.zh-CN.md#multi-profile-多角色部署)。
 
 ### 从源码开发运行
 
@@ -206,10 +208,12 @@ pnpm build && pnpm start    # 调试可直接 pnpm dev
 # 后台服务运维（launchd / systemd --user）
 wanda doctor | install | status | start | stop | restart | logs -n 50 | update | uninstall
 
-# 共享大脑与自动化工具
+# 共享大脑、Paseo 与自动化工具
+wanda paseo status|sync|unlink [--all] [--install-plugin] [--reload]
 wanda acp-proxy acp --disable-telemetry --process-per-session
-wanda history search|scroll|sessions ...
-wanda memory read|write ...
+wanda brain-context [--cwd <path>] [--json]
+wanda history search|scroll|sessions|append ...
+wanda memory read|write|topics|backups|restore ...
 wanda review run|list|show|approve|reject ...
 wanda skills propose|proposals|show|approve|reject|history|rollback|audit ...
 wanda mcp
@@ -222,15 +226,13 @@ wanda mcp
 | 文档 | 内容说明 |
 | --- | --- |
 | [PHILOSOPHY.zh-CN.md](./PHILOSOPHY.zh-CN.md) | 产品设计哲学、三层边界与工程铁律 |
+| [docs/paseo.zh-CN.md](./docs/paseo.zh-CN.md) | Paseo 多 Bot 一键接入（`agy` + `pi`）与 `paseo-wanda-brain` 插件安装指南 |
+| [docs/memory-architecture.zh-CN.md](./docs/memory-architecture.zh-CN.md) | 三级渐进加载长期记忆（`USER.md` / `MEMORY.md` / `memory/<topic>.md`）与改前原子轻备份 |
 | [docs/usage-guide.zh-CN.md](./docs/usage-guide.zh-CN.md) | 裸用 Agent CLI 与 Wanda 的使用边界及日常资产沉淀节奏 |
 | [docs/permissions.zh-CN.md](./docs/permissions.zh-CN.md) | 权限策略（`relaxed`/`strict`）、`/mode` 模式、高危红线与熔断说明 |
 | [docs/reference.zh-CN.md](./docs/reference.zh-CN.md) | 全部功能规格、环境变量表、ACP 代理与后台运维细则 |
 | [TODO.zh-CN.md](./TODO.zh-CN.md) | 接下来要实现的 P0 / P1 / P2 演进路线、远期观察与边界 |
-| [docs/DONE.zh-CN.md](./docs/DONE.zh-CN.md) | 已完成交付的历史里程碑归档（P0–P4） |
-| [docs/agent-backend-design.md](./docs/agent-backend-design.md) | agy/Pi Step 1–2 契约、审批、MCP、复盘与用量 |
-| [docs/multi-profile-design.md](./docs/multi-profile-design.md) | Multi-profile Step 1 目录、CLI、服务隔离与验收契约 |
-| [docs/memory-design.md](./docs/memory-design.md) | 记忆治理、历史 schema v2 与增量复盘详细设计 |
-| [docs/knowledge-workspace-design.md](./docs/knowledge-workspace-design.md) | 可选个人知识库绑定（`KNOWLEDGE_ROOT`）、资产分工与多角色子域挂载设计 |
+| [docs/DONE.zh-CN.md](./docs/DONE.zh-CN.md) | 已完成交付的历史里程碑归档 |
 
 ## 安全边界与开发测试
 

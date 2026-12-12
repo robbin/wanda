@@ -1,6 +1,6 @@
 # Wanda 使用边界与日常工作流指南
 
-[English](./usage-guide.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [记忆架构指南](./memory-architecture.zh-CN.md) · [产品设计哲学](../PHILOSOPHY.zh-CN.md) · [演进路线](../TODO.zh-CN.md)
+[English](./usage-guide.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [Paseo 接入指南](./paseo.zh-CN.md) · [记忆架构指南](./memory-architecture.zh-CN.md) · [产品设计哲学](../PHILOSOPHY.zh-CN.md) · [演进路线](../TODO.zh-CN.md)
 
 ## 核心原则：按“资产复利”和“上下文纯度”划分入口
 
@@ -26,7 +26,7 @@
 
 ## 除此之外：默认一律走 Wanda（约 70%–80%）
 
-只要不属于上面三类场景，并且符合“值得长期积累、越用越懂你”的特征，就应该默认通过 Wanda 完成（手机端用 Telegram，桌面端在 Paseo 中使用 `wanda acp-proxy` 共享大脑）：
+只要不属于上面三类场景，并且符合“值得长期积累、越用越懂你”的特征，就应该默认通过 Wanda 完成（手机端用 Telegram，桌面端通过 `wanda paseo` 接入 Paseo——`agy` Bot 走 `wanda acp-proxy`，`pi` Bot 走 `paseo-wanda-brain`，详见 [Paseo 接入指南](./paseo.zh-CN.md)）：
 
 - 日常沟通、灵感捕捉、思考推演、方案决策与信息整理；
 - 跨项目统筹、需要依赖你个人偏好和长期背景的工作；
@@ -63,7 +63,7 @@
 ### 3. 挂载知识库后的日常速记与结构体检
 
 - 配置 `KNOWLEDGE_ROOT` 后，无需切 `cwd` 即可在任意会话用 `knowledge_overview`、`knowledge_search`、`knowledge_links` 查阅目录与双向链接；手机端随手灵感可直接发 `/note`（零 Token 本地直写收件箱）或让 Agent 调用 `knowledge_capture`。
-- 可在 `schedules.json` 配一条每周只读巡检任务调用 `knowledge_health` 并开启 `heartbeat: true`（详见 [完整参考手册](./reference.zh-CN.md#定时任务与主动触达)），无断链、损坏 frontmatter 或同步冲突时返回 `[[NO_NOTIFY]]` 保持静默，有异常才推送摘要。
+- 可在 `schedules.json` 配一条每周只读巡检任务调用 `knowledge_health` 并开启 `heartbeat: true`（详见 [完整参考手册](./reference.zh-CN.md#定时任务与主动触达cron--heartbeat)），无断链、损坏 frontmatter 或同步冲突时返回 `[[NO_NOTIFY]]` 保持静默，有异常才推送摘要。
 - 若尚未建立自己的待办规划、联系人管理、收件箱整理与对话存档，或日常倾听减压工作流，可按需从仓库 `templates/skills/` 选用 `knowledge-tasks`、`knowledge-contacts`、`knowledge-inbox-triage`、`relax` 四份模板（默认不自动注入，避免与已有知识库技能冲突）。
 
 ## 推荐的日常闭环节奏

@@ -72,7 +72,7 @@
 
 ## P2：多场景扩展
 
-- [x] 记忆管理与历史检索升级（Phase 1–4 已完成；可选 Phase 5 已移入远期观察，详见 [memory-design.md](./memory-design.md)）
+- [x] 记忆管理与历史检索升级（Phase 1–4 已完成；可选 Phase 5 已移入远期观察，详见 [记忆架构指南](./memory-architecture.zh-CN.md)）
   - [x] Phase 1：Prompt 纪律升级（陈述句事实、三层保质期路由、临时故障断言边界、主动先查历史）、`AcpProxy` 补齐 `session/resume` 跟踪，以及 `history/YYYY-MM.jsonl` schema v2（稳定事件 ID、受信 `origin` 分类、协作式追加与残缺尾部诊断边界）。
   - [x] Phase 2：共用只读历史检索核心（四形态查询、稳定锚点滚动、消息时间窗、分桶 `scheduled` 降权）、`wanda history` CLI 与极薄只读 `wanda mcp`（含 `agy` 实机挂载门槛验证）。
   - [x] Phase 3：单一自由格式 `MEMORY.md` 协作式写入保护（`version` hash 乐观并发检查、精确唯一修改、16 KiB UTF-8 字节预算、原子替换、辅助安全扫描与单会话失败熔断）。
@@ -110,7 +110,7 @@
   - [x] 技能修订防退化与脚本风险扩展：原位更新旧正文 ≥120 字符缩水超 25% 或 ≥20 非 ASCII 字符缩水超 25% 触发非阻断防退化预警；配套脚本扫描新增 `sensitive_path`（敏感凭据路径）与 `core_config_write`（核心配置写入）提示，保持旧 pending 提案摘要兼容。
   - [x] `/review` 事实引用核验与 Telegram 详情审批收紧：本地核验拟写入的 URL、路径与有意义数字／版本／日期并标注未在输入与原记忆中找到的条目（最多 6 项），原记忆 ≥200 字节且净删减超 20% 触发大比例删除预警；Telegram 单条待审提案直接展示完整 diff 卡片，多条列表移除盲目「全部批准」按钮并拒绝伪造批量批准回调（底层／CLI 批量批准接口保留）。
   - [x] 双语文档承诺口径校准：同步更新 `PHILOSOPHY`、`README` 与 `docs/reference` 中英文版本，明确历史归档范围、交互 `memory_write` 与离线 `/review` 的审批分工、同 OS 用户下进程隔离边界与自动复盘纵深防护口径。
-- [x] 可选个人知识库绑定（`KNOWLEDGE_ROOT` 第一阶段，详见 [knowledge-workspace-design.md](./knowledge-workspace-design.md)）
+- [x] 可选个人知识库绑定（`KNOWLEDGE_ROOT` 第一阶段）
   - [x] 配置与完全向下兼容：新增可选环境变量 `KNOWLEDGE_ROOT`（留空时 100% 沿用 `DEFAULT_CWD`，首轮字节零变化）；校验目录存在性、白名单、状态与敏感路径隔离、同目录归一化且绝不自动建目录，`wanda doctor` 同步校验。
   - [x] Bot 层外挂与 `/cwd reset`：新聊天、`/topic new` 与未指定 `job.cwd` 的 Cron 任务默认工作目录继续保持在 `DEFAULT_CWD`（避免日常杂活污染 Obsidian／Syncthing 知识库），`/cwd reset` 重置回 `DEFAULT_CWD` 并在 `/cwd`、`/status` 分别展示 `默认目录` 与 `知识库目录`；Bot 运行资产（`BOT.md`、`MEMORY.md`、`history/`、`schedules.json`）仍留在私有大脑目录。
   - [x] 双层技能只读协同、直达斜杠命令与 Paseo 去重：Telegram `/skills`、`/skills <name>`、`/skills use`、遥测统计、`/skills audit` 及跨目录技能索引统一覆盖 Bot 私有技能与 `<KNOWLEDGE_ROOT>/.agents/skills/`（同名以 Bot 优先、跳过 `_shared` 等辅助目录）；符合规则的技能自动注册进 Telegram `/` 补全菜单（`-` 映射为 `_`），支持直接 `/<技能名> [任务]` 一键调用并在引用回复时自动附带原消息上下文；Paseo `acp-proxy` 保留宿主 `cwd`，在知识库内不重复注入知识库技能，跨目录时按需提供索引；提案写入与回滚账本保持严格限定在 Bot 私有目录。
@@ -120,18 +120,18 @@
 
 ## P4：通用多角色底座与可插拔 Agent 后端
 
-- [x] Multi-profile Step 1 基础架构（一 profile 一独立 Node 进程；[设计与验收契约](./multi-profile-design.md)）
+- [x] Multi-profile Step 1 基础架构（一 profile 一独立 Node 进程）
   - [x] 共享 `~/.wanda/app`，默认 profile 保持根级 `.env`、`state/`、`workspace/`；命名 profile 位于 `profiles/<name>/`，新目录 `0700`、`.env` `0600`，名称与保留名校验、符号链接拒绝和 `O_NOFOLLOW` 写入，不覆盖既有 profile。
   - [x] 独立 `launchd` / `systemd --user` 服务与日志、独立凭据／记忆／会话／审批／Cron／Gemini API profile，保留原单 Bot 服务名与源码 `.env` 优先级；同 OS 用户下不构成文件系统沙箱。
   - [x] `wanda profile create/list/remove`、全局 `-p` / `--profile` / `WANDA_PROFILE`，服务／前台／大脑 CLI／ACP 代理路由；MCP 不读 dotenv。删除确认与已安装服务门控，`--force` 先卸载，只删 profile 物理目录，不碰外部知识库。
   - [x] `status|start|stop|restart|doctor --all` 顺序编排、未安装服务跳过、失败继续与汇总；doctor 检测 Token 摘要重复、状态／工作区重叠、label 重复及异常目录项，共享 `KNOWLEDGE_ROOT` 合法放行；输出统一脱敏。
   - [x] `wanda update` 在更新前探测运行中 profile，更新后仅滚动重启这些 profile，支持 `--no-restart`；安装器完整保留 `profiles/`，补齐离线回归与双语文档。
-- [x] Multi-profile Step 2：知识库技能子集与运维韧性（[设计契约](./multi-profile-step2-design.md)）
+- [x] Multi-profile Step 2：知识库技能子集与运维韧性
   - [x] `KNOWLEDGE_SKILLS` 留空零变化，`NONE` 或最多 50 项技能名白名单，仅过滤知识库技能；覆盖菜单、直达调用、跨目录索引、审计与状态摘要，doctor 缺失名称告警；不增加 MCP schema。目录关注交由 `BOT.md` 与 `knowledge_search scope`，不做 `DOMAIN_PATHS`。
   - [x] `wanda doctor --quiet-if-clean` 支持单 profile、`--all` 与别名；完整报告无 WARN/FAIL 且退出码 0 时才输出 `[[NO_NOTIFY]]`。
   - [x] 5 分钟内 3 次致命异常熔断，稳定 5 分钟清零；受保护原子状态、损坏不覆写、doctor/status 告警与人工恢复；launchd/systemd 重启策略对齐。
   - [x] `(pid, start_time)` 指纹覆盖子进程清理与协作锁，防 PID 复用误杀并保留孤儿 worker 回收；离线回归与双语文档同步。
-- [x] 可插拔本地 Agent 后端抽象与 Pi Agent 适配（Step 1–2 已交付；[设计契约](./agent-backend-design.md)）
+- [x] 可插拔本地 Agent 后端抽象与 Pi Agent 适配（Step 1–2 已交付）
   - [x] 将现有 `AcpClient` 抽离为通用的本地 `AgentBackend` 接口，`agy` 保持默认实现与 100% 向后兼容，支持 per-profile 通过 `AGENT_BACKEND=agy|pi` 独立选择底层 Agent 与默认模型／思考档位（零 LLM SDK 依赖）。
   - [x] 显式声明后端能力矩阵（是否支持 `steer`、交互审批透传、`compact`、图片输入、原生会话恢复），原生 session ID 绑定后端不跨引擎混用；恢复失败明确提示，绝不静默降级为空白新会话；`steer` 区分三态（已送达／确认未送达可排队／可能已送达禁止重复排队），跳过未启动串行工具调用时补齐配对合成结果以维持上下文结构合法。
   - [x] 新增 `PiRpcClient` 适配本机 `pi --mode rpc`（JSONL 长驻子进程协议）：按会话／话题与隔离任务维护轻量 `pi` 子进程池，将事件流、图片块、`steer`/`follow_up`/`abort`、模型与思考档位切换、`compact` 及 `--session-dir` 会话恢复统一映射到 Wanda 接口。
@@ -155,11 +155,11 @@
   - [x] 抽离零依赖共享策略模块（`src/backend/permission-policy.ts`），新增 `PERMISSION_POLICY`（默认 `relaxed` 宽松，可选 `strict` 严格），在 `agy` 权限转发层与 `pi` 扩展拦截钩子保持一致行为，日常仍通过 `/mode` 切换（`default`／`accept-edits`／`auto`／`plan`）。
   - [x] 便利优先与高危红线口径：`relaxed` 下常规读写、普通命令（含全部 `git` 与日常开发命令及管道/通配符）、`wanda-brain` 读写及外部 MCP 自动以单次 `allow_once` 放行；破坏性删除、凭据读写（`.env*`/`.ssh/`/密钥/`auth.json`/钥匙串）、Bot 核心与状态文件直写（`BOT.md`/`MEMORY.md`/`state/`/`schedules.json`）、系统提权与管道盲跑脚本（`| sh`/`| bash`）以及畸形/伪造 MCP 仍强制单次人工确认并隐藏 `allow_always`；`plan` 模式下绝不自动放行写与执行。
   - [x] 会话级临时放行与连续拒绝熔断器：`agy` 审批卡片对非红线操作提供「本会话放行同类」按钮（内存态随 `/new`、切 `/mode` 或重启失效，且红线仍强制拦截）；同一会话连续 3 次被拒触发熔断（`pi` 在工具返回附硬停指令，`agy` 拒绝后中止本轮并推送提示，均不破坏 Prompt Cache）；`/status` 与文档透明标明其为防误操作护栏而非 OS 沙箱。
-- [x] 通用知识库能力底座一期（Knowledge Toolkit Phase 1 & 2；[设计与衔接文档](./knowledge-toolkit-design.md)）
+- [x] 通用知识库能力底座一期（Knowledge Toolkit Phase 1 & 2）
   - [x] 共享安全与解析底座（`src/bridge/knowledge-fs.ts`）：统一抽离根/父链校验、统一收件箱前缀校验 `validateInboxPrefixChain`、`rg` 探测与 Node 降级、原生流式 `TextDecoder` 读头 `readHeadUtf8File`，以及支持跨行 code span、平衡括号与操作计数超时的线性 O(n) 链接解析器 `extractMarkdownLinks`；`knowledge_search` 无回归切换复用。
   - [x] 新增 3 个零业务目录假设的 `wanda-brain` MCP 工具（仅配置 `KNOWLEDGE_ROOT` 时挂载）：`knowledge_overview`（目录地图、近期动态及 >4 KiB 笔记标题、收件箱概况）、`knowledge_links`（`rg` 含百分号编码超集预筛 + 出链/反链/残留断链查询）、`knowledge_capture`（支持 `note` 防覆盖独占新建与 `append` 日聚合原子追加，跨 profile 共享收件箱协作锁、高危凭据拒写、安全 YAML tags 序列化与 3 次连续失败独立熔断）。
   - [x] 配置、权限、索引与直达速记：新增可选 `KNOWLEDGE_INBOX`（启动校验、同目录退化防错配、`wanda doctor` 父链巡检、MCP 透传）；AGY/Pi 双后端同步按挂载配置动态授权（`plan` 强拒 capture，`strict/default` 展示脱敏 `mode`/`title`/`contentLength` 审批摘要并隐藏正文）；跨目录技能索引在绑定 `KNOWLEDGE_ROOT` 时条件扩展至 12 KiB（未绑定维持 4 KiB 零变化）；Telegram 新增纯本地零 Token `/note [-a|--append] [标题 | ] <内容>`，支持长按选中引用 `quote.text` 优先捕获；3165 项全量回归通过。
-- [x] 通用知识库能力底座二期（Knowledge Toolkit Phase 3 & 4；[设计文档](./knowledge-toolkit-design.md)）
+- [x] 通用知识库能力底座二期（Knowledge Toolkit Phase 3 & 4）
   - [x] 纯结构健康检查工具 `knowledge_health`（`src/bridge/knowledge/health.ts`）：复用 `src/bridge/knowledge/fs.ts` 单趟只读扫描任意 Markdown / Obsidian 知识库的 5 类通用结构问题（全库建表校验、文件索引截断时标 `incomplete.broken_links` 防误报的 `broken_links`；豁免根指引与收件箱且命中预算或跳过超大/不可读笔记时标 `incomplete.orphans` 并置空防假孤立的 `orphans`；零依赖纯 TS 三态栈校验的 `frontmatter`；识别同步冲突/空文件/超限大文件的 `conflicts`；按最早修改时间排序的 `stale`），严守 6000ms / 10000 文件 / 12 MiB 读取 / 10 KiB 响应体预算且零写入。
   - [x] MCP、权限与首轮提示同步：`src/mcp/server.ts` 绑定 `KNOWLEDGE_ROOT` 时暴露全部 5 个 `knowledge_*` 工具（共 8 工具，schema 总计 < 6.5 KiB）；同步接入 `src/backend/permission-policy.ts`、`src/bridge/session/interactions.ts`、`src/backend/pi/extension.ts` 与 `src/bridge/session/instructions.ts`。
   - [x] L2 可选 Starter 技能模板、发行归档与文档：在 `templates/skills/` 沉淀 4 份可选模板（`knowledge-tasks`、`knowledge-contacts`、`knowledge-inbox-triage`、`relax`，默认不自动注入，首段声明优先遵循 `<KNOWLEDGE_ROOT>/AGENTS.md` 与知识库既有技能）；`scripts/package-release.mjs` 发行打包一并带入 `templates/skills/`；同步更新双语参考手册（含每周 `knowledge_health` + `[[NO_NOTIFY]]` 静默知识库园丁 Cron 范例）、使用指南与权限说明。
@@ -183,3 +183,7 @@
   - [x] `/review` 扩展提案外层可选 `topic` 路由：严格白名单校验拦截 `operation.topic` 夹带、兼容旧版 v1.1.0 存储与摘要、锁定原有 frontmatter 字节完整性（仅允许正文编辑）、并在审批落盘时复用改前备份与 Telegram 双语 `reviewLocked` 提示。
   - [x] 零模型确定性 `· until YYYY-MM-DD` 过期清扫覆盖符合条件的未锁定 `memory/<topic>.md` 正文（完整保留 frontmatter 与首行标题文件级 `· until`，主题 slug 哈希化避免撞上凭据脱敏，按目标隔离覆盖／拒绝／失效，并将可选主题正文与过期提示严格纳入 24 KiB／128 KiB 预算且不向模型泄漏被排除主题）。
   - [x] 仅在存在有效 `[Topic Memory Index]` 时于头部附带单行主动提议引导（引导针对未锁定主题提出记入建议，无 `memory/` 时严格 0 字节增量）；全量验证 3,222 项测试全绿。
+- [x] 多 Bot Paseo 一键接入：`wanda paseo` 同步 CLI 与引擎无关 `paseo-wanda-brain` 钩子插件（v1.3.0；[Paseo 接入指南](./paseo.zh-CN.md)）
+  - [x] 新增 `wanda paseo status | sync | unlink`（支持 `--all`、`--dry-run`、`--mode auto|plugin|acp`、`--provider-id`、`--label`、`--install-plugin`、`--reload`、`--paseo-home`、`--json`），自动将 `agy` Bot 配到 `better-paseo-antigravity-<slug>` 动态槽位（未装插件时自动降级原生 `extends: "acp"`，统一带显式 `-p <profile>`），将 `pi` Bot 配为 `extends: "pi"` 并写入 `0600` 权限的 `~/.wanda/paseo-providers.json`。
+  - [x] 加固双文件管理：协作锁、乐观锁原子写入、跨文件冲突拦截、按规范化 `paseoHome` 绑定的所有权记录（`managedProviders`，`unlink` 绝不误删手工 Provider 且重试自动清理孤立映射）、CLI 与插件统一 POSIX 权限信任边界（不改外部父目录权限）及写盘前全门禁检查。
+  - [x] 新增内置极薄纯服务端钩子插件 `plugins/paseo-wanda-brain/`（含中英文 README 与 Overview、发行白名单打包及 CI 校验），直接委托主仓 `wanda brain-context` 与 `wanda history append`，具备最小 OS/运行时子进程环境变量白名单、内置保留 Provider 跳过、Pi 延迟 MCP 挂载、会话冻结 `defaultCwd` 防漂移与防符号链接替换、逐条消息撤销复验及跨月幂等去重（`history/.idempotency.json`）；通过 3,244 项主仓测试与 4 项插件测试。

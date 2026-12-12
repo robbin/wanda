@@ -22,7 +22,7 @@
 
 ## 本地 Agent 后端
 
-每个 profile 通过 `AGENT_BACKEND=agy|pi` 选择后端，默认 agy。Pi 需要已完成本机认证的 `pi >= 1.8.0`；后台服务建议把 `PI_BINARY` 设为持久绝对路径。可选 `PI_MODEL=provider/modelId` 与 `PI_THINKING=off|minimal|low|medium|high|xhigh|max`，留空使用 Pi 默认值，档位支持依模型而定。完整协议细节见[设计与验收契约](./agent-backend-design.md)。
+每个 profile 通过 `AGENT_BACKEND=agy|pi` 选择后端，默认 agy。Pi 需要已完成本机认证的 `pi >= 1.8.0`；后台服务建议把 `PI_BINARY` 设为持久绝对路径。可选 `PI_MODEL=provider/modelId` 与 `PI_THINKING=off|minimal|low|medium|high|xhigh|max`，留空使用 Pi 默认值，档位支持依模型而定。
 
 Pi 每会话一个 JSONL RPC 进程，进程池有界且故障互相隔离。持久会话位于 `dirname(STATE_FILE)/pi-sessions`，隔离任务使用 `--no-session`。`/sessions` 只读扫描有界元数据，不启动 Pi；`/resume` 严格匹配合法完整 session ID，失败绝不静默新建空会话。会话绑定后端，切换 profile 后端不转换旧会话。`wanda acp-proxy` 仍仅代理 agy，不是 Pi-to-ACP 适配器。
 
@@ -336,6 +336,8 @@ ACP_PROXY_SOURCE=paseo
 
 ### 一键同步配置到 Paseo（推荐）
 
+完整的插件安装方式、手动配置模板与常见问题排查，请参阅独立专题文档 [Paseo 接入与插件配置指南](./paseo.zh-CN.md)。
+
 无需手改 JSON，直接用 `wanda paseo` 命令自动按每个 Bot 的后端（`agy` 或 `pi`）生成或更新 Paseo Provider 配置与 `~/.wanda/paseo-providers.json` 映射：
 
 ```sh
@@ -371,7 +373,7 @@ wanda -p loki paseo unlink --reload
         "label": "Wanda · 共享大脑",
         "command": [
           "/Users/YOUR_USER/.local/bin/wanda",
-          "acp-proxy",
+          "-p", "default", "acp-proxy",
           "acp", "--disable-telemetry", "--process-per-session"
         ]
       },
@@ -486,7 +488,7 @@ paseo reload
 - 命名 Bot 位于 `<WANDA_HOME>/bots/<name>/{.env,workspace/,state/}`；`WANDA_HOME` 默认 `~/.wanda`。跨 Bot 共享基座位于 `<WANDA_HOME>/shared/{USER.md,skills/}`。若检测到旧版 `<WANDA_HOME>/profiles/` 目录，Wanda 会输出包含目录名的非破坏性 `[WARN]` 迁移指引，且绝不自动搬迁数据或误卸旧服务。
 - 名称匹配 `^[a-z0-9][a-z0-9_-]{0,31}$`。保留名 `default`、`all`、`app`、`bin`、`state`、`workspace`、`profiles`、`bots`、`shared` 不可作为命名 Bot 创建或删除。
 - 选择不存在的命名 Bot 会失败，并提示 `wanda bot create <name>`（若存在旧版 `profiles/<name>` 则给出定向迁移步骤）。选择 Bot 与 `--` 前显式的 `--env-file` / `--env-file=` 选项（含 `acp-proxy`）、服务 `--all`（含 `gateway` / `service` 别名）及服务 `--label` 覆盖互斥。大脑子命令保留自身 `--all` 语义：`wanda -p writing skills proposals --all`、`wanda -p writing review list --all` 均合法。history 的 `--` 后为字面检索词，如 `wanda -p writing history search -- --env-file`；代理也将 `--` 及之后的参数原样交给 `agy`，不再作为 Wanda 选项解析。
-- 路由覆盖服务、`run`、`init`、`history`、`memory`、`review`、`skills`、`acp-proxy`；`version` 展示所选名称与 dotenv 路径。代理接收 `WANDA_ENV_FILE`，全局选择参数不透传给 `agy`；直接以 `WANDA_BOT` 启动 `acp-proxy` 时同样走 `readProfileEnv` 安全读取。
+- 路由覆盖服务、`run`、`init`、`paseo`、`brain-context`、`history`、`memory`、`review`、`skills`、`acp-proxy`；`version` 展示所选名称与 dotenv 路径。代理接收 `WANDA_ENV_FILE`，全局选择参数不透传给 `agy`；直接以 `WANDA_BOT` 启动 `acp-proxy` 时同样走 `readProfileEnv` 安全读取。
 - `wanda mcp` 拒绝显式 `-p`/`-b`、忽略 `WANDA_PROFILE`/`WANDA_BOT`，绝不读取 dotenv，只接收显式大脑环境。Bot 生命周期命令管理整个安装，不受环境变量影响。
 
 | Profile | launchd label / 日志文件名 | systemd unit | Description |
@@ -516,7 +518,7 @@ wanda bot remove writing [--yes|-y] [--force]       # 别名：wanda profile rem
 
 `doctor --all` 追加 `=== cross-profile checks ===`：重复非空 Bot Token（SHA-256 比较，输出仅涉及 profile 名）、规范化后状态目录重叠、默认工作区重叠、服务 label 重复均失败。收集敏感配置统一脱敏，不输出 Token 原文、片段或摘要；共享 `KNOWLEDGE_ROOT` 合法放行。
 
-`wanda update` 作用于共享运行时及所有原运行中的 profile，拒绝显式 `-p` / `--profile`（含 `--profile=<name>`），但忽略环境中的 `WANDA_PROFILE`，也不因此加载该 profile 的 dotenv。它在调用 `install.sh --update` 前快照已安装且 status 成功的 profile。安装器只替换共享运行时，保留根级 dotenv/state/workspace 与整个 profiles 树。未传 `--no-restart` 时，仅按顺序重启原运行中的 profile；原停止或未安装者不动。部分重启失败仍处理余项，最终汇报失败名称并非零退出。旧自定义服务 label 不会自动发现。重启会中断该 profile 的在途任务，不是无停机交接。
+`wanda update` 作用于共享运行时及所有原运行中的 profile，拒绝显式 `-p` / `--profile`（含 `--profile=<name>`），但忽略环境中的 `WANDA_PROFILE`，也不因此加载该 profile 的 dotenv。它在调用 `install.sh --update` 前快照已安装且 status 成功的 profile。安装器只替换共享运行时，保留根级 dotenv/state/workspace、`bots/`、`shared/` 以及旧版 `profiles/` 目录。未传 `--no-restart` 时，仅按顺序重启原运行中的 profile；原停止或未安装者不动。部分重启失败仍处理余项，最终汇报失败名称并非零退出。旧自定义服务 label 不会自动发现。重启会中断该 profile 的在途任务，不是无停机交接。
 
 ### Step 2：知识库技能子集与运维韧性
 
@@ -536,7 +538,7 @@ wanda bot remove writing [--yes|-y] [--force]       # 别名：wanda profile rem
 - 跨 Bot 共享技能库 `<WANDA_HOME>/shared/skills/`：严格按 `bot > shared > knowledge` 优先级合并，高优先级同名（含不完整占位目录）绝不穿透回退；覆盖 `/skills`、读取、跨目录索引、只读 `audit`（校验共享树完整性并跳过按单 Bot 统计的 `never_used`/`stale` 误报）、`doctor` 依赖与安全检查，以及 Pi 后端逐项筛选挂载。只需将目标 `<WANDA_HOME>/shared` 纳入 `ALLOWED_CWD_ROOTS`，无需开放整个 `~/.wanda`。
 - 动态花名册：当发现 2 个及以上已配置 Bot 时，首轮自动聚合各 Bot 实际工作区 `BOT.md` 顶部 `summary:`（或首段摘要），生成最多 20 项 / 2 KiB 的只读名录并标出 `(current)`；单 Bot 下零字节静默；删除 Bot 后自动消失无墓碑残留。可用 `ROSTER_ENABLED=false` 独立关闭。
 
-跨 Bot 通信（Relay / Mailbox）仍为独立后续任务；Pi 后端适配见独立 [Step 1–2 契约](./agent-backend-design.md)。详见 [Step 2 契约](./multi-profile-step2-design.md)。
+跨 Bot 通信（Relay / Mailbox）仍为独立后续任务，详见 [TODO.zh-CN.md](../TODO.zh-CN.md)。
 
 ## 后台常驻部署
 
@@ -558,7 +560,7 @@ wanda uninstall --dry-run
 wanda uninstall
 ```
 
-`install` 写入并启动用户服务（macOS 会替换并重新加载指定 label）；`start` / `stop` 启停已安装的服务；`update` 原地更新 `~/.wanda/app` 并自动保留 `.env`、`state/`、`workspace/` 和 `profiles/`（未传 `--no-restart` 时，仅滚动重启更新前正在运行的 profile）；`uninstall` 停止并移除服务，同样保留配置、状态、工作区和日志。重启会中断正在进行的任务。同一个 Bot Token 不应同时运行两个服务。
+`install` 写入并启动用户服务（macOS 会替换并重新加载指定 label）；`start` / `stop` 启停已安装的服务；`update` 原地更新 `~/.wanda/app` 并自动保留 `.env`、`state/`、`workspace/`、`bots/`、`shared/` 及旧版 `profiles/`（未传 `--no-restart` 时，仅滚动重启更新前正在运行的 profile）；`uninstall` 停止并移除服务，同样保留配置、状态、工作区和日志。重启会中断正在进行的任务。同一个 Bot Token 不应同时运行两个服务。
 
 - macOS 默认 label 为 `com.wanda.service`，配置位于 `~/Library/LaunchAgents/<label>.plist`，日志位于 `~/Library/Logs/<label>.log`。请在已登录桌面用户的 GUI 会话中操作。
 - Linux 默认 unit 为 `wanda.service`，配置位于 `~/.config/systemd/user/<unit>`。使用 `systemctl --user` 和 `journalctl --user`，不操作系统级服务；需要运行中的用户管理器和会话总线。退出登录后继续运行可能需要管理员为该用户启用 lingering；CLI 不自动修改此策略。

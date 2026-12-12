@@ -1,5 +1,7 @@
 # Wanda Shared Brain (Paseo Hook Plugin)
 
+English | [简体中文](./README.zh-CN.md) · [Full Paseo Guide](../../docs/paseo.md)
+
 A minimal server-only [Paseo](https://paseo.sh) hook plugin that attaches any Wanda bot's shared brain (`shared/USER.md`, `BOT.md`, `MEMORY.md`, topic memory, skills index, `KNOWLEDGE_ROOT` guidance, and `wanda-brain` stdio MCP server) to configured Paseo custom providers—especially Pi Agent (`extends: "pi"`) or other non-ACP providers that cannot use `wanda acp-proxy`.
 
 ## How it works
