@@ -22,7 +22,7 @@ This document holds the full behavioral specifications, security boundaries, env
 
 ## Local agent backends
 
-Each profile selects `AGENT_BACKEND=agy|pi`; agy remains the default. Pi requires a locally authenticated `pi >= 1.8.0`. Set `PI_BINARY` to a persistent absolute path for background services, optionally `PI_MODEL=provider/modelId` and `PI_THINKING=off|minimal|low|medium|high|xhigh|max` (empty keeps Pi defaults; levels depend on the model).
+Each profile selects `AGENT_BACKEND=agy|pi|codex`; agy remains the default. Pi requires a locally authenticated `pi >= 1.8.0`. Set `PI_BINARY` to a persistent absolute path for background services, optionally `PI_MODEL=provider/modelId` and `PI_THINKING=off|minimal|low|medium|high|xhigh|max` (empty keeps Pi defaults; levels depend on the model).
 
 Pi uses one JSONL RPC process per session, with a bounded pool and failure isolation. Persistent sessions use `dirname(STATE_FILE)/pi-sessions`; isolated tasks use `--no-session`. `/sessions` reads bounded metadata without launching Pi; `/resume` requires an exact valid session ID and never silently creates a blank replacement. Session IDs are backend-bound. Changing a profile's backend does not convert its old sessions. The `wanda acp-proxy` entry remains agy-only, not a Pi-to-ACP adapter.
 
@@ -60,7 +60,15 @@ Wanda tool approvals flow through existing Telegram permission cards. Supported 
 - Pi `/usage` queries `get_session_stats` for this chat/topic's already loaded active session only: cumulative input/output/cache-read/cache-write/total tokens and estimated cost, not subscription quota, remaining balance or a billing guarantee. No active session produces a hint, not a new/resumed session or agy quota probe. The query itself makes no model call.
 - Context usage is separate: `contextUsage` or the last assistant usage with the current model window, never cumulative `tokens.total`. Unknown stays unknown; zero is valid. `/compact [instructions]` uses native RPC only when idle, then refreshes context usage and reports available before/after numbers.
 - Pi `/provider` explains that authentication/providers belong to Pi and points to `/model`; it never offers Gemini fallback. `/model <keyword>` filters models, at most 20 visible choices; large unfiltered lists prioritize the current provider while retaining the current model. `/status` identifies agy or Pi; the Pi pool has no single PID.
-- `wanda doctor` and `doctor --all` probe each profile's selected agy >=1.5.15 or Pi >=1.8.0. Dry-run reports the plan without launching the backend probe. Tests use offline fixtures, not real models or user profiles.
+- `wanda doctor` and `doctor --all` probe each profile's selected agy >=1.5.15, Pi >=1.8.0 or Codex >=0.177.3. Dry-run reports the plan without launching the backend probe. Tests use offline fixtures, not real models or user profiles.
+
+### Codex CLI
+
+Run `codex login` locally and set `AGENT_BACKEND=codex` for the profile. One `codex app-server --stdio` multiplexes threads over NDJSON. List and resume threads, send images, and use `/model` and `/effort` for the choices advertised by the CLI. Steer is supported; native follow-up is not. `/compact` does not accept custom instructions. `/usage` reads account windows (typically five hours and weekly) and credits without requiring an active session; `/provider` cannot switch to Gemini. Context warnings use the latest usage, not cumulative totals.
+
+Wanda mounts brain MCP per thread and adds validated knowledge skill directories not shadowed by private skills, without editing host configuration. Regular threads can still use host-configured tools. See [Codex approval boundaries](./permissions.md#codex-approval-boundaries) for policies and side tasks.
+
+Review requires a private, user-owned, non-symlinked, single-link `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`); keychain-only auth is unsupported. It copies credentials with mode `0600` and never writes refreshes back. Review uses a fresh HOME, empty workspace, clean config disabling MCP, Apps, hooks, plugins and skills, and an ephemeral read-only thread. It verifies empty MCP, hook and skill lists before submission and fails on tools, callbacks or invalid output. SQLite contention retries are bounded and pre-submission only. Process-group cleanup precedes temporary directory removal.
 
 ## Gemini API frontend fallback
 
@@ -284,7 +292,8 @@ Example weekly quiet knowledge-vault gardener (`KNOWLEDGE_ROOT` + `knowledge_hea
 - Strict version 1 JSON: at most 50 jobs / 128 KiB, no unknown fields. IDs are unique lowercase letters/digits/underscores/hyphens, 1–48 characters, starting and ending with a letter/digit. `prompt` is required unless `preflight.noAgent: true` (trimmed 1–16,000 characters when supplied); `name` is optional (1–80, defaults to ID), `enabled` defaults to true.
 - Exactly one trigger: `cron` (minute/hour/day/month/weekday), `everyMinutes` (integer 1–10080), or `at` (ISO-8601 timestamp with Z or ±HH:MM). Cron supports lists, ranges and steps; Sunday is 0 or 7, and restricted day-of-month/day-of-week fields use OR (wildcards including `*/n` and star components in lists such as `*/1,1` use AND). Whitespace is normalized; the timezone/expression/wall-minute slot key is limited to 512 characters. Optional IANA `timezone` defaults to the host timezone.
 - `chatId` defaults to the first allowlisted user; an explicit non-allowlisted ID invalidates the whole file. Optional positive `threadId` routes only to that private-chat topic, never falls back to the main chat. Optional `cwd` defaults to `DEFAULT_CWD` (set `cwd` explicitly if a job should execute inside `KNOWLEDGE_ROOT`), and must pass workspace/state isolation checks.
-- `mode` defaults to `full`, mapped to backend `auto`. On agy, `full` automatically grants only `allow_once` (preferred) or `allow_always`; other supported modes (`auto`, `accept-edits`, `default`, `plan`) decline interactive permission requests. On Pi, effective `auto` (including `full`) allows tools; every non-auto isolated mode denies all tools, including reads. All modes reject interactive questions. Treat full/auto as unattended execution authorization, not a sandbox. Optional `model` (≤120 chars) and `effort` (≤64) apply only when advertised by the session. `timeoutSeconds` defaults to 300 (30–3600).
+- Codex defaults to `plan`. Only explicit `full` with the current digest approved under Codex maps to `auto`; all other agent runs, including manual triggers, use `plan`.
+- On agy / Pi, `mode` defaults to `full`, mapped to backend `auto`. On agy, `full` automatically grants only `allow_once` (preferred) or `allow_always`; other supported modes (`auto`, `accept-edits`, `default`, `plan`) decline interactive permission requests. On Pi, effective `auto` (including `full`) allows tools; every non-auto isolated mode denies all tools, including reads. All modes reject interactive questions. Treat full/auto as unattended execution authorization, not a sandbox. Optional `model` (≤120 chars) and `effort` (≤64) apply only when advertised by the session. `timeoutSeconds` defaults to 300 (30–3600).
 - `heartbeat: true` suppresses notification only for an otherwise successful response containing exactly `[[NO_NOTIFY]]` (case-insensitive, trimmed) with no file requests. Automatic silent runs neither send nor archive; a manual silent run sends a short notice to the invoking chat.
 - New and modified tasks require independent Telegram approval before automatic execution: review `/cron show <id>`, then click the one-time confirmation button (bound to the chat, message and full digest; expires after 10 minutes), or send `/cron approve <id> <digest>` with the complete displayed 64-character SHA-256 digest (case-insensitive hex, strict full-digest equality). Missing digests, short prefixes and definitions changed since review are rejected; review again before approving. Approval atomically saves a SHA-256 digest of all normalized substantive fields except `enabled` in isolated runtime state, outside Agent workspace access. Existing tasks without a digest also require approval. Changes to `preflight` (including arguments), `contextFrom` or `mirrorToSession` also require renewed review/approval; absent new fields preserve legacy digests. A definition change returns the task to pending approval; unapproved tasks have no next run and log `cron_skipped_unapproved` once per pending definition transition. Approval of `mode: full` explicitly grants unattended permission approval.
 - `/cron` lists authorization, status, destination, rules, separate execution/delivery outcomes, pending redelivery hints and next run; `/cron show <id>` displays the complete sanitized definition, complete 64-character SHA-256 digest and any pending saved delivery summary (with one-time Resend / Discard buttons bound to the chat, message and run ID), splitting long definitions across messages without truncating the prompt. `/cron on|off <id>` atomically updates only enabled, never approval; `/cron run <id>` is an explicit one-time manual run, even for unapproved/disabled/expired tasks, and never grants automatic approval. `/cron cancel <id>` cancels queued, active or resending work. `/cron resend <id>` resends a saved undelivered result without rerunning the Agent (re-validating destination, `cwd` and outbound files, adding a duplicate-possible banner when an earlier attempt may have landed, and avoiding duplicate history archive); `/cron discard <id>` drops a saved delivery without changing execution status. These commands never flush pending chat input; list/show/resend/discard stay local, do not start ACP, write chat state or invalidate recovery (valid schedule reads may reclaim orphan cron state).
@@ -338,7 +347,7 @@ Defaults match the bot: `~/.wanda/workspace`, `~/.wanda/state/state.json`, allow
 
 For the full walkthrough—including plugin installation options, manual JSON templates, and troubleshooting—see the dedicated [Paseo Integration & Plugin Setup Guide](./paseo.md).
 
-Instead of editing Paseo JSON files by hand, use `wanda paseo` to inspect or sync single or all Wanda bots automatically according to each bot's backend (`agy` or `pi`):
+Instead of editing Paseo JSON files by hand, use `wanda paseo` to inspect or sync single or all Wanda bots automatically according to each bot's backend (`agy`, `pi` or `codex`):
 
 ```sh
 # Inspect Paseo integration and plugin status for all bots (read-only)
@@ -347,7 +356,7 @@ wanda paseo status --all
 # Preview planned changes without writing disk
 wanda paseo sync --all --dry-run
 
-# Sync all bots (pass --install-plugin to install paseo-wanda-brain for Pi bots, --reload to apply immediately)
+# Sync all bots (pass --install-plugin to install paseo-wanda-brain for Pi or Codex bots, --reload to apply immediately)
 wanda paseo sync --all --install-plugin --reload
 
 # Sync or unlink a single named bot
@@ -359,6 +368,7 @@ Behavior and safety boundaries:
 
 - For `agy` bots: when `better-paseo-antigravity >= 0.12.0` (which dynamically discovers any `better-paseo-antigravity-<slug>` entry) is enabled in Paseo, `sync` configures `better-paseo-antigravity-<bot>` without `extends` so sessions keep plugin hardening and plan-quota reporting. When that plugin is not enabled, `sync` automatically falls back to generic Paseo `"extends": "acp"` under `wanda-<bot>` (`wanda` for default); override with `--mode plugin|acp`.
 - For `pi` bots: `sync` configures `wanda-<bot>` (`"extends": "pi"`, preserving existing custom `models` or inheriting `pi.models` with the bot's `PI_MODEL` marked default) and atomically writes the `0600` mapping in `~/.wanda/paseo-providers.json`.
+- For `codex` bots: `extends: "codex"` uses the same brain plugin mapping. Paseo discovers models at runtime; sync does not copy the base `models` or overwrite manual selections.
 - Preserves existing sessions and manual entries: an existing binding for the same bot/mode (such as a legacy `better-paseo-antigravity-custom` entry) is reused in place rather than renamed; collisions with reserved or non-Wanda provider IDs fail closed; atomic writes use optimistic stat verification and never copy `.env` secrets into Paseo config.
 
 ### Manual multi-bot `agy` configuration (reference)
@@ -400,7 +410,7 @@ Frames are limited to 16 MiB; tracking is bounded to 512 entries and assistant a
 
 `wanda acp-proxy` is strictly `agy acp`-only, not a Pi-to-ACP adapter. Pointing a bot configured with `AGENT_BACKEND=pi` at `wanda -p <name> acp-proxy` would launch `agy` rather than Pi.
 
-To run Pi Agent (and future Codex or Claude Code) bots natively in Paseo while sharing the same Wanda brain, reuse the single bundled thin Paseo hook plugin [`plugins/paseo-wanda-brain`](../plugins/paseo-wanda-brain/README.md) (recommended via `wanda paseo sync --all --install-plugin --reload`, or manually below):
+To run Pi Agent and Codex bots natively in Paseo while sharing the same Wanda brain, reuse the single bundled thin Paseo hook plugin [`plugins/paseo-wanda-brain`](../plugins/paseo-wanda-brain/README.md) (recommended via `wanda paseo sync --all --install-plugin --reload`, or manually below):
 
 1. Define a custom provider in `~/.paseo/config.json` using `"extends": "pi"` (see the `wanda-karen` entry in [`templates/paseo/paseo.config.providers.example.json`](../templates/paseo/paseo.config.providers.example.json)).
 2. Copy [`templates/paseo/paseo-providers.json.example`](../templates/paseo/paseo-providers.json.example) to `~/.wanda/paseo-providers.json` (`0600`) to map Paseo provider IDs to Wanda profiles:
@@ -450,11 +460,15 @@ All environment variables are documented in [`.env.example`](../.env.example):
 | `KNOWLEDGE_SKILLS` | empty | Knowledge-only subset: empty preserves existing behavior and first-turn prompt bytes; `NONE` hides all knowledge skills, or use up to 50 comma-separated `SKILL_NAME_PATTERN` names (deduplicated in order). Nonempty requires `KNOWLEDGE_ROOT`; empty items, invalid names and mixing `NONE` fail closed. Missing names only warn in doctor. Bot-private skills are never filtered. |
 | `ALLOWED_CWD_ROOTS` | *(empty)* | Comma-separated allowed root directories; empty defaults to your home directory |
 | `STATE_FILE` | `~/.wanda/state/state.json` | Persisted chat state (session ID, preferences, locale), kept isolated from any workspace |
-| `AGENT_BACKEND` | `agy` | Per-profile backend: `agy` (>=1.5.15) or `pi` (>=1.8.0); no cross-backend session migration |
+| `AGENT_BACKEND` | `agy` | Per-profile backend: `agy` (>=1.5.15), `pi` (>=1.8.0) or `codex` (>=0.177.3); no cross-backend session migration |
+| `CODEX_BINARY` | `codex` | Codex executable; prefer a persistent absolute path for services |
+| `CODEX_MODEL` | empty | Optional model ID; empty keeps the CLI default |
+| `CODEX_EFFORT` | empty | `none/minimal/low/medium/high/xhigh/ultra`, model-dependent |
+| `CODEX_APPROVAL_MODE` | `default` | Initial mode: `default/accept-edits/auto/plan`; `auto` disables approval |
 | `PI_BINARY` | `pi` | Pi executable; use a persistent absolute path for background services |
 | `PI_MODEL` | empty | Optional `provider/modelId` override; empty uses Pi defaults |
 | `PI_THINKING` | empty | `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or empty for Pi defaults; model support varies |
-| `PERMISSION_POLICY` | `relaxed` | Shared `agy`/Pi permission policy: `relaxed` (default convenience-first with high-risk redlines) or `strict` (prompts on ordinary writes/commands/external MCP; keeps read-only `wanda-brain` auto-allow); guardrail, not an OS sandbox |
+| `PERMISSION_POLICY` | `relaxed` | Shared permission policy (see the permission guide for Codex): `relaxed` (default convenience-first with high-risk redlines) or `strict` (prompts on ordinary writes/commands/external MCP; keeps read-only `wanda-brain` auto-allow); guardrail, not an OS sandbox |
 | `PI_APPROVAL_MODE` | `default` | Wanda extension initial mode: `default`, `accept-edits`, `auto`, `plan`; see the interactive/isolated policy above, not an OS sandbox |
 | `AGY_BINARY` | `agy` | Path to the official `agy` binary (use an absolute path under `launchd` / `systemd`) |
 | `AGY_PROCESS_PER_SESSION` | `true` | Passes `--process-per-session` to `agy acp` |
@@ -544,7 +558,7 @@ Cross-Bot communication (Relay / Mailbox) remains a separate follow-up in [TODO.
 
 ### `wanda` operations CLI (no `pnpm` required)
 
-Configure `~/.wanda/.env` (`chmod 600`) via `wanda init`, authenticate with the selected backend locally, and set `AGY_BINARY` or `PI_BINARY` in `.env` to a persistent absolute path. Then run any of these global commands (also available as `wanda gateway <cmd>` or `wanda service <cmd>`). Node.js >= 24 is required; no extra packages or root privileges are needed.
+Configure `~/.wanda/.env` (`chmod 600`) via `wanda init`, authenticate with the selected backend locally, and set `AGY_BINARY`, `PI_BINARY` or `CODEX_BINARY` in `.env` to a persistent absolute path. Then run any of these global commands (also available as `wanda gateway <cmd>` or `wanda service <cmd>`). Node.js >= 24 is required; no extra packages or root privileges are needed.
 
 ```sh
 wanda doctor

@@ -22,7 +22,7 @@
 
 ## 本地 Agent 后端
 
-每个 profile 通过 `AGENT_BACKEND=agy|pi` 选择后端，默认 agy。Pi 需要已完成本机认证的 `pi >= 1.8.0`；后台服务建议把 `PI_BINARY` 设为持久绝对路径。可选 `PI_MODEL=provider/modelId` 与 `PI_THINKING=off|minimal|low|medium|high|xhigh|max`，留空使用 Pi 默认值，档位支持依模型而定。
+每个 profile 通过 `AGENT_BACKEND=agy|pi|codex` 选择后端，默认 agy。Pi 需要已完成本机认证的 `pi >= 1.8.0`；后台服务建议把 `PI_BINARY` 设为持久绝对路径。可选 `PI_MODEL=provider/modelId` 与 `PI_THINKING=off|minimal|low|medium|high|xhigh|max`，留空使用 Pi 默认值，档位支持依模型而定。
 
 Pi 每会话一个 JSONL RPC 进程，进程池有界且故障互相隔离。持久会话位于 `dirname(STATE_FILE)/pi-sessions`，隔离任务使用 `--no-session`。`/sessions` 只读扫描有界元数据，不启动 Pi；`/resume` 严格匹配合法完整 session ID，失败绝不静默新建空会话。会话绑定后端，切换 profile 后端不转换旧会话。`wanda acp-proxy` 仍仅代理 agy，不是 Pi-to-ACP 适配器。
 
@@ -60,7 +60,15 @@ Wanda 工具审批透传已有 Telegram 权限卡片；支持的 `extension_ui_r
 - Pi `/usage` 仅对当前聊天/话题已加载的活跃会话调用 `get_session_stats`：累计 input/output/cache-read/cache-write/total token 与估算费用，不是订阅配额、剩余余额或账单保证。无活跃会话只提示，不偷偷创建/恢复会话，也不启动 agy 配额探针；查询本身不调用模型。
 - 上下文占用独立取 `contextUsage` 或最后 assistant usage 与当前模型窗口，绝不以累计 `tokens.total` 计算百分比；未知保持未知，0 有效。`/compact [说明]` 仅空闲时使用原生 RPC，随后刷新上下文并显示可用的前后数字。
 - Pi `/provider` 说明认证/provider 由 Pi 管理，提示使用 `/model`，不提供 Gemini 回退。`/model <关键词>` 过滤模型，最多 20 个可见选项；无关键词的大列表优先当前 provider，并保留当前模型。`/status` 标明 agy/Pi 后端；Pi 进程池没有单一 PID。
-- `wanda doctor` 与 `doctor --all` 按 profile 检查所选 agy >=1.5.15 或 Pi >=1.8.0；dry-run 仅展示计划，不启动后端探针。测试使用离线固件，不调用真实模型或访问用户 profile。
+- `wanda doctor` 与 `doctor --all` 按 profile 检查所选 agy >=1.5.15、Pi >=1.8.0 或 Codex >=0.177.3；dry-run 仅展示计划，不启动后端探针。测试使用离线固件，不调用真实模型或访问用户 profile。
+
+### Codex CLI
+
+先在宿主机运行 `codex login`，再将对应 profile 设为 `AGENT_BACKEND=codex`。同一进程通过 NDJSON 复用一个 `codex app-server --stdio`，不同会话对应独立线程。可列出、恢复线程，发送图片，使用 `/model` 和 `/effort` 选择 CLI 返回的模型与推理档位。支持 steer，不支持原生 follow-up；`/compact` 不接受自定义指令。`/usage` 查询账户窗口（常见为 5 小时、每周）和 credits，不要求活跃会话；`/provider` 不切换 Gemini。上下文预警使用最近一次回合用量而非累计总量。
+
+Wanda 按线程注入大脑 MCP，额外加载通过验证、未被私有技能覆盖的知识库技能目录，不修改宿主配置。常规线程仍可能使用宿主配置的工具。审批与 `/bg`、`/btw` 规则见[权限指南](./permissions.zh-CN.md#codex-的审批边界)。
+
+Review 需要当前用户私有、非链接的 `$CODEX_HOME/auth.json`（默认 `~/.codex/auth.json`），不支持仅钥匙串认证。凭据以 `0600` 复制到独立临时目录，刷新不会写回。Review 使用干净的 HOME、空工作目录、禁用 MCP、Apps、hooks、插件和技能的配置，以及只读临时线程。提交前核验 MCP、hooks 和技能为空；遇到工具、回调或异常输出即失败。只在提交前遇到 SQLite 锁竞争时限时重试，进程组回收后删除临时目录。
 
 ## Gemini API 前台回退
 
@@ -284,7 +292,8 @@ wanda skills rollback <entryId> <digest>
 - 严格 version 1 JSON，最多 50 项／128 KiB，不接受未知字段。ID 为唯一小写字母、数字、下划线或连字符，1–48 字符，首尾为字母或数字；除 `preflight.noAgent: true` 外，`prompt` 必填（提供时 trim 后 1–16000 字符），`name` 可选（1–80，默认 ID），`enabled` 默认 true。
 - 三选一：`cron`（分钟／小时／日／月／星期）、`everyMinutes`（整数 1–10080）或 `at`（必须带 Z 或 ±HH:MM 的 ISO-8601 时间戳）。Cron 支持列表、范围和步长，周日为 0 或 7；日与星期均受限时按 OR，含 `*/n` 或列表中的星号分量（如 `*/1,1`）的通配字段按 AND。表达式空白规范化，时区／表达式／本地分钟槽组成的键最长 512 字符。可选 IANA `timezone`，缺省用宿主机本地时区。
 - `chatId` 默认取白名单第一个用户；显式指定非白名单 ID 会使整个配置无效。可选正整数 `threadId` 仅投递到对应私聊话题，绝不回落主聊天。`cwd` 默认使用 `DEFAULT_CWD`（如需在知识库目录内执行，可在任务中显式指定 `cwd`），必须通过工作目录白名单与状态隔离校验。
-- `mode` 默认 `full`，映射底层 `auto`。agy 的 `full` 自动审批仅选 `allow_once`（优先）或 `allow_always`；其他模式（`auto`、`accept-edits`、`default`、`plan`）拒绝交互审批请求。Pi 最终为 `auto`（含 `full`）时放行工具；隔离任务非 auto 全部拒绝，包含读取。所有模式拒绝交互提问。full/auto 相当于授权无人值守执行，不是沙箱。可选 `model`（≤120 字符）／`effort`（≤64），仅在会话声明支持时设置。`timeoutSeconds` 默认 300，范围 30–3600。
+- Codex 的 `mode` 默认 `plan`。只有显式 `full` 且当前摘要已在 Codex 下获批，才会按 `auto` 运行；包括手动触发在内，其余 Agent 任务均按 `plan` 执行。
+- agy / Pi 的 `mode` 默认 `full`，映射底层 `auto`。agy 的 `full` 自动审批仅选 `allow_once`（优先）或 `allow_always`；其他模式（`auto`、`accept-edits`、`default`、`plan`）拒绝交互审批请求。Pi 最终为 `auto`（含 `full`）时放行工具；隔离任务非 auto 全部拒绝，包含读取。所有模式拒绝交互提问。full/auto 相当于授权无人值守执行，不是沙箱。可选 `model`（≤120 字符）／`effort`（≤64），仅在会话声明支持时设置。`timeoutSeconds` 默认 300，范围 30–3600。
 - `heartbeat: true` 仅当执行成功、无文件请求且 trim 后回复严格为 `[[NO_NOTIFY]]`（忽略大小写）时静默；自动运行不发消息、不归档，手动运行向命令来源聊天发简短提示。
 - 新增或修改定时任务后，必须在 Telegram 通过 `/cron show <id>` 核对，再点击一次性确认按钮（绑定聊天、消息与完整摘要，10 分钟过期），或携带显示的完整 64 位 SHA-256 摘要发送 `/cron approve <id> <digest>`（hex 不区分大小写，必须完整相等），之后才会自动执行。缺少摘要、使用短前缀或审阅后定义已变更都会拒绝批准，须重新查看核对。授权将除 `enabled` 外所有规范化实质字段的 SHA-256 哈希原子保存到 Agent 工作区不可访问的隔离运行态；已有任务没有哈希也需确认。`preflight`（含参数）、`contextFrom`、`mirrorToSession` 变更也须重新审阅批准；未使用新字段时保持旧摘要兼容。定义变更后重新待确认，不显示下次时间，同一待确认定义状态不重复记录 `cron_skipped_unapproved`。确认 `mode: full` 即显式授予无人值守自动审批。
 - `/cron` 查看授权、全局状态、目标、规则、分开的执行／投递状态、待补发提示和下次时间；`/cron show <id>` 查看完整脱敏定义、完整 64 位 SHA-256 摘要以及待补发摘要（附带绑定聊天、消息与批次 ID 的一次性补发／丢弃按钮），长内容分消息发送，不截断 Prompt。`/cron on|off <id>` 仅原子更新 enabled，不隐式授权；`/cron run <id>` 是显式手动单次执行，可运行未确认／停用／过期任务，但不授予自动执行权限；`/cron cancel <id>` 取消排队、运行中或补发中的任务；`/cron resend <id>` 仅补发已保存的未送达结果而绝不重跑 Agent（重校白名单、工作目录与附件安全，此前可能已部分送达时附带可能重复提示，且不重复归档）；`/cron discard <id>` 丢弃待补发记录且保持执行状态不变。所有命令均不刷新待发输入；列表、show、resend 与 discard 仅本地操作，不启动 ACP、不写聊天状态、不失效自动恢复（有效配置读取可能回收孤儿 Cron 状态）。
@@ -338,7 +347,7 @@ ACP_PROXY_SOURCE=paseo
 
 完整的插件安装方式、手动配置模板与常见问题排查，请参阅独立专题文档 [Paseo 接入与插件配置指南](./paseo.zh-CN.md)。
 
-无需手改 JSON，直接用 `wanda paseo` 命令自动按每个 Bot 的后端（`agy` 或 `pi`）生成或更新 Paseo Provider 配置与 `~/.wanda/paseo-providers.json` 映射：
+无需手改 JSON，直接用 `wanda paseo` 命令自动按每个 Bot 的后端（`agy`、`pi` 或 `codex`）生成或更新 Paseo Provider 配置与 `~/.wanda/paseo-providers.json` 映射：
 
 ```sh
 # 只读查看当前所有 Bot 在 Paseo 中的接入状态与插件状态
@@ -347,7 +356,7 @@ wanda paseo status --all
 # 先预览计划变更（不写磁盘）
 wanda paseo sync --all --dry-run
 
-# 一键同步所有 Bot（有 Pi Bot 时可附带 --install-plugin 安装内置钩子插件，附带 --reload 自动重载）
+# 一键同步所有 Bot（有 Pi 或 Codex Bot 时可附带 --install-plugin 安装内置钩子插件，附带 --reload 自动重载）
 wanda paseo sync --all --install-plugin --reload
 
 # 仅同步或解绑单个 Bot
@@ -359,6 +368,7 @@ wanda -p loki paseo unlink --reload
 
 - 对 `agy` Bot：若 Paseo 已启用 `better-paseo-antigravity`（`>= 0.12.0` 支持任意命名槽位），自动生成 `better-paseo-antigravity-<bot名>`（不写 `extends`，完整复用插件加固与用量源）；未安装该插件时自动降级为 Paseo 原生 `extends: "acp"` 的 `wanda-<bot名>`（默认 Bot 为 `wanda`），也可用 `--mode plugin|acp` 显式指定。
 - 对 `pi` Bot：自动生成 `extends: "pi"` 的 `wanda-<bot名>`（保留已有自定义 `models`，新建时可继承 `pi.models` 并将 `PI_MODEL` 标为默认），同时以 `0600` 权限原子写入 `~/.wanda/paseo-providers.json` 映射。
+- 对 `codex` Bot：使用 `extends: "codex"` 和同一大脑插件映射；模型由 Paseo 运行时发现，不复制基底 `models`，保留已有手写设置。
 - 保护既有会话与手写配置：若目标 Bot 在当前模式下已有绑定条目（如历史遗留的 `better-paseo-antigravity-custom`），原地复用不擅自改名；若目标 Provider ID 已被非 Wanda 的其他配置占用或属于保留内置 ID，直接 fail-closed 拒绝覆盖；使用乐观锁原子写回，且绝不把 `.env` 凭据写入 Paseo 配置。
 
 ### 手动配置 `agy` 多 Bot（参考）
@@ -400,7 +410,7 @@ wanda -p loki paseo unlink --reload
 
 `wanda acp-proxy` 仅代理 `agy acp`，不是 Pi-to-ACP 适配器；对配置了 `AGENT_BACKEND=pi` 的 Bot，若强行配置 `wanda -p <name> acp-proxy`，Paseo 侧实际启动的仍是 `agy` 而非 Pi。
 
-要让 Pi Agent（及后续 Codex、Claude Code 等非 ACP 后端）Bot 在 Paseo 中真正以原生引擎运行并共享同一大脑，统一复用仓库内置的单个极薄 Paseo 钩子插件 [`plugins/paseo-wanda-brain`](../plugins/paseo-wanda-brain/README.md)（推荐直接运行 `wanda paseo sync --all --install-plugin --reload`，或按以下三步手动配置）：
+要让 Pi Agent 和 Codex Bot 在 Paseo 中真正以原生引擎运行并共享同一大脑，统一复用仓库内置的单个极薄 Paseo 钩子插件 [`plugins/paseo-wanda-brain`](../plugins/paseo-wanda-brain/README.md)（推荐直接运行 `wanda paseo sync --all --install-plugin --reload`，或按以下三步手动配置）：
 
 1. 在 `~/.paseo/config.json` 的 `agents.providers` 下用 `"extends": "pi"` 定义自定义 Provider（参考 [`templates/paseo/paseo.config.providers.example.json`](../templates/paseo/paseo.config.providers.example.json) 中的 `wanda-karen` 条目）。
 2. 复制 [`templates/paseo/paseo-providers.json.example`](../templates/paseo/paseo-providers.json.example) 到 `~/.wanda/paseo-providers.json`（权限 `0600`），将 Paseo Provider ID 显式映射到对应的 Wanda profile：
@@ -450,11 +460,15 @@ paseo reload
 | `KNOWLEDGE_SKILLS` | 空 | 仅过滤知识库技能：留空保持原行为与首轮提示词字节；单独 `NONE` 隐藏全部知识库技能，或最多 50 项逗号分隔的 `SKILL_NAME_PATTERN` 名称（去重保序）。非空时必须配置 `KNOWLEDGE_ROOT`；空项、非法名称、混写 `NONE` 均拒绝。缺失技能仅由 doctor 告警，不阻断启动。Bot 私有技能始终保留。 |
 | `ALLOWED_CWD_ROOTS` | 空 | 允许切换的工作目录根路径（逗号分隔）；留空默认限制在当前用户家目录内 |
 | `STATE_FILE` | `~/.wanda/state/state.json` | 桥接状态文件（会话 ID、偏好配置、语言记忆），与工作目录强制隔离 |
-| `AGENT_BACKEND` | `agy` | 按 profile 选择 `agy`（>=1.5.15）或 `pi`（>=1.8.0），不跨后端迁移会话 |
+| `AGENT_BACKEND` | `agy` | 按 profile 选择 `agy`（>=1.5.15）、`pi`（>=1.8.0）或 `codex`（>=0.177.3），不跨后端迁移会话 |
+| `CODEX_BINARY` | `codex` | Codex 可执行文件，服务建议使用持久绝对路径 |
+| `CODEX_MODEL` | 空 | 可选模型 ID，留空使用 CLI 默认值 |
+| `CODEX_EFFORT` | 空 | `none/minimal/low/medium/high/xhigh/ultra`，以模型支持为准 |
+| `CODEX_APPROVAL_MODE` | `default` | 初始模式：`default/accept-edits/auto/plan`；`auto` 关闭审批 |
 | `PI_BINARY` | `pi` | Pi 可执行文件，后台服务建议使用持久绝对路径 |
 | `PI_MODEL` | 空 | 可选 `provider/modelId` 覆盖；空值使用 Pi 默认值 |
 | `PI_THINKING` | 空 | `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`，或留空使用 Pi 默认值；依模型支持 |
-| `PERMISSION_POLICY` | `relaxed` | 权限转发策略（`agy` 与 Pi 共享）：`relaxed`（默认宽松，仅拦破坏性删除、凭据读写、核心文件直写与提权/盲跑脚本）或 `strict`（保守弹窗，仅自动放行 `wanda-brain` 三只读工具）；不是 OS 沙箱 |
+| `PERMISSION_POLICY` | `relaxed` | 权限转发策略（三后端共享，Codex 详见权限指南）：`relaxed`（默认宽松，仅拦破坏性删除、凭据读写、核心文件直写与提权/盲跑脚本）或 `strict`（保守弹窗，仅自动放行 `wanda-brain` 三只读工具）；不是 OS 沙箱 |
 | `PI_APPROVAL_MODE` | `default` | Wanda 扩展初始模式：`default`、`accept-edits`、`auto`、`plan`；交互/隔离差异见上文，不是 OS 沙箱 |
 | `AGY_BINARY` | `agy` | 官方 `agy` 可执行文件路径（在 `launchd` / `systemd` 下建议填绝对路径） |
 | `AGY_PROCESS_PER_SESSION` | `true` | 启动 `agy acp` 时附带 `--process-per-session` |
@@ -544,7 +558,7 @@ wanda bot remove writing [--yes|-y] [--force]       # 别名：wanda profile rem
 
 ### `wanda` 运维 CLI（无需 `pnpm`）
 
-先通过 `wanda init` 配置 `~/.wanda/.env`（`chmod 600`），在本机安装并认证所选后端，将 `.env` 中的 `AGY_BINARY` 或 `PI_BINARY` 设为持久绝对路径，再直接运行以下全局命令（同时也支持 `wanda gateway <命令>` 与 `wanda service <命令>` 别名）。需要 Node.js >= 24，无需额外依赖或 root 权限。
+先通过 `wanda init` 配置 `~/.wanda/.env`（`chmod 600`），在本机安装并认证所选后端，将 `.env` 中的 `AGY_BINARY`、`PI_BINARY` 或 `CODEX_BINARY` 设为持久绝对路径，再直接运行以下全局命令（同时也支持 `wanda gateway <命令>` 与 `wanda service <命令>` 别名）。需要 Node.js >= 24，无需额外依赖或 root 权限。
 
 ```sh
 wanda doctor

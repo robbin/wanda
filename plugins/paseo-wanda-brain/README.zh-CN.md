@@ -2,7 +2,7 @@
 
 [English](./README.md) | 简体中文 · [Paseo 完整接入指南](../../docs/paseo.zh-CN.md)
 
-这是一个极薄的纯服务端 [Paseo](https://paseo.sh) 生命周期钩子插件，用于在 Paseo 中把本机 Wanda Bot 的共享大脑（`shared/USER.md`、`BOT.md`、`MEMORY.md`、主题记忆、技能索引、`KNOWLEDGE_ROOT` 指引与 `wanda-brain` stdio MCP 工具）挂载到显式映射的自定义 Provider——主要面向 Pi Agent（`extends: "pi"`）及后续 Codex、Claude Code 等不走 `wanda acp-proxy` 的非 ACP 引擎。
+这是一个极薄的纯服务端 [Paseo](https://paseo.sh) 生命周期钩子插件，用于在 Paseo 中把本机 Wanda Bot 的共享大脑（`shared/USER.md`、`BOT.md`、`MEMORY.md`、主题记忆、技能索引、`KNOWLEDGE_ROOT` 指引与 `wanda-brain` stdio MCP 工具）挂载到显式映射的自定义 Provider——主要面向 Pi Agent（`extends: "pi"`）、Codex（`extends: "codex"`） 等不走 `wanda acp-proxy` 的非 ACP 引擎。
 
 ## 工作原理
 

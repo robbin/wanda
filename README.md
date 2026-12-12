@@ -25,20 +25,20 @@
 
 A lightweight, local Personal Bot hub built to capture and compound what matters most in the agent era: your personal data assets—preferences, long-term memory, self-evolving skills, redacted and bounded searchable conversation archives (not complete raw tool logs or full attachment contents), isolated credentials, recurring schedules, and collaboration habits.
 
-Wanda does not spend energy building UI/UX or reinventing an agent loop. It sits cleanly in the middle—powered by the official Google Antigravity CLI (`agy acp`, default) or Pi Agent (`pi --mode rpc`), selected per profile—so your local filesystem brain stays durable, editable, and portable even as models, CLIs, and frontends evolve.
+Wanda does not spend energy building UI/UX or reinventing an agent loop. It sits cleanly in the middle—powered by the official Google Antigravity CLI (`agy acp`, default), Pi Agent (`pi --mode rpc`) or Codex CLI (`codex app-server --stdio`), selected per profile—so your local filesystem brain stays durable, editable, and portable even as models, CLIs, and frontends evolve.
 
 ## Architecture
 
 ```text
-Agent loop (agy / pi)  <--->  Personal Bot Hub (Wanda)  <--->  UI / Entry (Telegram / Paseo)
+Agent loop (agy / pi / codex)  <--->  Personal Bot Hub (Wanda)  <--->  UI / Entry (Telegram / Paseo)
 
-Telegram (Phone / Desktop)  <-- long polling -->  Wanda (~/.wanda)     <-- ACP / Pi RPC -->  agy / pi
+Telegram (Phone / Desktop)  <-- long polling -->  Wanda (~/.wanda)     <-- ACP / Pi RPC / Codex NDJSON -->  agy / pi / codex
 Paseo (agy bots)            <-- stdio ACP    -->  wanda acp-proxy      <-- stdio ACP    -->  Official agy CLI
 Paseo (pi / non-ACP bots)   <-- hook plugin  -->  paseo-wanda-brain    <-- wanda CLI    -->  Wanda (~/.wanda)
 ```
 
 - Top layer (Telegram + Paseo): mobile check-ins, proactive pushes, and long threads on Telegram; focused per-task desktop sessions on Paseo—both sharing one brain.
-- Bottom layer (`agy` / `pi`): model auth, subscriptions, tool execution, MCP, and general skills stay in native local agent CLIs—zero LLM SDKs inside Wanda.
+- Bottom layer (`agy` / `pi` / `codex`): model auth, subscriptions, tool execution, MCP, and general skills stay in native local agent CLIs—zero LLM SDKs inside Wanda.
 - Middle layer (Wanda): only two production dependencies (`grammy` and `zod`), no public server or reverse proxy, neatly isolated under `~/.wanda/`:
 
 ```text
@@ -61,14 +61,14 @@ Read [PHILOSOPHY.md](./PHILOSOPHY.md) for the full design philosophy, compoundin
 - Layered long-term memory & history recall: three-tier progressive disclosure across shared `shared/USER.md`, frozen `BOT.md` + 16 KiB `MEMORY.md`, and on-demand `memory/<topic>.md` notes with atomic pre-write backups; redacted monthly `history/YYYY-MM.jsonl`, thin stdio MCP (`wanda-brain`), local `/history` search, and topic-aware anti-entropy `/review` proposals with one-tap approval. ([Architecture](./docs/memory-architecture.md) · [Details](./docs/reference.md#long-term-memory-and-local-history))
 - Self-evolving skill lifecycle: proposal-first Bot skills under `.agents/skills/`, supporting `scripts/` and `references/`, usage telemetry, read-only `/skills audit`, post-turn nudges, and content-addressed snapshot rollback. ([Details](./docs/reference.md#skill-manager))
 - Resilient Cron & Heartbeat: isolated temporary-session schedules, digest-bound approval, decoupled delivery retry, per-job KV state, deterministic `preflight` scripts, `contextFrom` chaining, incident deduplication, quota backoff, and reply-to-broadcast continuity. ([Details](./docs/reference.md#scheduled-tasks-and-heartbeat))
-- Paseo / ACP shared brain: one-command `wanda paseo sync --all --install-plugin --reload` integration—`agy` bots run via `wanda acp-proxy` (automatically using named `better-paseo-antigravity` slots when installed, or generic ACP otherwise), while Pi Agent and future non-ACP bots share the single bundled [`paseo-wanda-brain`](./plugins/paseo-wanda-brain/README.md) hook plugin so desktop and Telegram sessions share `BOT.md`, `MEMORY.md`, skills, and history without Telegram credentials. ([Paseo Setup Guide](./docs/paseo.md) · [Templates](./templates/paseo/paseo.config.providers.example.json))
+- Paseo / ACP shared brain: one-command `wanda paseo sync --all --install-plugin --reload` integration—`agy` bots run via `wanda acp-proxy` (automatically using named `better-paseo-antigravity` slots when installed, or generic ACP otherwise), while Pi Agent and Codex bots share the single bundled [`paseo-wanda-brain`](./plugins/paseo-wanda-brain/README.md) hook plugin so desktop and Telegram sessions share `BOT.md`, `MEMORY.md`, skills, and history without Telegram credentials. ([Paseo Setup Guide](./docs/paseo.md) · [Templates](./templates/paseo/paseo.config.providers.example.json))
 
 ## Quick Start
 
 ### Requirements
 
 - Always-on macOS or Linux machine with Node.js >= 24 (`pnpm` is only needed for source development)
-- Authenticated local backend: official Google Antigravity CLI (`agy >= 1.5.15`, default) or Pi Agent (`pi >= 1.8.0`)
+- Authenticated local backend: official Google Antigravity CLI (`agy >= 1.5.15`, default), Pi Agent (`pi >= 1.8.0`) or Codex CLI (`codex >= 0.177.3`)
 - Telegram account
 
 ### 1. Prepare Your Telegram Bot Token and User ID
@@ -108,7 +108,7 @@ TELEGRAM_BOT_TOKEN=123456789:AA...
 TELEGRAM_ALLOWED_USER_IDS=123456789
 ```
 
-If the selected CLI is installed outside standard system paths, set `AGY_BINARY` or `PI_BINARY` in `~/.wanda/.env` to its persistent absolute path so background services can locate it.
+If the selected CLI is installed outside standard system paths, set `AGY_BINARY`, `PI_BINARY` or `CODEX_BINARY` in `~/.wanda/.env` to its persistent absolute path so background services can locate it.
 
 To select Pi for this profile:
 
@@ -122,12 +122,24 @@ PI_APPROVAL_MODE=default
 
 Authenticate in Pi locally first. `PI_MODEL` optionally selects `provider/modelId`; `PI_THINKING` accepts `off|minimal|low|medium|high|xhigh|max` (empty uses Pi defaults). `/model` selects Pi providers/models; `/provider` explains this instead of offering Gemini fallback. `/status` identifies the backend. Pi sessions are stored under `dirname(STATE_FILE)/pi-sessions`, never mixed with agy sessions.
 
-Pi loads a thin, dependency-free approval/MCP extension via `-e`, preserving native extensions and `builtin:mcp`. Both `agy` and `pi` share the same permission policy (`PERMISSION_POLICY=relaxed` by default, `strict` optional) and `/mode` (`default`/`accept-edits`/`auto`/`plan`). This is not an OS sandbox. See the [permission guide](./docs/permissions.md) and [backend reference](./docs/reference.md#local-agent-backends).
+Pi loads a thin, dependency-free approval/MCP extension via `-e`, preserving native extensions and `builtin:mcp`. All three backends share the same permission policy (`PERMISSION_POLICY=relaxed` by default, `strict` optional) and `/mode` (`default`/`accept-edits`/`auto`/`plan`). This is not an OS sandbox. See the [permission guide](./docs/permissions.md) and [backend reference](./docs/reference.md#local-agent-backends).
+
+For Codex, run `codex login` on the host, then set these values for the bot:
+
+```dotenv
+AGENT_BACKEND=codex
+CODEX_BINARY=codex
+CODEX_MODEL=
+CODEX_EFFORT=
+CODEX_APPROVAL_MODE=default
+```
+
+Blank model and effort use CLI defaults. `/mode auto` disables approval and sandboxing. Codex Cron defaults to read-only; unattended full access requires explicit `mode: "full"` and approval of the current digest.
 
 ### 4. Verify and Start
 
 ```sh
-# Check Node >= 24, selected agy >= 1.5.15 / Pi >= 1.8.0, config and isolation
+# Check Node >= 24, selected agy >= 1.5.15 / Pi >= 1.8.0 / Codex >= 0.177.3, config and isolation
 wanda doctor
 
 # Option A: test in the foreground first
@@ -185,7 +197,7 @@ pnpm build && pnpm start    # or `pnpm dev`
 | `/btw` | `<question>` | Independent read-only quick ask (120s), BOT.md + MEMORY.md + bounded recent main-session reference, no history archive |
 | `/bg` | `<task> / list / cancel <id or all>` | Independent background task with its own approval/cancel cards and artifact delivery |
 | `/cwd` | `[path \| reset]` | View, change, or reset the default working directory for future sessions |
-| `/status`, `/usage`, `/compact` | `[--skip-flush] [instructions]` | Inspect backend/context, query agy quota or Pi active-session tokens/estimated cost (not quota), or compact |
+| `/status`, `/usage`, `/compact` | `[--skip-flush] [instructions]` | Inspect backend/context, query agy quota, Codex account limits or Pi active-session tokens/estimated cost (not quota), or compact |
 | `/topic` | `[new/rename] <name>` / `delete [force]` | Manage Telegram private-chat topics (Threaded Mode) |
 | `/send` | `<path> [\| caption]` | Fetch a local file or media (up to 50MB) without interrupting a turn |
 | `/commands` | | List native commands advertised by the active session (e.g. `/swarm`, `/plan`) |
@@ -226,7 +238,7 @@ Full environment variables, service options, and migration steps from `agy-teleg
 | Document | Purpose |
 | --- | --- |
 | [PHILOSOPHY.md](./PHILOSOPHY.md) | Product philosophy, three-layer boundaries, and engineering tenets |
-| [docs/paseo.md](./docs/paseo.md) | One-command Paseo provider sync (`agy` + `pi`) and `paseo-wanda-brain` plugin setup |
+| [docs/paseo.md](./docs/paseo.md) | One-command Paseo provider sync (`agy` + `pi` + `codex`) and `paseo-wanda-brain` plugin setup |
 | [docs/memory-architecture.md](./docs/memory-architecture.md) | Three-tier progressive disclosure memory (`USER.md` / `MEMORY.md` / `memory/<topic>.md`) and atomic backups |
 | [docs/usage-guide.md](./docs/usage-guide.md) | When to use raw agent CLIs vs. Wanda, plus daily asset-compounding habits |
 | [docs/permissions.md](./docs/permissions.md) | Permission policies (`relaxed`/`strict`), `/mode` levels, high-risk redlines, and circuit breakers |

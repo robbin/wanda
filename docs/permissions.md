@@ -6,11 +6,20 @@ English | [简体中文](./permissions.zh-CN.md) · [Back to README](../README.m
 
 You do not need to memorize combinations for daily use—three rules cover almost everything:
 
-- Leave the default as-is (`PERMISSION_POLICY=relaxed` + `/mode default`): ordinary file reads/edits, `git` commands, dev tools, and external MCP tools run silently without prompts, while high-risk redlines ask for once-only confirmation.
+- Leave the default as-is (`PERMISSION_POLICY=relaxed` + `/mode default`): ordinary file reads/edits, `git` commands, dev tools, and external MCP tools (except on Codex) run silently without prompts, while high-risk redlines ask for once-only confirmation.
 - Want zero prompts temporarily (even for redlines): send `/mode auto` in Telegram.
 - Want read-only planning with no writes or shell execution: send `/mode plan`.
 
-`/mode accept-edits` exists for parity with native `agy` and `pi` modes. Under the default `relaxed` policy, it behaves identically to `default`, so you can safely ignore it day-to-day.
+On agy and Pi, `/mode accept-edits` exists for parity with native `agy` and `pi` modes. Under the default `relaxed` policy, it behaves identically to `default`, so you can safely ignore it day-to-day.
+
+## Codex approval boundaries
+
+`CODEX_APPROVAL_MODE` sets the initial mode. A saved Codex `/mode` takes precedence; another backend's `auto` is not inherited. The agy/Pi mode tables and session grants below do not apply to Codex.
+
+- `default` + `relaxed`: ordinary commands, non-sensitive patches and mounted Wanda brain tools may run automatically. External MCP, risky commands, credentials and core file changes require once-only approval.
+- `default` + `strict`: only mounted read-only brain tools auto-approve. Commands, patches and other tools require approval. `accept-edits` additionally allows non-sensitive patches, but still asks about commands.
+- `plan`: read-only, sandbox network off, no execution, writes or interactive forms. `auto`: full access without approval, bypassing these checks. Other modes use `untrusted`; only `plan` has filesystem sandboxing. The policy can only intercept callbacks sent by the CLI.
+- Every patch path and both sides of a move are checked. Missing, ambiguous, expired or over-budget associations are denied. Grants are once-only; three consecutive manual denials interrupt just that turn.
 
 ## Two Layers: Policy vs. Mode
 
@@ -104,7 +113,8 @@ Outside `auto` mode, matching any redline below always requires explicit once-on
 
 - `/btw` (quick ask): runs in an isolated read-only `plan` session; only read-only `wanda-brain` tools auto-approve, and all write/exec permission requests are declined.
 - `/bg` (background task): inherits the chat's `/mode` and `PERMISSION_POLICY`; ordinary work runs silently under `relaxed`, redlines pop up `[Background Task #id]` once-only cards, and an independent 3-denial breaker stops only that background job without disturbing foreground turns.
-- Cron (scheduled tasks): runs in unattended isolated sessions defaulting to `full` (mapped to `auto`); schedule creation/updates remain gated by 64-char SHA-256 digest review.
+- agy / Pi Cron (scheduled tasks): runs in unattended isolated sessions defaulting to `full` (mapped to `auto`); schedule creation/updates remain gated by 64-char SHA-256 digest review.
+- Codex Cron: omitted mode, `auto`, and manually triggered unapproved jobs run as `plan`. Only explicit `mode: "full"` with the current digest approved disables approvals. Old grants from other backends do not count. `/bg` inherits the foreground mode; `/btw` always uses `plan`.
 
 ## Honest Boundary
 
