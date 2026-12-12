@@ -8,7 +8,7 @@ import { CONSECUTIVE_DENY_LIMIT, type PermissionPolicy } from "../permission-pol
 import { CODEX_CAPABILITIES, BackendRpcError, backendErrorKind, type AcpCallOptions, type AgentBackend,
   type CompactResult, type ElicitationRequest, type ElicitationResult, type PermissionOutcome, type PermissionRequest,
   type PromptContentBlock, type PromptResult, type RpcId, type SessionInfo, type SessionOpenOptions, type SessionUpdate, type SteerResult } from "../types.js";
-import { classify, commandMethod, decision, mcpMethod, modes, patchMethod, PatchIndex, policy, sandboxPolicy, type Mode } from "./approvals.js";
+import { classify, commandMethod, decision, mcpMethod, modes, patchMethod, PatchIndex, policy, sandboxPolicy, validMcpServer, type Mode } from "./approvals.js";
 import { configOptions, inputBlocks, listPages, loadModels, parseRateLimits, skillRoots, threadConfig, type Model, type Settings } from "./protocol.js";
 import { CodexServer, object, startServer, validId, type EventFrame, type Fields } from "./transport.js";
 
@@ -291,12 +291,14 @@ export class CodexAppServerClient implements AgentBackend {
     const reply = (allow: boolean) => server.send({ id, result: decision(method, allow) });
     if ([...this.callbacks.values()].some(cb => cb.server === server && cb.id === id)) throw invalid();
     if (!s || !turn?.id || turn.cancelled || turn.compact || p.turnId !== turn.id || this.callbacks.size >= 64 ||
-        s.unattended || Buffer.byteLength(JSON.stringify(p)) > 64 * 1024) return reply(false);
+        Buffer.byteLength(JSON.stringify(p)) > 64 * 1024) return reply(false);
+    // Unattended plan can use the same proven reads as /btw, never an approval card.
+    if (s.unattended && s.mode !== "plan") return reply(false);
     const form = method === mcpMethod && (p._meta == null || object(p._meta) && !("codex_approval_kind" in p._meta));
     const rpcId = ++this.sequence;
     const pending: Callback = { server, session: s, turn, method, id, form, itemId: validId(p.itemId) ? p.itemId : undefined };
     if (form) {
-      if (!validId(p.serverName) || typeof p.mode !== "string" || !["form", "openai/form", "openaiForm"].includes(p.mode) || typeof p.message !== "string" ||
+      if (!validMcpServer(p.serverName) || typeof p.mode !== "string" || !["form", "openai/form", "openaiForm"].includes(p.mode) || typeof p.message !== "string" ||
           !object(p.requestedSchema) || !this.questions.size || s.mode === "plan") return reply(false);
       this.callbacks.set(rpcId, pending);
       for (const fn of this.questions) fn({ sessionId: s.id, rpcId, message: redact(p.message), mode: "form", requestedSchema: p.requestedSchema });
@@ -304,7 +306,7 @@ export class CodexAppServerClient implements AgentBackend {
     }
     const verdict = classify(method, p, turn.patches, s.cwd, s.mode, this.options.permissionPolicy ?? "relaxed", s.brain);
     if (verdict === "allow") return reply(true);
-    if (verdict === "deny" || !this.permissions.size) return reply(false);
+    if (verdict === "deny" || s.unattended || !this.permissions.size) return reply(false);
     this.callbacks.set(rpcId, pending);
     for (const fn of this.permissions) fn({ sessionId: s.id, rpcId, toolCall: verdict, options: [
       { kind: "allow_once", optionId: "allow", name: "Allow once" }, { kind: "reject_once", optionId: "deny", name: "Deny" },

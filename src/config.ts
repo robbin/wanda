@@ -94,7 +94,7 @@ const envSchema = z.object({
   AGENT_BACKEND: z.enum(AGENT_BACKENDS).default(DEFAULT_BACKEND),
   CODEX_BINARY: z.string().trim().min(1).default("codex"),
   CODEX_MODEL: z.string().trim().max(200).default(""),
-  CODEX_EFFORT: z.enum(["", "none", "minimal", "low", "medium", "high", "xhigh", "ultra"]).default(""),
+  CODEX_EFFORT: z.enum(["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]).default(""),
   CODEX_APPROVAL_MODE: z.enum(["default", "accept-edits", "auto", "plan"]).default("default"),
   PI_BINARY: z.string().trim().min(1).default("pi"),
   PI_MODEL: z.string().trim().default(""),

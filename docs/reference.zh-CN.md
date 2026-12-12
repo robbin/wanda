@@ -68,6 +68,8 @@ Wanda 工具审批透传已有 Telegram 权限卡片；支持的 `extension_ui_r
 
 Wanda 按线程注入大脑 MCP，额外加载通过验证、未被私有技能覆盖的知识库技能目录，不修改宿主配置。常规线程仍可能使用宿主配置的工具。审批与 `/bg`、`/btw` 规则见[权限指南](./permissions.zh-CN.md#codex-的审批边界)。
 
+与 agy、Pi 相同，`relaxed` 下的 `default` 和 `accept-edits` 自动放行普通操作与合法外部 MCP。Codex 的补丁目标和命令工作目录可位于当前目录、`KNOWLEDGE_ROOT` 或 `ALLOWED_CWD_ROOTS` 内。`strict` 和 `plan` 可自动放行经校验的 shell 读取、列目录与搜索，不能含未知动作、敏感路径或输出重定向。`plan` 拒绝其他命令、写入、外部 MCP 与交互表单。
+
 Review 需要当前用户私有、非链接的 `$CODEX_HOME/auth.json`（默认 `~/.codex/auth.json`），不支持仅钥匙串认证。凭据以 `0600` 复制到独立临时目录，刷新不会写回。Review 使用干净的 HOME、空工作目录、禁用 MCP、Apps、hooks、插件和技能的配置，以及只读临时线程。提交前核验 MCP、hooks 和技能为空；遇到工具、回调或异常输出即失败。只在提交前遇到 SQLite 锁竞争时限时重试，进程组回收后删除临时目录。
 
 ## Gemini API 前台回退
@@ -463,12 +465,12 @@ paseo reload
 | `AGENT_BACKEND` | `agy` | 按 profile 选择 `agy`（>=1.5.15）、`pi`（>=1.8.0）或 `codex`（>=0.177.3），不跨后端迁移会话 |
 | `CODEX_BINARY` | `codex` | Codex 可执行文件，服务建议使用持久绝对路径 |
 | `CODEX_MODEL` | 空 | 可选模型 ID，留空使用 CLI 默认值 |
-| `CODEX_EFFORT` | 空 | `none/minimal/low/medium/high/xhigh/ultra`，以模型支持为准 |
+| `CODEX_EFFORT` | 空 | `none/minimal/low/medium/high/xhigh/max/ultra/persistent`，以模型支持为准 |
 | `CODEX_APPROVAL_MODE` | `default` | 初始模式：`default/accept-edits/auto/plan`；`auto` 关闭审批 |
 | `PI_BINARY` | `pi` | Pi 可执行文件，后台服务建议使用持久绝对路径 |
 | `PI_MODEL` | 空 | 可选 `provider/modelId` 覆盖；空值使用 Pi 默认值 |
 | `PI_THINKING` | 空 | `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`，或留空使用 Pi 默认值；依模型支持 |
-| `PERMISSION_POLICY` | `relaxed` | 权限转发策略（三后端共享，Codex 详见权限指南）：`relaxed`（默认宽松，仅拦破坏性删除、凭据读写、核心文件直写与提权/盲跑脚本）或 `strict`（保守弹窗，仅自动放行 `wanda-brain` 三只读工具）；不是 OS 沙箱 |
+| `PERMISSION_POLICY` | `relaxed` | 三后端共享。`relaxed` 自动放行普通操作，保留敏感红线；`strict` 仅自动放行安全读取，`accept-edits` 另允许普通编辑。策略不是 OS 沙箱 |
 | `PI_APPROVAL_MODE` | `default` | Wanda 扩展初始模式：`default`、`accept-edits`、`auto`、`plan`；交互/隔离差异见上文，不是 OS 沙箱 |
 | `AGY_BINARY` | `agy` | 官方 `agy` 可执行文件路径（在 `launchd` / `systemd` 下建议填绝对路径） |
 | `AGY_PROCESS_PER_SESSION` | `true` | 启动 `agy acp` 时附带 `--process-per-session` |

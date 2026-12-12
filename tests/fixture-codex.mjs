@@ -62,11 +62,21 @@ async function work(threadId, turnId, text) {
     event("item/completed", { ...common, item: { id: itemId, type: "commandExecution", status: "completed", aggregatedOutput: "PRIVATE_RESULT" } });
     await steered.promise;
   }
+  if (text.endsWith("plan-read-check")) {
+    const read = { type: "read", command: "cat readme.txt", name: "readme.txt", path: resolve(process.cwd(), "readme.txt") };
+    const shell = (script, action) => request("item/commandExecution/requestApproval", {
+      ...ids, kind: "command", cwd: process.cwd(), command: `/bin/zsh -lc '${script}'`, commandActions: [action],
+    });
+    await shell(read.command, read);
+    await shell("printf blocked > write-check.txt", { type: "unknown", command: "printf blocked > write-check.txt" });
+  }
   if (text === "approval") {
     await command("echo ok"); await command("rm -rf scratch"); await command("cat .env"); await command("echo bad > BOT.md");
     await mcp("wanda-brain", "memory_read"); await mcp("wanda-brain", "memory_write"); await mcp("external", "write");
     await request("mcpServer/elicitation/request", { ...common, mode: "form", serverName: "external", message: "Choose?", requestedSchema: { type: "object" } });
     await request("unsupported", common);
+    await mcp("Wanda-Brain", "memory_read");
+    await mcp("WANDA-BRAIN", "memory_write");
   }
   if (text.startsWith("patch")) {
     const changes = [change("ordinary.txt")];

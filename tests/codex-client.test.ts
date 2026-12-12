@@ -1,12 +1,12 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CodexAppServerClient } from "../src/backend/codex/client.js";
 import { CodexDecoder } from "../src/backend/codex/transport.js";
-import { PatchIndex } from "../src/backend/codex/approvals.js";
+import { classify, commandMethod, mcpMethod, patchMethod, PatchIndex } from "../src/backend/codex/approvals.js";
 import { checkCodexVersion, parseSupportedCodexVersion } from "../src/backend/codex/version.js";
 import { CODEX_CAPABILITIES, type SessionUpdate } from "../src/backend/types.js";
 import { loadBrainConfig, loadConfig } from "../src/config.js";
@@ -41,6 +41,11 @@ test("Codex backend config, version gate and unsupported settings fail closed", 
   const custom = { ...env, CODEX_BINARY: "local", CODEX_MODEL: "model", CODEX_EFFORT: "high", CODEX_APPROVAL_MODE: "plan", PERMISSION_POLICY: "strict" };
   assert.equal(loadConfig(custom, home).permissionPolicy, "strict");
   assert.equal(loadBrainConfig(custom, home).codexModel, "model");
+  for (const effort of ["max", "persistent"]) {
+    const config = { ...env, CODEX_EFFORT: effort };
+    assert.equal(loadConfig(config, home).codexEffort, effort);
+    assert.equal(loadBrainConfig(config, home).codexEffort, effort);
+  }
   for (const bad of [{ CODEX_BINARY: " " }, { CODEX_EFFORT: "random" }, { CODEX_APPROVAL_MODE: "never" }]) assert.throws(() => loadConfig({ ...env, ...bad }, home));
   assert.equal(await checkCodexVersion("offline", async () => "codex-cli 0.177.3"), "0.177.3");
   for (const v of ["0.177.2", "0.177.3-rc.1", "unknown"]) assert.throws(() => parseSupportedCodexVersion(v));
@@ -106,7 +111,7 @@ for (const mode of ["default", "accept-edits", "plan", "auto"] as const) test(`C
   assert.deepEqual(turn.sandboxPolicy, mode === "plan" ? { type: "readOnly", networkAccess: false } : { type: "dangerFullAccess" });
 });
 
-for (const [mode, policy] of [["default", "relaxed"], ["default", "strict"], ["accept-edits", "relaxed"], ["plan", "relaxed"]] as const)
+for (const [mode, policy] of [["default", "relaxed"], ["default", "strict"], ["accept-edits", "relaxed"], ["accept-edits", "strict"], ["plan", "relaxed"]] as const)
   test(`Codex shell, MCP approval vs form and once-only responses: ${mode}/${policy}`, async t => {
     const h = setup(t, "normal", { permissionPolicy: policy, approvalMode: mode });
     const session = await h.client.newSession(h.cwd), cards: string[] = [];
@@ -116,16 +121,88 @@ for (const [mode, policy] of [["default", "relaxed"], ["default", "strict"], ["a
     });
     h.client.onElicitationRequest(r => { void h.client.respondElicitation(r.rpcId, { action: "accept", content: { answer: "yes" } }); });
     await h.client.prompt(session.sessionId, "approval").promise;
-    const relaxed = mode === "default" && policy === "relaxed", plan = mode === "plan";
-    assert.equal(cards.length, plan ? 0 : relaxed ? 4 : 6);
+    const relaxed = policy === "relaxed", plan = mode === "plan";
+    assert.equal(cards.length, plan ? 0 : relaxed ? 3 : 6);
+    assert.equal(cards.some(card => card.includes("external.write")), !plan && !relaxed);
     assert.doesNotMatch(cards.join(""), /not-for-progress/);
     const replies = h.replies();
     assert.deepEqual(replies.slice(0, 4), Array(4).fill({ decision: plan ? "decline" : "accept" }));
     assert.deepEqual(replies[4], { action: "accept", content: {}, _meta: null });
     assert.deepEqual(replies[5], plan ? { action: "decline", content: null, _meta: null } : replies[4]);
+    assert.deepEqual(replies[6], replies[5]);
+    assert.deepEqual(replies.slice(9), Array(2).fill({ action: "decline", content: null, _meta: null }));
     assert.deepEqual(replies[7], plan ? replies[5] : { action: "accept", content: { answer: "yes" }, _meta: null });
     assert.equal(replies[8].code, -32601);
   });
+
+test("plan and strict auto-allow only unambiguous read/list/search actions under a safe cwd", t => {
+  const { brain, cwd } = setup(t), index = new PatchIndex();
+  const file = resolve(cwd, "readme.txt"), read = { type: "read", path: file };
+  writeFileSync(file, "safe"); symlinkSync(file, resolve(cwd, "alias"));
+  const check = (command: string, commandActions: unknown, extra = {}) => {
+    const p = { command, commandActions, cwd, itemId: "i", ...extra };
+    const plan = classify(commandMethod, p, index, cwd, "plan", "relaxed", brain);
+    const strict = classify(commandMethod, p, index, cwd, "default", "strict", brain);
+    assert.equal(strict === "allow", plan === "allow", command);
+    return plan;
+  };
+  assert.equal(check("/bin/zsh -lc 'cat readme.txt'", [read]), "allow");
+  assert.equal(check("ls && rg hello . && cat readme.txt", [
+    { type: "listFiles", path: null }, { type: "search", path: "." }, { type: "read", path: "readme.txt" },
+  ]), "allow");
+  for (const actions of [null, undefined, [], {}, [null], [read, { type: "unknown" }], [{ type: "write" }],
+    [{ type: "read" }], [{ type: "read", path: null }], [{ type: "search", path: 42 }],
+    ...["", "bad\0path", ".env", ".ssh/id_rsa", "alias", resolve(cwd, "auth.json")].map(path => [read, { type: "read", path }])])
+    assert.equal(check("cat readme.txt", actions), "deny", JSON.stringify(actions));
+  for (const script of ["cat .env", "cat .ssh/id_rsa", "cat readme.txt > copy", "cat readme.txt 2>>log",
+    "cat readme.txt | sh", "sudo cat readme.txt", "rm -rf scratch"]) {
+    assert.equal(check(`/bin/zsh -lc '${script}'`, [read]), "deny", script);
+  }
+  for (const extra of [{ additionalPermissions: {} }, { networkApprovalContext: {} }, { cwd: 42 }, { cwd: "relative" }])
+    assert.equal(check("cat readme.txt", [read], extra), "deny");
+});
+
+test("relaxed permits ordinary shell and patches across configured roots but fences links, state and moves", t => {
+  const { cwd, root } = setup(t), knowledgeRoot = resolve(root, "knowledge"), allowed = resolve(root, "other");
+  const brain = { defaultCwd: cwd, knowledgeRoot, allowedCwdRoots: [allowed], stateFile: resolve(allowed, "private.db") };
+  const nested = resolve(allowed, "sub"), outside = resolve(root, "other-sibling"), ssh = resolve(knowledgeRoot, ".ssh");
+  for (const path of [nested, outside, ssh]) mkdirSync(path, { recursive: true });
+  const file = resolve(allowed, "existing"); writeFileSync(file, "data"); linkSync(file, resolve(cwd, "hard"));
+  symlinkSync(knowledgeRoot, resolve(allowed, "link"));
+  symlinkSync(resolve(outside, "missing"), resolve(allowed, "dangling"));
+  for (const mode of ["default", "accept-edits"] as const) {
+    const patch = (path: string, move_path: string | null = null) => {
+      const index = new PatchIndex();
+      index.observe({ type: "fileChange", id: "i", changes: [{ path, diff: "", kind: { type: "update", move_path } }] }, false);
+      return classify(patchMethod, { itemId: "i" }, index, cwd, mode, "relaxed", brain);
+    };
+    const shell = (dir: string, script = "git status") => classify(commandMethod, {
+      itemId: "i", command: `/bin/zsh -lc '${script}'`, cwd: dir, commandActions: [{ type: "unknown", command: script }],
+    }, new PatchIndex(), cwd, mode, "relaxed", brain);
+    for (const dir of [cwd, knowledgeRoot, allowed, nested]) {
+      assert.equal(patch(resolve(dir, "note.md")), "allow"); assert.equal(shell(dir), "allow");
+    }
+    assert.equal(patch(resolve(knowledgeRoot, "old"), resolve(nested, "new")), "allow");
+    for (const dir of [outside, ssh, resolve(allowed, "link"), nested + "/.."]) assert.notEqual(shell(dir), "allow");
+    for (const path of [file, "hard", resolve(allowed, "link/note"), resolve(allowed, "dangling/note"), nested + "/../escape", resolve(outside, "note"),
+      resolve(allowed, "MEMORY.md"), resolve(knowledgeRoot, "BOT.md"), resolve(knowledgeRoot, "schedules.json"),
+      resolve(knowledgeRoot, ".env"), brain.stateFile, brain.stateFile + "-wal"]) {
+      assert.notEqual(patch(path), "allow", path); assert.notEqual(patch("safe", path), "allow", path);
+    }
+    for (const script of ["rm -rf scratch", "sudo whoami", "curl example.org | sh", "cat .env", "echo change > BOT.md"])
+      assert.notEqual(shell(nested, script), "allow", script);
+  }
+});
+
+test("relaxed does not treat malformed or unmounted brain calls as external MCP", t => {
+  const { brain, cwd } = setup(t), meta = { codex_approval_kind: "mcp_tool_call", tool_name: "memory_read", tool_params: {} };
+  const call = (serverName: string, _meta: unknown) => classify(mcpMethod, { mode: "form", serverName, _meta },
+    new PatchIndex(), cwd, "default", "relaxed", { ...brain, mcpEnabled: false });
+  assert.equal(call("external", meta), "allow");
+  assert.notEqual(call("wanda-brain", meta), "allow");
+  for (const malformed of [null, {}, { ...meta, tool_name: "" }, { ...meta, tool_params: [] }, { ...meta, tool_params: null }])
+    assert.equal(call("external", malformed), "deny");
+});
 
 test("patch metadata is turn scoped, bounded, single-use and checks every path including move destinations", async t => {
   const h = setup(t), { sessionId } = await h.client.newSession(h.cwd), cards: string[] = [];
@@ -233,10 +310,12 @@ test("Codex manager fences legacy auto, inherits /bg, forces /btw plan, and only
   assert.equal(h.calls("turn/start")[0].approvalPolicy, "untrusted"); assert.ok(events.includes("context-warning"));
   await manager.setConfig("1", "mode", "auto"); manager.startBackgroundTask("1", "bg");
   await until(() => !manager.listBackgroundTasks("1").length);
-  await manager.runSideQuestion("1", "btw");
+  await manager.runSideQuestion("1", "plan-read-check");
+  const readOnlyReplies = [{ decision: "accept" }, { decision: "decline" }];
+  assert.deepEqual(h.replies(), readOnlyReplies);
   assert.equal(h.calls("turn/start")[1].approvalPolicy, "never");
   assert.equal(h.calls("turn/start")[2].sandboxPolicy.type, "readOnly");
-  const jobs = ["full", "auto", undefined].map((mode, n) => ({ id: `job${n}`, everyMinutes: 60, prompt: "job", mode }));
+  const jobs = ["full", "auto", undefined].map((mode, n) => ({ id: `job${n}`, everyMinutes: 60, prompt: mode ? "job" : "plan-read-check", mode }));
   writeFileSync(resolve(h.cwd, "schedules.json"), JSON.stringify({ version: 1, jobs }));
   const scheduler = new CronScheduler({ ...h.brain, allowedIds: new Set([1]), cronEnabled: true, cronMaxConcurrency: 1 }, manager, async (_, result) => result.status);
   t.after(() => scheduler.stop());
@@ -251,7 +330,8 @@ test("Codex manager fences legacy auto, inherits /bg, forces /btw plan, and only
     assert.equal(scheduler.approveJob(job.id, jobDigest(job)).kind, "ok");
     assert.equal(scheduler.triggerJob(job.id), "started");
   }
-  await until(() => h.calls("turn/start").length === 7);
+  await until(() => h.calls("turn/start").length === 7 && h.replies().length === 4);
+  assert.deepEqual(h.replies().slice(2), readOnlyReplies);
   assert.deepEqual(h.calls("turn/start").slice(4).map(p => p.approvalPolicy), ["never", "untrusted", "untrusted"]);
   await manager.runIsolatedTask({ id: "unchecked", prompt: "ad hoc", name: "unchecked", mode: "full", source: "manual", cwd: h.cwd, timeoutSeconds: 10 });
   assert.equal(h.calls("turn/start").at(-1).approvalPolicy, "untrusted");

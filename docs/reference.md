@@ -68,6 +68,8 @@ Run `codex login` locally and set `AGENT_BACKEND=codex` for the profile. One `co
 
 Wanda mounts brain MCP per thread and adds validated knowledge skill directories not shadowed by private skills, without editing host configuration. Regular threads can still use host-configured tools. See [Codex approval boundaries](./permissions.md#codex-approval-boundaries) for policies and side tasks.
 
+As with agy and Pi, `relaxed` allows ordinary work and valid external MCP calls in `default` and `accept-edits`. Codex patch targets and command working directories may be under the current directory, `KNOWLEDGE_ROOT` or `ALLOWED_CWD_ROOTS`. `strict` and `plan` allow verified shell reads, listings and searches without unknown actions, sensitive paths or output redirects. `plan` denies other commands, writes, external MCP and interactive forms.
+
 Review requires a private, user-owned, non-symlinked, single-link `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`); keychain-only auth is unsupported. It copies credentials with mode `0600` and never writes refreshes back. Review uses a fresh HOME, empty workspace, clean config disabling MCP, Apps, hooks, plugins and skills, and an ephemeral read-only thread. It verifies empty MCP, hook and skill lists before submission and fails on tools, callbacks or invalid output. SQLite contention retries are bounded and pre-submission only. Process-group cleanup precedes temporary directory removal.
 
 ## Gemini API frontend fallback
@@ -463,12 +465,12 @@ All environment variables are documented in [`.env.example`](../.env.example):
 | `AGENT_BACKEND` | `agy` | Per-profile backend: `agy` (>=1.5.15), `pi` (>=1.8.0) or `codex` (>=0.177.3); no cross-backend session migration |
 | `CODEX_BINARY` | `codex` | Codex executable; prefer a persistent absolute path for services |
 | `CODEX_MODEL` | empty | Optional model ID; empty keeps the CLI default |
-| `CODEX_EFFORT` | empty | `none/minimal/low/medium/high/xhigh/ultra`, model-dependent |
+| `CODEX_EFFORT` | empty | `none/minimal/low/medium/high/xhigh/max/ultra/persistent`, model-dependent |
 | `CODEX_APPROVAL_MODE` | `default` | Initial mode: `default/accept-edits/auto/plan`; `auto` disables approval |
 | `PI_BINARY` | `pi` | Pi executable; use a persistent absolute path for background services |
 | `PI_MODEL` | empty | Optional `provider/modelId` override; empty uses Pi defaults |
 | `PI_THINKING` | empty | `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or empty for Pi defaults; model support varies |
-| `PERMISSION_POLICY` | `relaxed` | Shared permission policy (see the permission guide for Codex): `relaxed` (default convenience-first with high-risk redlines) or `strict` (prompts on ordinary writes/commands/external MCP; keeps read-only `wanda-brain` auto-allow); guardrail, not an OS sandbox |
+| `PERMISSION_POLICY` | `relaxed` | Shared across all backends. `relaxed` allows ordinary work while guarding redlines; `strict` allows safe reads, plus ordinary edits in `accept-edits`. Not an OS sandbox |
 | `PI_APPROVAL_MODE` | `default` | Wanda extension initial mode: `default`, `accept-edits`, `auto`, `plan`; see the interactive/isolated policy above, not an OS sandbox |
 | `AGY_BINARY` | `agy` | Path to the official `agy` binary (use an absolute path under `launchd` / `systemd`) |
 | `AGY_PROCESS_PER_SESSION` | `true` | Passes `--process-per-session` to `agy acp` |
