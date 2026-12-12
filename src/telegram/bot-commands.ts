@@ -20,6 +20,7 @@ import type { createReviewUi } from "./review-ui.js";
 import type { createSkillsUi } from "./skills-ui.js";
 import { encodeChatKey, isThreadNotFoundError, parseChatKey, sanitizeTopicName } from "./topics.js";
 import { MENU_TTL, type SkillFlight, type TelegramUiHost } from "./ui-host.js";
+import { readWandaVersion } from "../version.js";
 
 export interface BotCommandsDeps {
   host: TelegramUiHost;
@@ -45,6 +46,7 @@ export interface BotCommandsDeps {
 }
 
 export function registerBotCommands(deps: BotCommandsDeps) {
+  const wandaVersion = readWandaVersion();
   const {
     host, backend, services, getProviderEpoch, providerName, clearProviderCards,
     providerCard, providerActions, sharedUsage, menus, sessionMenus, memoryActions,
@@ -375,7 +377,7 @@ export function registerBotCommands(deps: BotCommandsDeps) {
     const b = backend(), snapshot = manager.snapshot(key(ctx)), t = snapshot.turn;
     const ui = backendMessageKeys(manager.backendKind());
     const knowledgeSkills = manager.memoryOptions().knowledgeSkills;
-    await reply(ctx, ct(ctx, ui.status, { version: b.version,
+    await reply(ctx, ct(ctx, "wandaVersion", { version: wandaVersion }) + "\n" + ct(ctx, ui.status, { version: b.version,
       connection: ct(ctx, b.connected ? ui.connected : ui.disconnected),
       pid: b.pid ?? ct(ctx, "none"), summary: summary(key(ctx)),
       task: t ? ct(ctx, "taskDetails", { state: ct(ctx, t.canceling ? "canceling" : "running"),

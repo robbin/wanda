@@ -20,6 +20,7 @@ import { validateGeminiApiProfile } from "../backend/agy/gemini-profile.js";
 import { guardProfileDirectory, inspectServiceEnvBinding, readProfileEnv, requireProfile, type ProfileLayout } from "../profiles.js";
 
 import { RestartGuard, RESTART_TRIPPED_MESSAGE } from "./restart-guard.js";
+import { extractSafeSemver, isSemverStrictlyLess, isValidVersionString, MIN_PASEO_VERSION, parseSemverAtLeast, readWandaVersionInfo } from "../version.js";
 
 const commands = ["doctor", "install", "uninstall", "start", "stop", "restart", "status", "logs"] as const;
 type Command = typeof commands[number];
@@ -365,6 +366,7 @@ export function safeLogs(raw: string, lines: number): string {
       if (typeof record.time === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(record.time)) safe.time = record.time;
       for (const key of ["pid", "count", "attempt"])
         if (Number.isSafeInteger(record[key]) && Number(record[key]) >= 0) safe[key] = record[key];
+      if (record.event === "started" && isValidVersionString(record.version)) safe.version = record.version.trim();
       return JSON.stringify(safe);
     } catch { return "[log entry suppressed]"; }
   }).join("\n");
@@ -495,10 +497,14 @@ export async function runService(args: string[], deps = createDependencies()): P
       if (c) resetGuard(c);
     };
     if (o.command === "doctor") {
+      const versionInfo = readWandaVersionInfo(deps.repoRoot, deps.fs);
+      report("OK", `Wanda version: ${versionInfo.version}`);
+      if (versionInfo.manifestInvalid) report("WARN", "versions.json is invalid or missing current in versions list");
       let resolvedNode: NodeResolution | undefined;
       try {
         resolvedNode = resolvePersistentNode(o.node, deps);
-        report(resolvedNode.supported ? "OK" : "FAIL", "Node.js >= 24 executable/version check");
+        report(resolvedNode.supported ? "OK" : "FAIL",
+          resolvedNode.version ? `Node.js ${resolvedNode.version} (>= 24) executable/version check` : "Node.js >= 24 executable/version check");
         report(resolvedNode.persistent ? "OK" : "WARN", "Node path persistence" + (resolvedNode.persistent ? "" : "; use --node /path/to/persistent/node before install"));
       } catch { report("FAIL", "Node executable check failed"); }
       report(isFile(distEntry) ? "OK" : "FAIL", "Build artifact dist/index.js (run pnpm build or wanda update if missing)");
@@ -644,16 +650,41 @@ export async function runService(args: string[], deps = createDependencies()): P
       const binary = cli.binary(c, parsed);
       if (o.dryRun) output.push(cli.doctorDryRun);
       else {
+        let probeStdout: string | undefined;
         try {
-          await cli.checkVersion(binary, async binary => {
+          const parsedVersion = await cli.checkVersion(binary, async binary => {
             clean(binary);
             const executable = binary.includes("/") ? resolve(deps.repoRoot, binary) : binary;
             const result = call(executable, ["--version"]);
             if (result.code !== 0) throw new Error();
+            probeStdout = result.stdout;
             return result.stdout;
           });
-          report("OK", `${engine} executable/version >= ${minimum}`);
-        } catch { report("FAIL", `${engine} unavailable or version < ${minimum}`); }
+          const displayVersion = extractSafeSemver(parsedVersion);
+          report("OK", displayVersion ? `${engine} executable/version ${displayVersion} (>= ${minimum})` : `${engine} executable/version >= ${minimum}`);
+        } catch {
+          const detected = probeStdout ? extractSafeSemver(probeStdout) : undefined;
+          const showDetected = detected && isSemverStrictlyLess(detected, minimum);
+          report("FAIL", showDetected ? `${engine} unavailable or version < ${minimum} (found ${detected})` : `${engine} unavailable or version < ${minimum}`);
+        }
+      }
+      const paseoBin = findExecutableCommand("paseo", searchDirs, deps.fs);
+      if (paseoBin) {
+        if (o.dryRun) output.push(`Check: paseo --version (>= ${MIN_PASEO_VERSION}; optional, deferred in doctor dry-run)`);
+        else {
+          const paseoResult = call(paseoBin, ["--version"]);
+          const paseoVersion = paseoResult.code === 0 ? parseSemverAtLeast(paseoResult.stdout, MIN_PASEO_VERSION) : undefined;
+          const paseoDetected = !paseoVersion && paseoResult.code === 0 ? extractSafeSemver(paseoResult.stdout) : undefined;
+          const showPaseoDetected = paseoDetected && isSemverStrictlyLess(paseoDetected, MIN_PASEO_VERSION);
+          report(
+            paseoVersion ? "OK" : "WARN",
+            paseoVersion
+              ? `paseo executable/version ${paseoVersion} (>= ${MIN_PASEO_VERSION}, optional)`
+              : showPaseoDetected
+                ? `paseo version ${paseoDetected} < ${MIN_PASEO_VERSION} (optional; required for Paseo plugin integration)`
+                : `paseo unavailable or version < ${MIN_PASEO_VERSION} (optional; required for Paseo plugin integration)`,
+          );
+        }
       }
       if (o.dryRun) {
         output.push("Check: Telegram API (api.telegram.org) connectivity (deferred in doctor dry-run)");

@@ -24,6 +24,7 @@ import { log, registerSecret, setLogStream } from "./logger.js";
 import { readSafeUtf8Snapshot, snapshotDirChain, verifyDirChain } from "./bridge/safe-io.js";
 import { RestartGuard } from "./ops/restart-guard.js";
 import { acquireInstanceLock, inspectInstanceLock, type InstanceLock } from "./ops/instance-lock.js";
+import { readWandaVersion } from "./version.js";
 
 const SERVICE_COMMANDS = new Set(["doctor", "install", "uninstall", "start", "stop", "restart", "status", "logs"]);
 const DEFAULT_ENV_TEMPLATE = `TELEGRAM_BOT_TOKEN=
@@ -73,13 +74,6 @@ export function resolveEnvFile(explicit: string | undefined, appRoot: string, en
   if (fs.existsSync(repoEnv)) return repoEnv;
   if (fs.existsSync(homeEnv)) return homeEnv;
   return homeEnv;
-}
-
-function readPackageVersion(appRoot: string): string {
-  try {
-    const pkg = JSON.parse(fs.readFileSync(resolve(appRoot, "package.json"), "utf8")) as { version?: unknown };
-    return typeof pkg.version === "string" ? pkg.version : "0.0.0";
-  } catch { return "0.0.0"; }
 }
 
 function helpText(version: string): string {
@@ -722,7 +716,7 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
 }
 
 async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
-  const version = readPackageVersion(ctx.appRoot);
+  const version = readWandaVersion(ctx.appRoot);
   const [rawCommand, ...rest] = argv;
   const actualCommand = rawCommand === "gateway" || rawCommand === "service" ? rest[0] : rawCommand;
   // Only Wanda-owned options are subject to this gate. After -- they are literal

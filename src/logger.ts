@@ -1,4 +1,5 @@
 import { localizeRedactions, type Locale } from "./i18n.js";
+import { isValidVersionString } from "./version.js";
 
 // Closed schema: never accept arbitrary error strings, RPC bodies or stderr.
 export const LOG_EVENTS = [
@@ -24,12 +25,13 @@ export type LogEvent = (typeof LOG_EVENTS)[number];
 let logStream: "stdout" | "stderr" = "stdout";
 export function setLogStream(stream: "stdout" | "stderr"): void { logStream = stream; }
 
-export function log(event: LogEvent, fields: { pid?: number; count?: number; attempt?: number } = {}): void {
+export function log(event: LogEvent, fields: { pid?: number; count?: number; attempt?: number; version?: string } = {}): void {
   const line = JSON.stringify({ time: new Date().toISOString(), event,
     ...(event === "startup_failed" ? { hint: "请检查 .env、Node.js >=24 与所选后端（agy >=1.5.15 或 pi >=1.8.0）；认证失败请在宿主机终端完成对应 CLI 登录。" } : {}),
     ...(typeof fields.pid === "number" ? { pid: fields.pid } : {}),
     ...(typeof fields.attempt === "number" ? { attempt: fields.attempt } : {}),
-    ...(typeof fields.count === "number" ? { count: fields.count } : {}) });
+    ...(typeof fields.count === "number" ? { count: fields.count } : {}),
+    ...(event === "started" && isValidVersionString(fields.version) ? { version: fields.version.trim() } : {}) });
   if (logStream === "stderr") process.stderr.write(line + "\n");
   else console.log(line);
 }

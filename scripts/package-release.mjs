@@ -7,16 +7,28 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
+const STRICT_SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/;
+
+function isValidVersion(value) {
+  return typeof value === "string" && value.trim().length <= 32 && STRICT_SEMVER_PATTERN.test(value.trim());
+}
+
 function parseArgs(argv) {
   const options = { stageOnly: undefined, outDir: resolve(repoRoot, "release"), tag: undefined };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--stage") {
-      options.stageOnly = resolve(argv[++i] ?? "");
+      const value = argv[++i];
+      if (!value || !value.trim()) throw new Error("Missing value for --stage");
+      options.stageOnly = resolve(value);
     } else if (arg === "--out-dir") {
-      options.outDir = resolve(argv[++i] ?? "");
+      const value = argv[++i];
+      if (!value || !value.trim()) throw new Error("Missing value for --out-dir");
+      options.outDir = resolve(value);
     } else if (arg === "--tag") {
-      options.tag = argv[++i];
+      const value = argv[++i];
+      if (!value || !value.trim()) throw new Error("Missing value for --tag");
+      options.tag = value.trim();
     } else {
       throw new Error(`Unknown option: ${arg}`);
     }
@@ -77,8 +89,34 @@ function copyProdDependencies(sourceRoot, targetRoot) {
   }
 }
 
-function stageRuntime(stageDir) {
+function readValidatedVersion(tag) {
+  const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
+  const versionsPath = join(repoRoot, "versions.json");
+  if (!existsSync(versionsPath)) {
+    throw new Error("Missing versions.json.");
+  }
+  const manifest = JSON.parse(readFileSync(versionsPath, "utf8"));
+  const current = isValidVersion(manifest?.current) ? manifest.current.trim() : "";
+  const versions = Array.isArray(manifest?.versions) ? manifest.versions : [];
+  if (!current || !versions.every(v => isValidVersion(v)) || !versions.map(v => v.trim()).includes(current)) {
+    throw new Error("Invalid versions.json: current must be a valid semver listed in versions.");
+  }
+  if (!isValidVersion(pkg.version) || pkg.version.trim() !== current) {
+    throw new Error(`Version mismatch: package.json (${pkg.version}) !== versions.json current (${current}).`);
+  }
+  if (tag !== undefined) {
+    const normalizedTag = tag.replace(/^v/, "");
+    if (!isValidVersion(normalizedTag) || normalizedTag !== current) {
+      throw new Error(`Version mismatch: tag (${tag}) !== versions.json current (${current}).`);
+    }
+  }
+  return { pkg, current };
+}
+
+function stageRuntime(stageDir, tag) {
+  const { pkg } = readValidatedVersion(tag);
   const required = [
+    "versions.json",
     "dist/index.js",
     "dist/cli.js",
     "dist/acp-proxy.js",
@@ -106,7 +144,6 @@ function stageRuntime(stageDir) {
   rmSync(stageDir, { recursive: true, force: true });
   mkdirSync(stageDir, { recursive: true });
 
-  const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
   const runtimePkg = {
     name: pkg.name,
     version: pkg.version,
@@ -122,7 +159,7 @@ function stageRuntime(stageDir) {
   cpSync(join(repoRoot, "dist"), join(stageDir, "dist"), { recursive: true });
   chmodSync(join(stageDir, "dist/cli.js"), 0o755);
 
-  for (const file of [".env.example", "install.sh", "LICENSE", "README.md", "README.zh-CN.md"]) {
+  for (const file of [".env.example", "install.sh", "LICENSE", "README.md", "README.zh-CN.md", "versions.json"]) {
     const src = join(repoRoot, file);
     if (existsSync(src)) cpSync(src, join(stageDir, file));
   }
@@ -162,17 +199,17 @@ function stageRuntime(stageDir) {
 
 const options = parseArgs(process.argv.slice(2));
 if (options.stageOnly) {
-  stageRuntime(options.stageOnly);
+  stageRuntime(options.stageOnly, options.tag);
   console.log(`[OK] Staged Wanda runtime at ${options.stageOnly}`);
 } else {
-  const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
-  const tag = options.tag ?? `v${pkg.version}`;
+  const { current } = readValidatedVersion(options.tag);
+  const tag = options.tag ?? `v${current}`;
   const archiveName = `wanda-${tag}.tar.gz`;
   const stageParent = join(options.outDir, ".stage");
   const stageDir = join(stageParent, "app");
   mkdirSync(options.outDir, { recursive: true });
   try {
-    stageRuntime(stageDir);
+    stageRuntime(stageDir, options.tag);
     const archivePath = join(options.outDir, archiveName);
     rmSync(archivePath, { force: true });
     execFileSync("tar", ["-czf", archivePath, "-C", stageDir, "."], { stdio: "inherit" });

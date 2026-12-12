@@ -18,6 +18,7 @@ import { SessionManager } from "./bridge/session/manager.js";
 import { createTelegramBot } from "./telegram/bot.js";
 import { RestartGuard, RESTART_WINDOW_MS } from "./ops/restart-guard.js";
 import { acquireInstanceLock, instanceLockPath, InstanceLockError, type InstanceLock } from "./ops/instance-lock.js";
+import { readWandaVersion } from "./version.js";
 
 export { checkAgyVersion, parseSupportedVersion } from "./backend/agy/version.js";
 
@@ -253,7 +254,7 @@ export async function runBotLifecycle(deps: BotLifecycleDeps, hooks: RuntimeHook
   if (hooks.stopping() || stopping) return;
   scheduler.start();
   reviewAuto.start();
-  log("started", { pid: client.pid });
+  log("started", { pid: client.pid, version: readWandaVersion() });
   hooks.started();
   await telegram.bot.start({ allowed_updates: ["message", "callback_query"] });
 }

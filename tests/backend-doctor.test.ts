@@ -18,7 +18,7 @@ for (const dryRun of [false, true]) test("doctor --all selects each profile back
   const output: string[] = [], calls: string[] = [];
   let piVersion = "1.8.0";
   const ctx: CliContext = { appRoot: app, home, cwd: root, env: {}, isTTY: false, stdout: text => output.push(text), stderr: text => output.push(text),
-    serviceDependencies: { platform: "linux", execPath: node, uid: 501, run: (binary, args) => {
+    serviceDependencies: { platform: "linux", execPath: node, uid: 501, commandPaths: [dirname(node)], run: (binary, args) => {
       calls.push(binary);
       if (binary === node) return { code: 0, stdout: "v24.18.0" };
       if (binary === "mock-agy") { assert.deepEqual(args, ["--version"]); return { code: 0, stdout: "agy 1.5.15" }; }
@@ -38,12 +38,12 @@ for (const dryRun of [false, true]) test("doctor --all selects each profile back
     assert.match(text, /Check: pi --version \(>= 1.8.0/); assert.match(text, /Check: agy --version/);
   } else {
     assert.ok(calls.includes("mock-agy") && calls.includes("mock-pi") && calls.includes("mock-codex"));
-    assert.match(text, /codex executable\/version >= 0\.177\.3/);
-    assert.match(text, /pi executable\/version >= 1.8.0/); assert.match(text, /agy executable\/version >= 1.5.15/);
+    assert.match(text, /codex executable\/version 0\.177\.3 \(>= 0\.177\.3\)/);
+    assert.match(text, /pi executable\/version 1\.8\.0 \(>= 1\.8\.0\)/); assert.match(text, /agy executable\/version 1\.5\.15 \(>= 1\.5\.15\)/);
     calls.length = 0; output.length = 0; piVersion = "1.7.99 secret=PRIVATE";
     assert.equal(await runCli(["-p", "writing", "doctor"], ctx), 1);
     assert.ok(calls.includes("mock-pi") && !calls.includes("mock-agy"));
-    assert.match(output.join("\n"), /pi unavailable or version < 1.8.0/); assert.doesNotMatch(output.join("\n"), /PRIVATE/);
+    assert.match(output.join("\n"), /pi unavailable or version < 1\.8\.0 \(found 1\.7\.99\)/); assert.doesNotMatch(output.join("\n"), /PRIVATE/);
     const piLayout = resolveProfileLayout(wandaHome, "writing", "linux", home);
     writeFileSync(piLayout.envFile, `TELEGRAM_BOT_TOKEN=writing-fixture\nTELEGRAM_ALLOWED_USER_IDS=876543219\nDEFAULT_CWD=${piLayout.workspace}\nSTATE_FILE=${piLayout.stateFile}\nAGENT_BACKEND=pi\nPI_BINARY=mock-pi\nGEMINI_FALLBACK_API_KEY=ignored-test-key\nAUTO_SEED_SKILL_MANAGER=false\n`, { mode: 0o600 });
     piVersion = "1.8.0"; output.length = 0;
@@ -62,7 +62,7 @@ test("doctor respects custom PI_BINARY even when config validation fails", async
   writeFileSync(p.envFile, `AGENT_BACKEND=pi\nPI_BINARY=mock-custom-pi\n`, { mode: 0o600 });
   const output: string[] = [], calls: string[] = [];
   const ctx: CliContext = { appRoot: app, home, cwd: root, env: {}, isTTY: false, stdout: text => output.push(text), stderr: text => output.push(text),
-    serviceDependencies: { platform: "linux", execPath: node, uid: 501, run: (binary, args) => {
+    serviceDependencies: { platform: "linux", execPath: node, uid: 501, commandPaths: [dirname(node)], run: (binary, args) => {
       calls.push(binary);
       if (binary === node) return { code: 0, stdout: "v24.18.0" };
       if (binary === "mock-custom-pi") { assert.deepEqual(args, ["--version"]); return { code: 0, stdout: "pi 1.8.0" }; }
@@ -74,5 +74,5 @@ test("doctor respects custom PI_BINARY even when config validation fails", async
   assert.ok(calls.includes("mock-custom-pi") && !calls.includes("pi"));
   const text = output.join("\n");
   assert.match(text, /Gemini API fallback: not applicable on pi backend/);
-  assert.match(text, /pi executable\/version >= 1\.8\.0/);
+  assert.match(text, /pi executable\/version 1\.8\.0 \(>= 1\.8\.0\)/);
 });
