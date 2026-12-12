@@ -9,7 +9,7 @@ import { formatCardStatus, type MessageKey } from "../i18n.js";
 import { redact, redactSecrets } from "../logger.js";
 import type { createBusyUi } from "./busy-ui.js";
 import type { createCronUi } from "./cron-ui.js";
-import { checkAbort, renderTables, splitText, type telegramRetry as retryFn } from "./formatter.js";
+import { checkAbort, formatReplyFooter, renderTables, splitText, type telegramRetry as retryFn } from "./formatter.js";
 import { ProgressRenderer } from "./progress-renderer.js";
 import type { ProviderActionKind, ProviderActions } from "./provider-actions.js";
 import type { createReviewUi } from "./review-ui.js";
@@ -64,6 +64,28 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
     telegramRetry, typing, deleteMessage, noticeKey, editMessage,
   } = deps;
   const { config, manager, shutdownSignal, isTopicDeleted, tr, send, sendText, sendFormatted, sendFiles, ordered, deliver, withShutdownSignal, assertTopicOpen, deliveryError, removeProviderButtons } = host;
+
+  const replyFooter = (chatKey: string, startedAt: number) => {
+    const { options, state, contextUsage } = manager.snapshot(chatKey);
+    let model = options.find(o => o.id === "model")?.currentValue;
+    let effort = options.find(o => o.id === "thought_level")?.currentValue;
+    // A loaded model without thought_level does not support effort. Don't show a stale preference.
+    if (!options.length) {
+      if (manager.activeProvider() === "gemini_api") {
+        model = state.apiPreferredModel ?? config.geminiFallbackModel ?? "gemini-4-neon";
+        effort = state.apiPreferredEffort ?? config.geminiFallbackEffort ?? "medium";
+      } else {
+        const defaults = {
+          agy: {}, pi: { model: config.piModel, effort: config.piThinking },
+          codex: { model: config.codexModel, effort: config.codexEffort },
+          claude: { model: config.claudeModel, effort: config.claudeEffort },
+        }[manager.backendKind()];
+        model = state.preferredModel ?? defaults.model;
+        effort = state.preferredEffort ?? defaults.effort;
+      }
+    }
+    return formatReplyFooter(Date.now() - startedAt, { model, effort, contextUsage }, manager.locale(chatKey));
+  };
 
   const questionJobs = new Map<string, Promise<void>>();
   const questionViews = new WeakMap<PendingQuestion, string>();
@@ -282,7 +304,10 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
     else {
       const entry = renderers.get(id);
       if (entry) {
-        const final = entry.renderer.finish(e.turn, e.outcome).finally(() => { renderers.delete(id); skillsUi.releaseFlight(entry.skillFlight); });
+        // Freeze both the preference and metadata before any queued Telegram work.
+        const footer = e.outcome === "completed" && (e.origin ?? "interactive") === "interactive" && manager.footerEnabled(e.chatKey)
+          ? replyFooter(e.chatKey, e.turn.startedAt) : undefined;
+        const final = entry.renderer.finish(e.turn, e.outcome, footer).finally(() => { renderers.delete(id); skillsUi.releaseFlight(entry.skillFlight); });
         finalJobs.set(e.chatKey, final);
         void final.finally(() => { if (finalJobs.get(e.chatKey) === final) finalJobs.delete(e.chatKey); }).catch(deliveryError);
       }

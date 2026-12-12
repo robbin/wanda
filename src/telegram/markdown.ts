@@ -11,7 +11,7 @@ export function closingFence(line: string, fence: Fence): boolean {
   const match = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/.exec(line);
   return !!match && match[1]![0] === fence.marker[0] && match[1]!.length >= fence.marker.length;
 }
-const escapeHtml = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+export const escapeHtml = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const escapeAttribute = (s: string): string => escapeHtml(s).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 const escapable = /[!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~]/;
 interface Span { body: string; end: number }

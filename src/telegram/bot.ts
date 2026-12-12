@@ -504,7 +504,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       const busyRead = ctx.callbackQuery?.data === "qu:l" || !hasForwardOrigin(ctx.message ?? {}) &&
         (ctx.hasCommand("queue") || ctx.hasCommand("bg")) && /^(?:list)?$/.test(argument(ctx));
       const localRead = busyRead || /^(?:sp|sh|sn):/.test(ctx.callbackQuery?.data ?? "") || /^cr:[rd]:[a-f0-9]{8}$/.test(ctx.callbackQuery?.data ?? "") || /^rv:(?:[ars]|b[ar]):[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") ||
-        !hasForwardOrigin(ctx.message ?? {}) && (ctx.hasCommand("memory") || ctx.hasCommand("history") || ctx.hasCommand("skills") || ctx.hasCommand("cron") || ctx.hasCommand("review"));
+        !hasForwardOrigin(ctx.message ?? {}) && (ctx.hasCommand("footer") || ctx.hasCommand("memory") || ctx.hasCommand("history") || ctx.hasCommand("skills") || ctx.hasCommand("cron") || ctx.hasCommand("review"));
       if (!deleting && !localRead) manager.setLocale(key(ctx), resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx))));
       // Forwarded slash text bypasses registered commands, even when Telegram supplies command entities.
       if (ctx.message?.text && hasForwardOrigin(ctx.message)) await receiveText(ctx);

@@ -9,6 +9,7 @@ const providerSchema = z.enum(["subscription", "gemini_api"]);
 export interface ChatState {
   activeSessionBackend?: AgentBackendKind;
   locale?: Locale;
+  footerEnabled?: boolean;
   sessionInstructionsPending?: boolean;
   activeSessionId?: string; activeSessionCwd?: string; activeSessionProvider?: FrontendProvider; defaultCwd: string;
   apiPreferredModel?: string; apiPreferredEffort?: string;
@@ -23,6 +24,7 @@ export interface PersistedState { version: 1; activeProvider?: FrontendProvider;
 const chatSchema = z.object({
   activeSessionBackend: z.enum(AGENT_BACKENDS).optional(),
   locale: z.enum(["zh", "en"]).optional(),
+  footerEnabled: z.boolean().optional(),
   sessionInstructionsPending: z.boolean().optional(),
   activeSessionProvider: providerSchema.optional(),
   apiPreferredModel: z.string().optional(), apiPreferredEffort: z.string().optional(),

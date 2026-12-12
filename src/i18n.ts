@@ -275,6 +275,10 @@ const en = {
   contextSticker: "[sticker]", contextAnimation: "[animation]", contextMedia: "[media/message]",
   imagePrompt: "Please look at this image.",
   documentPrompt: "The user uploaded a file. Please read it using file tools.\nPath: {path}\nMIME: {mime}\nBytes: {bytes}",
+  footerOn: "Reply footer is on for this chat or topic.",
+  footerOff: "Reply footer is off for this chat or topic.",
+  footerUsage: "Usage: /footer [on|off|status]",
+  footerHelp: "/footer [on|off|status] Toggle or check the reply footer (time, model, effort and context usage)",
   helpHint: "Use /queue while a task is running, or send text to steer on supported backends. /new clears context and keeps preferences; /new force cancels first. Private chats support text, images and files up to 10MB. Pending text forms receive the next ordinary text message first.",
   newSession: "New session started", resumed: "Session resumed", noTask: "No task is running.",
   cwdUpdated: "Default directory updated; it takes effect on the next /new.",
@@ -666,6 +670,10 @@ const zh: Record<MessageKey, string> = {
   contextVoice: "[语音]", contextAudio: "[音频]", contextVideo: "[视频]",
   contextSticker: "[贴纸]", contextAnimation: "[动画]", contextMedia: "[媒体/消息]",
   imagePrompt: "请查看这张图片。", documentPrompt: "用户上传了文件，请用文件工具读取。\n路径：{path}\nMIME：{mime}\n字节数：{bytes}",
+  footerOn: "当前会话或话题的回复底栏已开启。",
+  footerOff: "当前会话或话题的回复底栏已关闭。",
+  footerUsage: "用法：/footer [on|off|status]",
+  footerHelp: "/footer [on|off|status] 切换或查看回复底栏（耗时、模型、思考强度与上下文占用）",
   helpHint: "任务运行中可用 /queue 排队，支持插话的后端也可直接发文字纠偏。/new 清空上下文并继承偏好；/new force 先取消。支持私聊文本、图片及 10MB 内文件；待填文本表单优先接收下一条普通文字。",
   newSession: "已开启新会话", resumed: "已恢复会话", noTask: "当前没有运行中的任务", cwdUpdated: "已更新默认目录，下次 /new 生效",
   knowledgeRoot: "知识库目录：{path}",
@@ -864,7 +872,7 @@ export function commands(locale: Locale): Array<{ command: string; description: 
   return Object.entries(commandDescriptions).map(([command, descriptions]) => ({ command, description: descriptions[locale === "zh" ? 0 : 1] }));
 }
 export function help(locale: Locale): string {
-  return commands(locale).map(c => "/" + c.command + " " + c.description).join("\n") + "\n\n" + t(locale, "helpHint");
+  return commands(locale).map(c => "/" + c.command + " " + c.description).join("\n") + "\n" + t(locale, "footerHelp") + "\n\n" + t(locale, "helpHint");
 }
 export function memoryConsolidationPrompt(locale: Locale, path: string): string {
   return t(locale, "memoryConsolidation", { path: JSON.stringify(path) });
