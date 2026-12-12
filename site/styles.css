@@ -382,111 +382,6 @@ html[data-theme="dark"] .btn-primary {
   box-shadow: 0 10px 28px rgba(24, 22, 21, 0.10);
 }
 
-.story-banner {
-  margin-top: 18px;
-  display: flex;
-  justify-content: center;
-}
-
-.story-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  max-width: 100%;
-  padding: 7px 14px 7px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--muted);
-  text-decoration: none;
-  font-size: 13.5px;
-  line-height: 1.4;
-  transition: border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
-}
-
-.story-link:hover {
-  border-color: var(--accent-border);
-  color: var(--text);
-  transform: translateY(-1px);
-}
-
-.story-tag {
-  flex-shrink: 0;
-  padding: 2px 9px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-border);
-  color: var(--accent);
-  font-size: 11.5px;
-  font-weight: 700;
-}
-
-html[data-theme="dark"] .story-tag {
-  color: #FF9AA3;
-}
-
-.story-arrow {
-  color: var(--accent);
-  font-weight: 600;
-  flex-shrink: 0;
-}
-
-/* Hero 3-Pillar Manifesto Strip */
-.pillars-strip {
-  margin-top: 38px;
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  overflow: hidden;
-  box-shadow: var(--shadow-lg);
-}
-
-.pillar-mini {
-  padding: 20px 22px;
-  border-right: 1px solid var(--border);
-  min-width: 0;
-}
-
-.pillar-mini:last-child {
-  border-right: none;
-}
-
-.pillar-mini-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-
-.pillar-mini-num {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  font-weight: 700;
-  color: var(--accent);
-}
-
-html[data-theme="dark"] .pillar-mini-num {
-  color: #FF7582;
-}
-
-.pillar-mini h2 {
-  font-family: var(--font-sans);
-  font-size: 16px;
-  font-weight: 700;
-  line-height: 1.3;
-  letter-spacing: -0.01em;
-  margin: 0;
-  color: var(--text);
-}
-
-.pillar-mini p {
-  font-size: 13.5px;
-  color: var(--muted);
-  line-height: 1.55;
-}
-
 .install-cmd code {
   min-width: 0;
   overflow-x: auto;
@@ -526,7 +421,7 @@ html[data-theme="dark"] .pillar-mini-num {
 
 /* Showcase */
 .showcase {
-  margin-top: 22px;
+  margin-top: 48px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 18px;
@@ -745,95 +640,20 @@ h2 {
 }
 
 /* Grids & Cards */
-.pillar-stack {
+.pillar-card-simple {
   display: flex;
   flex-direction: column;
-  gap: 20px;
 }
 
-.pillar-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 28px;
-  display: grid;
-  grid-template-columns: minmax(0, 1.02fr) minmax(0, 1.08fr);
-  gap: 28px;
-  align-items: center;
-}
-
-.pillar-card.highlight {
-  border-color: var(--accent-border);
-  background: var(--card-hi-bg);
-}
-
-.pillar-copy h3 {
-  font-family: var(--heading-font);
-  font-size: clamp(21px, 2.3vw, 25px);
-  line-height: 1.28;
-  letter-spacing: -0.015em;
+.pillar-card-simple h3 {
+  font-size: 18px;
+  line-height: 1.38;
   margin-bottom: 10px;
 }
 
-.pillar-lead {
-  font-size: 15px;
-  color: var(--text);
-  font-weight: 500;
-  margin-bottom: 10px;
-  line-height: 1.6;
-}
-
-.pillar-copy p:not(.pillar-lead) {
-  font-size: 14px;
-  color: var(--muted);
-  line-height: 1.7;
-}
-
-.pillar-visual {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 16px 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.spec-row {
-  display: grid;
-  grid-template-columns: 96px minmax(0, 1fr);
-  gap: 12px;
-  align-items: baseline;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--border);
-}
-
-.spec-row:last-child {
-  padding-bottom: 0;
-  border-bottom: none;
-}
-
-.spec-k {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  font-weight: 700;
-  color: var(--accent);
-  letter-spacing: 0.02em;
-}
-
-html[data-theme="dark"] .spec-k {
-  color: #FF8792;
-}
-
-.spec-v {
-  font-size: 13.5px;
-  color: var(--muted);
-  line-height: 1.6;
-}
-
-.spec-v strong {
-  color: var(--text);
-  font-weight: 600;
+.pillar-card-simple p {
+  font-size: 14.5px;
+  line-height: 1.72;
 }
 
 .quickstart-extra {
@@ -1185,10 +1005,6 @@ details.faq-item p {
 /* Responsive */
 @media (max-width: 960px) {
   .nav-links { display: none; }
-  .pillars-strip { grid-template-columns: 1fr; }
-  .pillar-mini { border-right: none; border-bottom: 1px solid var(--border); }
-  .pillar-mini:last-child { border-bottom: none; }
-  .pillar-card { grid-template-columns: 1fr; gap: 20px; padding: 22px; }
   .showcase { grid-template-columns: 1fr; }
   .grid-3 { grid-template-columns: repeat(2, 1fr); }
   .footer-top { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 32px 24px; }
@@ -1200,8 +1016,6 @@ details.faq-item p {
   .container { padding: 0 20px; }
   .hero { padding: 52px 0 48px; }
   section { padding: 52px 0; }
-  .story-link { border-radius: 12px; padding: 10px 12px; flex-wrap: wrap; justify-content: center; text-align: center; }
-  .spec-row { grid-template-columns: 1fr; gap: 4px; }
   .grid-2, .grid-3, .steps-grid { grid-template-columns: 1fr; }
   .footer-top { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px 20px; }
   .install-cmd { width: 100%; justify-content: space-between; }

@@ -29,7 +29,7 @@ Wanda's three design goals:
 
 1. Radically Simple: Ruthlessly restrained in scope. Only what truly matters.
 2. Blazing Fast: Lightning-fast recall, no matter how much your personal data grows.
-3. Effortlessly Intuitive: Built around human intuition. Just talk naturally and get things done.
+3. Effortlessly Intuitive: Fits your intuition. Just talk naturally and get things done.
 
 Wanda does not spend energy building UI/UX or reinventing an agent loop. It sits cleanly in the middle—powered by the official Google Antigravity CLI (`agy acp`, default), Codex CLI (`codex app-server --stdio`), or Pi Agent (`pi --mode rpc`), selected per profile—so your local filesystem brain stays durable, editable, and portable even as models, CLIs, and frontends evolve.
 

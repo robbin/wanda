@@ -22,7 +22,7 @@ In the AI era, code is abundant—taste and restraint are scarce. Knowing what n
 
 1. Radically Simple: Ruthlessly restrained in scope. Only what truly matters. No custom web/desktop UI, no embedded LLM SDKs, no reinvented agent loop, and no sprawling multi-platform gateway—100% focused on the personal bot hub itself.
 2. Blazing Fast: Lightning-fast recall, no matter how much your personal data grows. Skip heavy vector databases and drifting RAG pipelines: knowledge search runs natively on `rg` (ripgrep), and conversation history pairs plain-text monthly JSONL truth with a private, rebuildable SQLite FTS5 search cache for millisecond recall at any scale.
-3. Effortlessly Intuitive: Built around human intuition. Just talk naturally and get things done. Bot Mode and Agent Mode each stay in their lane while sharing one brain underneath, and three-tier progressive Markdown memory surfaces the right context automatically without manual upkeep.
+3. Effortlessly Intuitive: Fits your intuition. Just talk naturally and get things done. Bot Mode and Agent Mode each stay in their lane while sharing one brain underneath, and three-tier progressive Markdown memory surfaces the right context automatically without manual upkeep.
 
 ### Two Layers of Personal Data Assets
 

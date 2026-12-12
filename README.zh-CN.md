@@ -29,7 +29,7 @@ Wanda 的三大设计目标：
 
 1. 极致简洁：功能极度克制，只做真正必要的。
 2. 极快速度：个人数据资产再多，依然快如闪电。
-3. 极其易用：顺应你的直觉，用最自然的方式对话即可。
+3. 极其易用：符合你的直觉，用最自然的方式对话即可。
 
 Wanda 不把精力浪费在做 UI/UX 上，也不重复造 Agent loop，只守住中间这层干净的本地大脑——按 profile 选择官方 Google Antigravity CLI（`agy acp`，默认）、Codex CLI（`codex app-server --stdio`）或 Pi Agent（`pi --mode rpc`）。即使五年后底层模型、CLI 和客户端都换代，你的个人数据资产依然完全握在自己手里，随时可修改、可迁移。
 
