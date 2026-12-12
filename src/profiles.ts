@@ -328,6 +328,9 @@ export function checkCrossProfileConflicts(profiles: ProfileLayout[], deps: Prof
     if (a.digest && a.digest === b.digest) output.push(`[FAIL] Duplicate TELEGRAM_BOT_TOKEN: ${names}`);
     for (const [key, title] of [["state", "STATE_FILE directories"], ["workspace", "DEFAULT_CWD"]] as const)
       if (a[key] && b[key] && (within(a[key]!, b[key]!) || within(b[key]!, a[key]!))) output.push(`[FAIL] Overlapping ${title}: ${names}`);
+    for (const [owner, peer] of [[a, b], [b, a]] as const)
+      if (owner.state && peer.workspace && within(owner.state, peer.workspace))
+        output.push(`[FAIL] STATE_FILE for ${owner.profile.name} is inside DEFAULT_CWD for ${peer.profile.name}`);
     if (a.profile.label === b.profile.label) output.push(`[FAIL] Duplicate service label: ${names}`);
   }
   const exitCode = output.length ? 1 : 0;
