@@ -1,10 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AGY_CAPABILITIES, PI_CAPABILITIES, type PermissionRequest } from "../src/backend/types.js";
+import { AGY_CAPABILITIES, CLAUDE_CAPABILITIES, PI_CAPABILITIES, type PermissionRequest } from "../src/backend/types.js";
 import { classifyExecutorFailureForBackend, isRelayedToolUpdateForBackend } from "../src/backend/quirks.js";
 import { busySetup } from "./busy-helpers.js";
 import { idleClock } from "./hibernation-helpers.js";
 import { until } from "./helpers.js";
+
+test("non-steerable backends reject concurrent input and skip loop hints without suppressing abort", async t => {
+  const h = busySetup(t, CLAUDE_CAPABILITIES);
+  await h.manager.prompt("1", "task");
+  await assert.rejects(h.manager.prompt("1", "second"), { code: "turnBusy" });
+  const id = h.prompts[0]!.id;
+  for (let i = 0; i < 30 && !h.cancelled.length; i++) {
+    h.update(id, { sessionUpdate: "tool_call", toolCallId: String(i), name: "Read", rawInput: "same" });
+    h.update(id, { sessionUpdate: "tool_call_update", toolCallId: String(i), status: "failed" });
+  }
+  await until(() => h.cancelled.length > 0);
+  assert.equal(h.prompts.length, 1); assert.equal(h.steers.length, 0);
+});
 
 const request = (sessionId: string, rpcId = 1): PermissionRequest => ({
   sessionId, rpcId,

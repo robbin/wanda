@@ -10,7 +10,8 @@ import { knowledgeSearch, KNOWLEDGE_RG_PATHS } from "../src/bridge/knowledge/sea
 import { isProtectedStatePath, protectedStatePaths } from "../src/bridge/file-safety.js";
 import { temp } from "./helpers.js";
 
-const sensitive = ["auth.json", "mcp-auth.json", "credentials", "credentials.toml", ".env", ".env.production",
+const sensitive = [".claude.json", ".claude.json.backup", ".claude/settings.json", ".claude/.credentials.json",
+  ".claude/projects/private/session.jsonl", ".credentials.json", "auth.json", "mcp-auth.json", "credentials", "credentials.toml", ".env", ".env.production",
   ".ssh/config", ".aws/config", ".gnupg/pubring", ".kube/config", ".docker/config.json", "key.pem", "key.key", "key.p12", "key.pfx",
   "key.jks", "key.kdbx", "key.ppk", "cert.crt", "cert.cer", "cert.der", ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".pgpass",
   "authorized_keys", "known_hosts", "oauth_creds.json", "application_default_credentials.json", "credentials.json", "token.json",

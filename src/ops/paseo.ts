@@ -60,6 +60,7 @@ type PaseoBackend = { type: "proxy" } | {
 };
 const paseoBackends = {
   agy: { type: "proxy" },
+  claude: { type: "hooks", name: "Claude", models: () => undefined },
   codex: { type: "hooks", name: "Codex", models: () => undefined },
   pi: {
     type: "hooks", name: "Pi",
@@ -165,7 +166,7 @@ Options:
   --mode <mode>       For agy bots: auto (default: use better-paseo-antigravity when enabled, else generic ACP), plugin, or acp
   --provider-id <id>  Override target Paseo provider ID (single-bot only)
   --label <text>      Override Paseo display label (single-bot only)
-  --install-plugin    Install bundled paseo-wanda-brain plugin when Pi or Codex bots need it (requires pluginsEnabled: true in Paseo)
+  --install-plugin    Install bundled paseo-wanda-brain plugin when Pi, Claude or Codex bots need it (requires pluginsEnabled: true in Paseo)
   --reload            Reload affected Paseo plugin(s) and Paseo config after writing
   --paseo-home <dir>  Override Paseo home directory (default: PASEO_HOME or ~/.paseo)
   --json              Output machine-readable JSON`;

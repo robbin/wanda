@@ -1,4 +1,5 @@
 import type { Config } from "../config.js";
+import { checkClaudeVersion, MIN_CLAUDE_VERSION } from "./claude/version.js";
 import { checkAgyVersion } from "./agy/version.js";
 import { checkCodexVersion, MIN_CODEX_VERSION } from "./codex/version.js";
 import { checkPiVersion } from "./pi/version.js";
@@ -17,6 +18,11 @@ export const backendCli: Readonly<Record<AgentBackendKind, BackendCli>> = {
     minimum: "1.5.15", checkVersion: checkAgyVersion,
     doctorDryRun: "Check: agy --version (deferred in doctor dry-run)",
     binary: (config, env) => config?.agyBinary ?? (env?.AGY_BINARY || "agy"),
+  },
+  claude: {
+    minimum: MIN_CLAUDE_VERSION, checkVersion: checkClaudeVersion,
+    doctorDryRun: `Check: claude --version (>= ${MIN_CLAUDE_VERSION}; deferred in doctor dry-run)`,
+    binary: (config, env) => config?.claudeBinary ?? (env?.CLAUDE_BINARY?.trim() || "claude"),
   },
   codex: {
     minimum: MIN_CODEX_VERSION, checkVersion: checkCodexVersion,

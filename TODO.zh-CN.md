@@ -68,9 +68,7 @@
 
 以下方向按未来实际需求再评估，当前不进入排期：
 
-- [ ] 更多本地 Agent 后端集成（先 Codex，后 Claude Code）：在现有 `agy` 与 `pi` 基础上继续补齐主流原生 Agent CLI 生态，保持零 LLM SDK 依赖；动手前先将外围残留的 `agy`／`pi` 二元分支收拢为能力位与后端注册表。
-  - Codex（`AGENT_BACKEND=codex`，优先）：基于原生 `codex app-server --stdio` JSON-RPC 协议接入，对齐沙箱与审批策略映射、MCP 挂载、会话恢复／列举及无工具只读 Review。
-  - Claude Code（`AGENT_BACKEND=claude`，次之）：基于 `claude -p --input-format/output-format stream-json` 按会话进程池模式接入，复用既有 JSONL 安全分帧，分阶段落地核心流式对话／MCP／只读 Review 与双向控制协议审批／提问及本地会话安全扫描。
+- [x] 原生后端：Codex app-server 与 Claude Code stream-json 已接入，含审批、Brain MCP、会话恢复和无工具复盘。
 - [ ] 受控的外部事件触发入口（Event / Webhook Trigger）：提供受控的本地事件入口（如 `wanda trigger` CLI、loopback HTTP webhook 或 Unix socket）对接外部事件，严格约束受信来源白名单、独立隔离会话、默认只读不静默外发、`untrusted` 污点标记与不暴露公网；因个人使用频率低且需谨慎防范提示词注入，暂放远期观察。
 
 ## 明确不做（设计边界）
@@ -78,7 +76,7 @@
 为守住 Wanda 轻量、可控、零冗余依赖的单人定位，以下能力明确不做：
 
 - 语音消息入站转写与可选语音回复：移动端系统自带语音输入法已足够高效准确，不在 Bot 侧引入额外的音频转写或语音合成链路。
-- 通用 LLM API 路由网关与跨上游自动故障切换：Wanda 不内置模型 SDK、不接管 OAuth 凭据或 API 转发，也不做单会话内跨引擎静默回退；多模型生态通过按 profile 或按任务显式绑定本机原生 Agent CLI（`agy`／`pi`）自然获得。
+- 通用 LLM API 路由网关与跨上游自动故障切换：Wanda 不内置模型 SDK、不接管 OAuth 凭据或 API 转发，也不做单会话内跨引擎静默回退；多模型生态通过按 profile 或按任务显式绑定本机原生 Agent CLI（`agy`／`pi`／`codex`／`claude`）自然获得。
 - 重型系统体检、多进程断连哨兵与内置一键备份迁移工具：依赖极简目录结构（`~/.wanda`）与 `wanda status --all` 的清晰性，不做跨进程断连看门狗；偶发备份迁移直接通过与 Agent 对话打包即可，不额外构建重型诊断或迁移框架。
 - 知识库内置 Embedding／Rerank 向量检索：坚持零依赖词法检索底座，跨语言或同义词查漏由模型自行拆词补检解决，不内置向量数据库或额外检索服务。
 - Telegram 与 Paseo 自动跨端接力：两端共享大脑但保持解耦，确需从手机端切到桌面端继续时直接让 Bot 总结交接提示词复制即可，不做跨端自动化会话编排。

@@ -324,6 +324,7 @@ export class SessionManager {
       this.emit({ kind: "notice", chatKey, code: "toolLoopAborted", values: { tool: action.tool, count: action.count } });
       return;
     }
+    if (!this.backendCapabilities().steer) return;
     const client = this.client, epoch = r.sessionEpoch;
     try {
       if (client.steer) {
@@ -394,7 +395,7 @@ export class SessionManager {
           this.observeToolLoop(chatKey, runtime, update);
           this.watch.activity(id, this.busy(runtime));
         } else {
-          // Pi /usage also emits usage metadata. Only treat it as background activity
+          // Session /usage can also emit usage metadata. Only treat it as background activity
           // when there is actual async output/tool work to settle.
           if (["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"].includes(update.sessionUpdate) ||
             (update.sessionUpdate === "usage_update" && this.asyncOutput.hasPending(chatKey, id))) this.resetIdle(chatKey);
@@ -407,6 +408,9 @@ export class SessionManager {
           void client.respondElicitation(req.rpcId, { action: "decline" }).catch(() => {});
         else this.interactions.handleQuestion(req);
       }),
+      ...(client.onRequestCancelled ? [client.onRequestCancelled((id, rpcId) => {
+        if (client === this.client) this.interactions.withdraw(id, rpcId);
+      })] : []),
       client.onDisconnect((reason, sessionId) => this.backendDisconnected(client, reason, sessionId)),
     ]);
   }
@@ -802,6 +806,7 @@ export class SessionManager {
   }
   private startPrompt(chatKey: string, r: Runtime, content: string | PromptContentBlock[], options?: { injectInstructions?: boolean; archive?: boolean; archiveText?: string; origin?: HistoryOrigin; explicitSkill?: string; excludeHandoffUserText?: string }): ActiveTurn {
     if (r.tracker.activeTurn?.canceling) throw new UiError(UiErrorCode.Canceling);
+    if (r.tracker.activeTurn && !this.backendCapabilities().steer) throw new UiError(UiErrorCode.TurnBusy);
     const images = typeof content === "string" ? 0 : content.filter(b => b.type === "image").length;
     const originalText = typeof content === "string" ? content : content.filter(b => b.type === "text").map(b => b.text).join("\n");
     const caption = images && [t("en", "imagePrompt"), t("zh", "imagePrompt")].includes(originalText) ? "" : originalText;
@@ -834,6 +839,7 @@ export class SessionManager {
     if (inject) {
       const { text, customSkipped, sharedUserSkipped, sharedUserTruncated, memorySkipped, memoryTruncated, topicMemorySkipped } = buildSessionInstructions({
         ...this.memoryOptions(),
+        indexLocalSkills: this.backendCapabilities().kind === "claude",
         sessionCwd: r.state.activeSessionCwd ?? r.state.defaultCwd,
         threadId: parseChatKey(chatKey).threadId,
         firstUserText: originalText,
@@ -904,6 +910,7 @@ export class SessionManager {
   private async dispatchPrompt(chatKey: string, r: Runtime, content: string | PromptContentBlock[],
     options?: { injectInstructions?: boolean; archive?: boolean; archiveText?: string; explicitSkill?: string }): Promise<void> {
     const previous = r.tracker.activeTurn;
+    if (previous && !this.backendCapabilities().steer) throw new UiError(UiErrorCode.TurnBusy);
     if (!previous || !this.client.steer) { this.startPrompt(chatKey, r, content, options); return; }
     if (previous.canceling) throw new UiError(UiErrorCode.Canceling);
     const gen = this.generation(chatKey), epoch = r.sessionEpoch;

@@ -22,7 +22,7 @@
 
 ## 本地 Agent 后端
 
-每个 profile 通过 `AGENT_BACKEND=agy|pi|codex` 选择后端，默认 agy。Pi 需要已完成本机认证的 `pi >= 1.8.0`；后台服务建议把 `PI_BINARY` 设为持久绝对路径。可选 `PI_MODEL=provider/modelId` 与 `PI_THINKING=off|minimal|low|medium|high|xhigh|max`，留空使用 Pi 默认值，档位支持依模型而定。
+每个 profile 通过 `AGENT_BACKEND=agy|pi|codex|claude` 选择后端，默认 agy。Pi 需要已完成本机认证的 `pi >= 1.8.0`；后台服务建议把 `PI_BINARY` 设为持久绝对路径。可选 `PI_MODEL=provider/modelId` 与 `PI_THINKING=off|minimal|low|medium|high|xhigh|max`，留空使用 Pi 默认值，档位支持依模型而定。
 
 Pi 每会话一个 JSONL RPC 进程，进程池有界且故障互相隔离。持久会话位于 `dirname(STATE_FILE)/pi-sessions`，隔离任务使用 `--no-session`。`/sessions` 只读扫描有界元数据，不启动 Pi；`/resume` 严格匹配合法完整 session ID，失败绝不静默新建空会话。会话绑定后端，切换 profile 后端不转换旧会话。`wanda acp-proxy` 仍仅代理 agy，不是 Pi-to-ACP 适配器。
 
@@ -60,7 +60,15 @@ Wanda 工具审批透传已有 Telegram 权限卡片；支持的 `extension_ui_r
 - Pi `/usage` 仅对当前聊天/话题已加载的活跃会话调用 `get_session_stats`：累计 input/output/cache-read/cache-write/total token 与估算费用，不是订阅配额、剩余余额或账单保证。无活跃会话只提示，不偷偷创建/恢复会话，也不启动 agy 配额探针；查询本身不调用模型。
 - 上下文占用独立取 `contextUsage` 或最后 assistant usage 与当前模型窗口，绝不以累计 `tokens.total` 计算百分比；未知保持未知，0 有效。`/compact [说明]` 仅空闲时使用原生 RPC，随后刷新上下文并显示可用的前后数字。
 - Pi `/provider` 说明认证/provider 由 Pi 管理，提示使用 `/model`，不提供 Gemini 回退。`/model <关键词>` 过滤模型，最多 20 个可见选项；无关键词的大列表优先当前 provider，并保留当前模型。`/status` 标明 agy/Pi 后端；Pi 进程池没有单一 PID。
-- `wanda doctor` 与 `doctor --all` 按 profile 检查所选 agy >=1.5.15、Pi >=1.8.0 或 Codex >=0.177.3；dry-run 仅展示计划，不启动后端探针。测试使用离线固件，不调用真实模型或访问用户 profile。
+- `wanda doctor` 与 `doctor --all` 按 profile 检查所选 agy >=1.5.15、Pi >=1.8.0、Claude Code >=2.1.346 或 Codex >=0.177.3；dry-run 仅展示计划，不启动后端探针。测试使用离线固件，不调用真实模型或访问用户 profile。
+
+### Claude Code
+
+安装 Claude Code 2.1.346 或更新版，在宿主机完成 Pro/Max OAuth 登录，或配置 API 凭据／`apiKeyHelper`。设置 `AGENT_BACKEND=claude`。每会话独立 stream-json 进程，默认最多 8 个（含启动及关闭中）。支持图片、逐题提问、`/compact [说明]` 与 CLI 返回的模型、推理档位。不支持插话；运行中请用 `/queue`。`/usage` 不唤醒会话，显示活跃会话的上下文、token、估算费用（不是订阅账单）和 CLI 提供的订阅额度。
+
+`/sessions` 只查当前 Bot 在所选目录（默认 `DEFAULT_CWD`）登记的 UUID，不扫描终端、Paseo 或其他 Bot。仅显示显式标题、摘要或短 ID 与时间。恢复时重新核对文件和目录；无效、超过 32 MiB 或无法验证的记录不可恢复。隔离任务不持久化。仅加载用户设置来源并严格限制 MCP；不挂载额外技能目录，通过 Wanda 的技能索引读取，遵守 `KNOWLEDGE_SKILLS` 和私有优先级。见[权限边界](./permissions.zh-CN.md)。
+
+复盘独立使用 `--safe-mode --tools "" --strict-mcp-config --no-session-persistence --permission-prompts none`，不用 `--bare`，保留 Claude 登录和 helper。工具、MCP、提问或 hook 执行迹象均使复盘失败。托管策略及其 hook 仍可能生效；这是检查与防护，不是 OS 沙箱。
 
 ### Codex CLI
 
@@ -299,7 +307,7 @@ wanda skills rollback <entryId> <digest>
 - 严格 version 1 JSON，最多 50 项／128 KiB，不接受未知字段。ID 为唯一小写字母、数字、下划线或连字符，1–48 字符，首尾为字母或数字；除 `preflight.noAgent: true` 外，`prompt` 必填（提供时 trim 后 1–16000 字符），`name` 可选（1–80，默认 ID），`enabled` 默认 true。
 - 三选一：`cron`（分钟／小时／日／月／星期）、`everyMinutes`（整数 1–10080）或 `at`（必须带 Z 或 ±HH:MM 的 ISO-8601 时间戳）。Cron 支持列表、范围和步长，周日为 0 或 7；日与星期均受限时按 OR，含 `*/n` 或列表中的星号分量（如 `*/1,1`）的通配字段按 AND。表达式空白规范化，时区／表达式／本地分钟槽组成的键最长 512 字符。可选 IANA `timezone`，缺省用宿主机本地时区。
 - `chatId` 默认取白名单第一个用户；显式指定非白名单 ID 会使整个配置无效。可选正整数 `threadId` 仅投递到对应私聊话题，绝不回落主聊天。`cwd` 默认使用 `DEFAULT_CWD`（如需在知识库目录内执行，可在任务中显式指定 `cwd`），必须通过工作目录白名单与状态隔离校验。
-- Codex 的 `mode` 默认 `plan`。只有显式 `full` 且当前摘要已在 Codex 下获批，才会按 `auto` 运行；包括手动触发在内，其余 Agent 任务均按 `plan` 执行。
+- Codex / Claude Code 的 `mode` 默认 `plan`。只有显式 `full` 且当前摘要已在当前后端下获批，才会按 `auto` 运行；包括手动触发在内，其余 Agent 任务均按 `plan` 执行。
 - agy / Pi 的 `mode` 默认 `full`，映射底层 `auto`。agy 的 `full` 自动审批仅选 `allow_once`（优先）或 `allow_always`；其他模式（`auto`、`accept-edits`、`default`、`plan`）拒绝交互审批请求。Pi 最终为 `auto`（含 `full`）时放行工具；隔离任务非 auto 全部拒绝，包含读取。所有模式拒绝交互提问。full/auto 相当于授权无人值守执行，不是沙箱。可选 `model`（≤120 字符）／`effort`（≤64），仅在会话声明支持时设置。`timeoutSeconds` 默认 300，范围 30–3600。
 - `heartbeat: true` 仅当执行成功、无文件请求且 trim 后回复严格为 `[[NO_NOTIFY]]`（忽略大小写）时静默；自动运行不发消息、不归档，手动运行向命令来源聊天发简短提示。
 - 新增或修改定时任务后，必须在 Telegram 通过 `/cron show <id>` 核对，再点击一次性确认按钮（绑定聊天、消息与完整摘要，10 分钟过期），或携带显示的完整 64 位 SHA-256 摘要发送 `/cron approve <id> <digest>`（hex 不区分大小写，必须完整相等），之后才会自动执行。缺少摘要、使用短前缀或审阅后定义已变更都会拒绝批准，须重新查看核对。授权将除 `enabled` 外所有规范化实质字段的 SHA-256 哈希原子保存到 Agent 工作区不可访问的隔离运行态；已有任务没有哈希也需确认。`preflight`（含参数）、`contextFrom`、`mirrorToSession` 变更也须重新审阅批准；未使用新字段时保持旧摘要兼容。定义变更后重新待确认，不显示下次时间，同一待确认定义状态不重复记录 `cron_skipped_unapproved`。确认 `mode: full` 即显式授予无人值守自动审批。
@@ -354,7 +362,7 @@ ACP_PROXY_SOURCE=paseo
 
 完整的插件安装方式、手动配置模板与常见问题排查，请参阅独立专题文档 [Paseo 接入与插件配置指南](./paseo.zh-CN.md)。
 
-无需手改 JSON，直接用 `wanda paseo` 命令自动按每个 Bot 的后端（`agy`、`pi` 或 `codex`）生成或更新 Paseo Provider 配置与 `~/.wanda/paseo-providers.json` 映射：
+无需手改 JSON，直接用 `wanda paseo` 命令自动按每个 Bot 的后端（`agy`、`pi`、`claude` 或 `codex`）生成或更新 Paseo Provider 配置与 `~/.wanda/paseo-providers.json` 映射：
 
 ```sh
 # 只读查看当前所有 Bot 在 Paseo 中的接入状态与插件状态
@@ -363,7 +371,7 @@ wanda paseo status --all
 # 先预览计划变更（不写磁盘）
 wanda paseo sync --all --dry-run
 
-# 一键同步所有 Bot（有 Pi 或 Codex Bot 时可附带 --install-plugin 安装内置钩子插件，附带 --reload 自动重载）
+# 一键同步所有 Bot（有 Pi、Claude Code 或 Codex Bot 时可附带 --install-plugin 安装内置钩子插件，附带 --reload 自动重载）
 wanda paseo sync --all --install-plugin --reload
 
 # 仅同步或解绑单个 Bot
@@ -376,6 +384,7 @@ wanda -p loki paseo unlink --reload
 - 对 `agy` Bot：若 Paseo 已启用 `better-paseo-antigravity`（`>= 0.12.0` 支持任意命名槽位），自动生成 `better-paseo-antigravity-<bot名>`（不写 `extends`，完整复用插件加固与用量源）；未安装该插件时自动降级为 Paseo 原生 `extends: "acp"` 的 `wanda-<bot名>`（默认 Bot 为 `wanda`），也可用 `--mode plugin|acp` 显式指定。
 - 对 `pi` Bot：自动生成 `extends: "pi"` 的 `wanda-<bot名>`（保留已有自定义 `models`，新建时可继承 `pi.models` 并将 `PI_MODEL` 标为默认），同时以 `0600` 权限原子写入 `~/.wanda/paseo-providers.json` 映射。
 - 对 `codex` Bot：使用 `extends: "codex"` 和同一大脑插件映射；模型由 Paseo 运行时发现，不复制基底 `models`，保留已有手写设置。
+- `claude` 同理使用 `extends: "claude"`，不固定模型。
 - 保护既有会话与手写配置：若目标 Bot 在当前模式下已有绑定条目（如历史遗留的 `better-paseo-antigravity-custom`），原地复用不擅自改名；若目标 Provider ID 已被非 Wanda 的其他配置占用或属于保留内置 ID，直接 fail-closed 拒绝覆盖；使用乐观锁原子写回，且绝不把 `.env` 凭据写入 Paseo 配置。
 
 ### 手动配置 `agy` 多 Bot（参考）
@@ -417,7 +426,7 @@ wanda -p loki paseo unlink --reload
 
 `wanda acp-proxy` 仅代理 `agy acp`，不是 Pi-to-ACP 适配器；对配置了 `AGENT_BACKEND=pi` 的 Bot，若强行配置 `wanda -p <name> acp-proxy`，Paseo 侧实际启动的仍是 `agy` 而非 Pi。
 
-要让 Pi Agent 和 Codex Bot 在 Paseo 中真正以原生引擎运行并共享同一大脑，统一复用仓库内置的单个极薄 Paseo 钩子插件 [`plugins/paseo-wanda-brain`](../plugins/paseo-wanda-brain/README.md)（推荐直接运行 `wanda paseo sync --all --install-plugin --reload`，或按以下三步手动配置）：
+要让 Pi Agent、Claude Code 和 Codex Bot 在 Paseo 中真正以原生引擎运行并共享同一大脑，统一复用仓库内置的单个极薄 Paseo 钩子插件 [`plugins/paseo-wanda-brain`](../plugins/paseo-wanda-brain/README.md)（推荐直接运行 `wanda paseo sync --all --install-plugin --reload`，或按以下三步手动配置）：
 
 1. 在 `~/.paseo/config.json` 的 `agents.providers` 下用 `"extends": "pi"` 定义自定义 Provider（参考 [`templates/paseo/paseo.config.providers.example.json`](../templates/paseo/paseo.config.providers.example.json) 中的 `wanda-karen` 条目）。
 2. 复制 [`templates/paseo/paseo-providers.json.example`](../templates/paseo/paseo-providers.json.example) 到 `~/.wanda/paseo-providers.json`（权限 `0600`），将 Paseo Provider ID 显式映射到对应的 Wanda profile：
@@ -455,7 +464,7 @@ paseo reload
 | `MESSAGE_BATCH_MS` | `1200` | 普通消息去抖毫秒数，整数 0–10000；`0` 关闭短消息合批，但相册仍合批 |
 | `ALBUM_DEBOUNCE_MS` | `800` | 相册去抖毫秒数，整数 100–5000；相册实际使用它与 `MESSAGE_BATCH_MS` 中的较大值 |
 | `HISTORY_ARCHIVE_ENABLED` | `true` | 开启脱敏月度归档（`true` / `false`）；关闭后停止新增归档并禁用 CLI/MCP 历史检索，Telegram 本地 `/history` 与 `memory_*` 工具仍可用 |
-| `WANDA_MCP_ENABLED` | `true` | 向 agy/Pi 会话挂载 `wanda-brain`（`session_search`、`memory_read`、`memory_write`，配置 `KNOWLEDGE_ROOT` 时另含 `knowledge_search`、`knowledge_overview`、`knowledge_links`、`knowledge_health`、`knowledge_capture`）；不挂载到复盘 runner |
+| `WANDA_MCP_ENABLED` | `true` | 向 agy/Pi/Codex/Claude 会话挂载 `wanda-brain`（`session_search`、`memory_read`、`memory_write`，配置 `KNOWLEDGE_ROOT` 时另含 `knowledge_search`、`knowledge_overview`、`knowledge_links`、`knowledge_health`、`knowledge_capture`）；不挂载到复盘 runner |
 | `CRON_ENABLED` | `true` | 自动调度开关（`true` / `false`），关闭后手动管理仍可用 |
 | `CRON_MAX_CONCURRENCY` | `1` | 隔离任务并发上限，整数 1–3；超出 FIFO 排队 |
 | `AUTO_SEED_SKILL_MANAGER` | `true` | 启动时仅在缺失时种下 Bot 元技能，只允许 `true` / `false`，绝不覆盖 |
@@ -467,7 +476,10 @@ paseo reload
 | `KNOWLEDGE_SKILLS` | 空 | 仅过滤知识库技能：留空保持原行为与首轮提示词字节；单独 `NONE` 隐藏全部知识库技能，或最多 50 项逗号分隔的 `SKILL_NAME_PATTERN` 名称（去重保序）。非空时必须配置 `KNOWLEDGE_ROOT`；空项、非法名称、混写 `NONE` 均拒绝。缺失技能仅由 doctor 告警，不阻断启动。Bot 私有技能始终保留。 |
 | `ALLOWED_CWD_ROOTS` | 空 | 允许切换的工作目录根路径（逗号分隔）；留空默认限制在当前用户家目录内 |
 | `STATE_FILE` | `~/.wanda/state/state.json` | 桥接状态文件（会话 ID、偏好配置、语言记忆），与工作目录强制隔离 |
-| `AGENT_BACKEND` | `agy` | 按 profile 选择 `agy`（>=1.5.15）、`pi`（>=1.8.0）或 `codex`（>=0.177.3），不跨后端迁移会话 |
+| `AGENT_BACKEND` | `agy` | 按 profile 选择 `agy`（>=1.5.15）、`pi`（>=1.8.0）、`claude`（>=2.1.346）或 `codex`（>=0.177.3），不跨后端迁移会话 |
+| `CLAUDE_BINARY` | `claude` | Claude Code 可执行文件，服务建议使用持久绝对路径 |
+| `CLAUDE_MODEL` / `CLAUDE_EFFORT` | 空 | 模型与推理档位，默认跟随 CLI |
+| `CLAUDE_APPROVAL_MODE` | `default` | 初始模式：`default/accept-edits/auto/plan` |
 | `CODEX_BINARY` | `codex` | Codex 可执行文件，服务建议使用持久绝对路径 |
 | `CODEX_MODEL` | 空 | 可选模型 ID，留空使用 CLI 默认值 |
 | `CODEX_EFFORT` | 空 | `none/minimal/low/medium/high/xhigh/max/ultra/persistent`，以模型支持为准 |
@@ -566,7 +578,7 @@ wanda bot remove writing [--yes|-y] [--force]       # 别名：wanda profile rem
 
 ### `wanda` 运维 CLI（无需 `pnpm`）
 
-先通过 `wanda init` 配置 `~/.wanda/.env`（`chmod 600`），在本机安装并认证所选后端，将 `.env` 中的 `AGY_BINARY`、`PI_BINARY` 或 `CODEX_BINARY` 设为持久绝对路径，再直接运行以下全局命令（同时也支持 `wanda gateway <命令>` 与 `wanda service <命令>` 别名）。需要 Node.js >= 24，无需额外依赖或 root 权限。
+先通过 `wanda init` 配置 `~/.wanda/.env`（`chmod 600`），在本机安装并认证所选后端，将 `.env` 中的 `AGY_BINARY`、`PI_BINARY`、`CLAUDE_BINARY` 或 `CODEX_BINARY` 设为持久绝对路径，再直接运行以下全局命令（同时也支持 `wanda gateway <命令>` 与 `wanda service <命令>` 别名）。需要 Node.js >= 24，无需额外依赖或 root 权限。
 
 ```sh
 wanda doctor
@@ -596,7 +608,7 @@ wanda install --label com.example.wanda --node /path/to/persistent/node --dry-ru
 wanda status --label com.example.wanda
 ```
 
-`doctor` 是只读自检，构建前也能运行：检查指定 Node、当前 profile 所选 `agy >= 1.5.15` 或 `pi >= 1.8.0`、构建产物、dotenv 配置及权限、工作目录与状态文件隔离、已有状态文件权限，以及服务配置和运行状态。不创建工作目录，不连接 Telegram，也不验证账号登录。存在 `[FAIL]` 时退出码为 1，仅有 `[OK]`/`[WARN]` 时为 0。服务未安装或未加载、文件权限过宽均作为警告，因此安装前也可自检。
+`doctor` 是只读自检，构建前也能运行：检查指定 Node、当前 profile 所选 `agy >= 1.5.15`、`claude >= 2.1.346`、`codex >= 0.177.3` 或 `pi >= 1.8.0`、构建产物、dotenv 配置及权限、工作目录与状态文件隔离、已有状态文件权限，以及服务配置和运行状态。不创建工作目录，不连接 Telegram，也不验证账号登录。存在 `[FAIL]` 时退出码为 1，仅有 `[OK]`/`[WARN]` 时为 0。服务未安装或未加载、文件权限过宽均作为警告，因此安装前也可自检。
 
 密钥仅保留在 `.env`，通过 `--env-file=...` 引用，绝不嵌入服务配置。外部命令的输出和错误不原样展示：状态只显示摘要；日志只保留已知结构化事件的时间、事件名、PID、计数及尝试次数，其他文本和字段均被抑制。探测与服务管理命令使用最小环境，不继承密钥或 `NODE_OPTIONS`。
 

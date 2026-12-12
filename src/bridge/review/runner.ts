@@ -9,6 +9,7 @@ import { captureProcessFingerprint } from "../../ops/process-fingerprint.js";
 import type { JsonRpcMessage } from "../../backend/types.js";
 import { REVIEW_LIMITS } from "./history.js";
 import { ReviewError } from "./files.js";
+import { runIsolatedClaudeReview } from "./claude.js";
 import { runIsolatedCodexReview } from "./codex.js";
 
 export interface ReviewRunnerEvidence {
@@ -143,6 +144,10 @@ export interface PiReviewRunnerOptions {
   evidence?: (e: ReviewRunnerEvidence) => void;
   /** Offline process seam; a shorter deadline may be used, never a larger budget. */
   spawn?: typeof spawn; timeoutMs?: number;
+}
+export function runClaudeReviewModel(binary: string, prompt: string, signal: AbortSignal,
+  options: Omit<PiReviewRunnerOptions, "thinking"> & { effort?: string } = {}): Promise<string> {
+  return runIsolatedClaudeReview(binary, prompt, signal, options, reviewChildEnvironment);
 }
 export function runCodexReviewModel(binary: string, prompt: string, signal: AbortSignal,
   options: Omit<PiReviewRunnerOptions, "thinking"> & { effort?: string } = {}): Promise<string> {

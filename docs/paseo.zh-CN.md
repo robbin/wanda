@@ -2,7 +2,7 @@
 
 [English](./paseo.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [日常工作流指南](./usage-guide.zh-CN.md) · [详细参考手册](./reference.zh-CN.md)
 
-本指南说明如何将本机所有 Wanda Bot——无论是 Google Antigravity（`agy`）、Pi Agent（`pi`）还是 Codex CLI（`codex`）——一键接入 [Paseo](https://paseo.sh) 作为桌面端 Provider。接入后，Paseo 桌面会话与 Telegram 手机会话共享同一套个人大脑（`shared/USER.md`、`BOT.md`、`MEMORY.md`、`memory/<topic>.md`、受权限过滤的技能索引、`wanda-brain` MCP 工具与脱敏月度历史 `history/YYYY-MM.jsonl`），同时两边会话彼此独立，且 Paseo 端完全不接触 Telegram 凭据。
+本指南说明如何将本机所有 Wanda Bot——无论是 Google Antigravity（`agy`）、Pi Agent（`pi`）、Claude Code（`claude`）还是 Codex CLI（`codex`）——一键接入 [Paseo](https://paseo.sh) 作为桌面端 Provider。接入后，Paseo 桌面会话与 Telegram 手机会话共享同一套个人大脑（`shared/USER.md`、`BOT.md`、`MEMORY.md`、`memory/<topic>.md`、受权限过滤的技能索引、`wanda-brain` MCP 工具与脱敏月度历史 `history/YYYY-MM.jsonl`），同时两边会话彼此独立，且 Paseo 端完全不接触 Telegram 凭据。
 
 ## 工作方式（双路径自动分流）
 
@@ -14,14 +14,15 @@ Wanda 会按每个 Bot 的 `AGENT_BACKEND` 自动选择最干净的接入方式�
 | `agy`（未装该插件） | `wanda` / `wanda-<bot>`（`"extends": "acp"`） | 走 `wanda -p <profile> acp-proxy acp ...`，对接 Paseo 原生通用 ACP |
 | `pi` | `wanda-<bot>`（`"extends": "pi"`） | Paseo 原生 Pi 引擎 + 单个内置钩子插件 [`paseo-wanda-brain`](../plugins/paseo-wanda-brain/README.zh-CN.md)，通过 `~/.wanda/paseo-providers.json` 显式映射 |
 | `codex` | `wanda-<bot>`（`"extends": "codex"`） | Paseo 原生 Codex 引擎，复用 `paseo-wanda-brain` 映射，运行时发现模型 |
+| `claude` | `wanda-<bot>`（`"extends": "claude"`） | 原生 Claude Code 引擎，复用 `paseo-wanda-brain`，模型由 Paseo 发现 |
 
-之所以拆成两条路径，是因为 `wanda acp-proxy` 只代理 `agy acp`，不能把 Pi 伪装成 ACP；而 Pi Agent 和 Codex 直接在 Paseo 里跑原生引擎，只需要一个极薄的纯服务端钩子插件 `paseo-wanda-brain`，在会话打开和回合结束时分别调用 `wanda brain-context` 与 `wanda history append`，彻底复用 Wanda 主仓的路径隔离、技能过滤和脱敏逻辑。
+之所以拆成两条路径，是因为 `wanda acp-proxy` 只代理 `agy acp`，不能把 Pi 伪装成 ACP；而 Pi Agent、Claude Code 和 Codex 直接在 Paseo 里跑原生引擎，只需要一个极薄的纯服务端钩子插件 `paseo-wanda-brain`，在会话打开和回合结束时分别调用 `wanda brain-context` 与 `wanda history append`，彻底复用 Wanda 主仓的路径隔离、技能过滤和脱敏逻辑。
 
 ## 前置条件
 
 - macOS 或 Linux 宿主机，已安装 Wanda `>= 1.3.0`（可用 `wanda --version` 核对）
 - 本机已安装 [Paseo](https://paseo.sh) `>= 0.20.2`
-- 如需接入 Pi 或 Codex Bot（使用 `paseo-wanda-brain`）：请先在 Paseo 开启插件总开关（Settings -> Plugins -> Enable plugins，对应 `~/.paseo/config.json` 中 `"pluginsEnabled": true`）
+- 如需接入 Pi、Claude Code 或 Codex Bot（使用 `paseo-wanda-brain`）：请先在 Paseo 开启插件总开关（Settings -> Plugins -> Enable plugins，对应 `~/.paseo/config.json` 中 `"pluginsEnabled": true`）
 - 可选（推荐 `agy` Bot 安装）：在 Paseo 启用 `better-paseo-antigravity >= 0.12.0`，自动获得任意命名槽位与套餐用量展示
 
 ## 快速上手（一条命令搞定）
@@ -80,6 +81,7 @@ wanda paseo status --all --json
    - `agy` Bot 启动命令统一带上显式 `-p <profile>`（含 `-p default`），杜绝宿主环境 `WANDA_PROFILE`/`WANDA_BOT` 造成选错 Bot。
    - `pi` Bot 首次创建时自动继承原生 `pi` 的模型列表并把该 Bot 的 `PI_MODEL` 标为默认；后续同步保留用户自定义模型列表。
    - `codex` Bot 不复制 `codex.models`，也不把 `CODEX_MODEL` 固定到 Paseo。后续同步保留手写 `models`。切换后端前先检查 `status`；`extends` 或 profile 不符时不会接管旧绑定。
+   - `claude` 同样不复制模型，也不固定 `CLAUDE_MODEL`。Paseo 使用自己的审批设置；其会话不会列入 Telegram `/sessions`。
 4. 写盘前先完成全部门禁检查（`--install-plugin`、`--reload`、`pluginsEnabled` 与默认 daemon 保护），任何门禁未通过绝不改动磁盘。
 5. 加协作锁（`~/.wanda/paseo-sync.lock`）按收敛顺序原子写盘（`sync` 先写 `~/.wanda/paseo-providers.json` 再写 `~/.paseo/config.json`；`unlink` 顺序相反），并在 `managedProviders` 中按规范化 `paseoHome` 记录 Wanda 创建的所有权。
 6. 按需执行 `paseo plugin install` 安装插件，以及 `paseo plugin reload better-paseo-antigravity` + `paseo reload` 使新槽位立即生效。
@@ -178,7 +180,7 @@ paseo reload
 
 - `better-paseo-antigravity-*` 条目不要添加 `"extends": "acp"`；若未安装该插件，请改用普通 ID（如 `wanda`、`wanda-loki`）并添加 `"extends": "acp"`。
 - 手动增删 `better-paseo-antigravity-*` 槽位后，需运行 `paseo plugin reload better-paseo-antigravity && paseo reload`。
-- 请勿在同一个已绑定的 Pi 或 Codex Provider 上重复配置同名 `wanda-brain` MCP 服务，否则 Paseo 会在打开会话时拒绝同名冲突。
+- 请勿在同一个已绑定的 Pi、Claude Code 或 Codex Provider 上重复配置同名 `wanda-brain` MCP 服务，否则 Paseo 会在打开会话时拒绝同名冲突。
 - 宿主不要通过 `pnpm` 启动 `wanda acp-proxy`，避免脚本输出污染 ACP stdout。
 - Bot `.env` 里的 `AGY_BINARY` 必须指向真正的官方 `agy` CLI，不能指回 `wanda acp-proxy`。
 
