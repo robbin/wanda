@@ -28,8 +28,8 @@ const createClient: Record<AgentBackendKind, (config: Config) => AgentBackend> =
     cwd: config.defaultCwd,
   }), config.startupTimeoutMs),
   codex: config => new CodexAppServerClient({
-    binary: config.codexBinary, model: config.codexModel, effort: config.codexEffort, approvalMode: config.codexApprovalMode,
-    permissionPolicy: config.permissionPolicy, startupTimeoutMs: config.startupTimeoutMs,
+    binary: config.codexBinary, model: config.codexModel, effort: config.codexEffort, serviceTier: config.codexServiceTier,
+    approvalMode: config.codexApprovalMode, permissionPolicy: config.permissionPolicy, startupTimeoutMs: config.startupTimeoutMs,
   }),
   pi: config => new PiRpcClient({
     binary: config.piBinary, stateFile: config.stateFile, model: config.piModel, thinking: config.piThinking,

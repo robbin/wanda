@@ -471,6 +471,7 @@ paseo reload
 | `CODEX_BINARY` | `codex` | Codex 可执行文件，服务建议使用持久绝对路径 |
 | `CODEX_MODEL` | 空 | 可选模型 ID，留空使用 CLI 默认值 |
 | `CODEX_EFFORT` | 空 | `none/minimal/low/medium/high/xhigh/max/ultra/persistent`，以模型支持为准 |
+| `CODEX_SERVICE_TIER` | 空 | 可选 Codex 服务档位：`default`/`fast`/`priority`/`flex`（留空继承 CLI 默认值，只读 Review 保持标准档） |
 | `CODEX_APPROVAL_MODE` | `default` | 初始模式：`default/accept-edits/auto/plan`；`auto` 关闭审批 |
 | `PI_BINARY` | `pi` | Pi 可执行文件，后台服务建议使用持久绝对路径 |
 | `PI_MODEL` | 空 | 可选 `provider/modelId` 覆盖；空值使用 Pi 默认值 |

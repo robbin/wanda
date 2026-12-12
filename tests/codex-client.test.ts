@@ -37,16 +37,20 @@ function setup(t: TestContext, scenario = "normal", options: ConstructorParamete
 test("Codex backend config, version gate and unsupported settings fail closed", async t => {
   const home = temp(t), env = { TELEGRAM_BOT_TOKEN: "fixture", TELEGRAM_ALLOWED_USER_IDS: "1", AGENT_BACKEND: "codex" };
   const c = loadConfig(env, home, { readOnly: true });
-  assert.deepEqual([c.codexBinary, c.codexModel, c.codexEffort, c.codexApprovalMode, c.permissionPolicy], ["codex", "", "", "default", "relaxed"]);
-  const custom = { ...env, CODEX_BINARY: "local", CODEX_MODEL: "model", CODEX_EFFORT: "high", CODEX_APPROVAL_MODE: "plan", PERMISSION_POLICY: "strict" };
+  assert.deepEqual([c.codexBinary, c.codexModel, c.codexEffort, c.codexServiceTier, c.codexApprovalMode, c.permissionPolicy], ["codex", "", "", "", "default", "relaxed"]);
+  const custom = { ...env, CODEX_BINARY: "local", CODEX_MODEL: "model", CODEX_EFFORT: "high", CODEX_SERVICE_TIER: "fast", CODEX_APPROVAL_MODE: "plan", PERMISSION_POLICY: "strict" };
   assert.equal(loadConfig(custom, home).permissionPolicy, "strict");
+  assert.equal(loadConfig(custom, home).codexServiceTier, "fast");
   assert.equal(loadBrainConfig(custom, home).codexModel, "model");
   for (const effort of ["max", "persistent"]) {
     const config = { ...env, CODEX_EFFORT: effort };
     assert.equal(loadConfig(config, home).codexEffort, effort);
     assert.equal(loadBrainConfig(config, home).codexEffort, effort);
   }
-  for (const bad of [{ CODEX_BINARY: " " }, { CODEX_EFFORT: "random" }, { CODEX_APPROVAL_MODE: "never" }]) assert.throws(() => loadConfig({ ...env, ...bad }, home));
+  for (const tier of ["", "default", "fast", "priority", "flex"]) {
+    assert.equal(loadConfig({ ...env, CODEX_SERVICE_TIER: tier }, home).codexServiceTier, tier);
+  }
+  for (const bad of [{ CODEX_BINARY: " " }, { CODEX_EFFORT: "random" }, { CODEX_SERVICE_TIER: "turbo" }, { CODEX_APPROVAL_MODE: "never" }]) assert.throws(() => loadConfig({ ...env, ...bad }, home));
   assert.equal(await checkCodexVersion("offline", async () => "codex-cli 0.177.3"), "0.177.3");
   for (const v of ["0.177.2", "0.177.3-rc.1", "unknown"]) assert.throws(() => parseSupportedCodexVersion(v));
 });
@@ -76,6 +80,7 @@ test("single-flight startup retries SQLite before work, mounts only allowed skil
   assert.equal(h.calls("initialized").length, 1);
   assert.deepEqual(h.calls("skills/extraRoots/set"), [{ extraRoots: [resolve(knowledgeRoot, ".agents/skills/visible")] }]);
   const s = await h.client.newSession(h.cwd), id = s.sessionId;
+  assert.equal("serviceTier" in h.calls("thread/start")[0], false);
   assert.equal(h.calls("thread/start")[0].config["mcp_servers.wanda-brain"].env.STATE_FILE, h.stateFile);
   assert.equal(s.configOptions[0]!.options.length, 2);
   const next = await h.client.setConfigOption(id, "model", "large");
@@ -346,4 +351,15 @@ for (const locale of ["zh", "en"] as const) test(`Codex /usage, /provider and /s
   await h.message("/usage"); assert.match(last(), /25%/); assert.match(last(), /45\.5/); assert.match(last(), /Weekly|每周/); assert.doesNotMatch(last(), /private/);
   await h.message("/provider api"); assert.match(last(), /Codex/);
   await h.message("/status"); assert.match(last(), /codex/); assert.equal(codex.calls("thread/start").length, 0);
+});
+
+test("Codex forwards configured serviceTier on thread start, resume and turn start", async t => {
+  const h = setup(t, "normal", { serviceTier: "fast" });
+  const s = await h.client.newSession(h.cwd);
+  assert.equal(h.calls("thread/start")[0].serviceTier, "fast");
+  await h.client.prompt(s.sessionId, "hi").promise;
+  assert.equal(h.calls("turn/start")[0].serviceTier, "fast");
+  await h.client.closeSession(s.sessionId);
+  await h.client.resumeSession(s.sessionId, h.cwd);
+  assert.equal(h.calls("thread/resume")[0].serviceTier, "fast");
 });

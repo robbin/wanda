@@ -14,7 +14,7 @@ import { CodexServer, object, startServer, validId, type EventFrame, type Fields
 
 interface Options {
   binary?: string; env?: NodeJS.ProcessEnv; spawn?: typeof spawn; startupTimeoutMs?: number;
-  model?: string; effort?: string; approvalMode?: Mode; permissionPolicy?: PermissionPolicy;
+  model?: string; effort?: string; serviceTier?: string; approvalMode?: Mode; permissionPolicy?: PermissionPolicy;
 }
 interface Session extends Settings {
   id: string; cwd: string; unattended: boolean; brain?: BrainMcpOptions; turn?: Turn; used?: number;
@@ -108,8 +108,9 @@ export class CodexAppServerClient implements AgentBackend {
     const unattended = !!options.ephemeral && !options.interactive;
     const mode = unattended ? options.approvedFull ? "auto" : "plan" : options.approvalMode ?? this.options.approvalMode ?? "default";
     if (!modes.includes(mode as Mode)) throw invalid();
+    const serviceTier = this.options.serviceTier || undefined;
     const params = { cwd, ...policy(mode as Mode), sandbox: mode === "plan" ? "read-only" : "danger-full-access", config,
-      model: this.options.model || undefined, ...(id ? { threadId: id, excludeTurns: true } : { ephemeral: !!options.ephemeral }) };
+      model: this.options.model || undefined, ...(serviceTier ? { serviceTier } : {}), ...(id ? { threadId: id, excludeTurns: true } : { ephemeral: !!options.ephemeral }) };
     const data = await server.call(id ? "thread/resume" : "thread/start", params, {
       ...options, onLateResult: result => {
         // The bridge expects a normalized id, not a thread/start envelope. A stale
@@ -189,7 +190,8 @@ export class CodexAppServerClient implements AgentBackend {
       const clear = () => options.signal?.removeEventListener("abort", abort);
       void turn.done.promise.then(clear, clear);
     }
-    const params = { threadId: id, input, model: s.model, effort: s.effort, ...policy(s.mode), sandboxPolicy: sandboxPolicy(s.mode) };
+    const serviceTier = this.options.serviceTier || undefined;
+    const params = { threadId: id, input, model: s.model, effort: s.effort, ...(serviceTier ? { serviceTier } : {}), ...policy(s.mode), sandboxPolicy: sandboxPolicy(s.mode) };
     void server.call("turn/start", params, { ...options, signal: undefined }, result => {
       if (!object(result) || !object(result.turn) || !validId(result.turn.id)) throw invalid();
       turn.id = result.turn.id;

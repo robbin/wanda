@@ -95,6 +95,7 @@ const envSchema = z.object({
   CODEX_BINARY: z.string().trim().min(1).default("codex"),
   CODEX_MODEL: z.string().trim().max(200).default(""),
   CODEX_EFFORT: z.enum(["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]).default(""),
+  CODEX_SERVICE_TIER: z.enum(["", "default", "fast", "priority", "flex"]).default(""),
   CODEX_APPROVAL_MODE: z.enum(["default", "accept-edits", "auto", "plan"]).default("default"),
   PI_BINARY: z.string().trim().min(1).default("pi"),
   PI_MODEL: z.string().trim().default(""),
@@ -179,6 +180,7 @@ export function sanitizeChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.P
 }
 
 export interface Config extends CodexConfig {
+  codexServiceTier?: z.infer<typeof envSchema>["CODEX_SERVICE_TIER"];
   codexApprovalMode?: z.infer<typeof envSchema>["CODEX_APPROVAL_MODE"];
   toolLoopGuardEnabled?: boolean; bgTimeoutSeconds?: number;
   agentBackend?: AgentBackendKind; piBinary?: string; piModel?: string;
@@ -229,7 +231,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
       ? canonicalPath(defaultCwd) : validateCwd(defaultCwd, roots, stateFile, home), stateFile,
     allowedCwdRoots: roots, agyBinary: e.AGY_BINARY,
     agentBackend: e.AGENT_BACKEND, piBinary: e.PI_BINARY, piModel: e.PI_MODEL,
-    codexBinary: e.CODEX_BINARY, codexModel: e.CODEX_MODEL, codexEffort: e.CODEX_EFFORT, codexApprovalMode: e.CODEX_APPROVAL_MODE,
+    codexBinary: e.CODEX_BINARY, codexModel: e.CODEX_MODEL, codexEffort: e.CODEX_EFFORT,
+    codexServiceTier: e.CODEX_SERVICE_TIER, codexApprovalMode: e.CODEX_APPROVAL_MODE,
     piThinking: e.PI_THINKING, piApprovalMode: e.PI_APPROVAL_MODE, permissionPolicy: e.PERMISSION_POLICY,
     geminiFallbackApiKey: e.GEMINI_FALLBACK_API_KEY || undefined,
     geminiFallbackModel: e.GEMINI_FALLBACK_MODEL, geminiFallbackEffort: e.GEMINI_FALLBACK_EFFORT,

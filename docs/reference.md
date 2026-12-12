@@ -472,6 +472,7 @@ All environment variables are documented in [`.env.example`](../.env.example):
 | `CODEX_BINARY` | `codex` | Codex executable; prefer a persistent absolute path for services |
 | `CODEX_MODEL` | empty | Optional model ID; empty keeps the CLI default |
 | `CODEX_EFFORT` | empty | `none/minimal/low/medium/high/xhigh/max/ultra/persistent`, model-dependent |
+| `CODEX_SERVICE_TIER` | empty | Optional Codex service tier: `default`, `fast`, `priority`, or `flex` (empty inherits CLI default; Review stays standard) |
 | `CODEX_APPROVAL_MODE` | `default` | Initial mode: `default/accept-edits/auto/plan`; `auto` disables approval |
 | `PI_BINARY` | `pi` | Pi executable; use a persistent absolute path for background services |
 | `PI_MODEL` | empty | Optional `provider/modelId` override; empty uses Pi defaults |
