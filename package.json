@@ -1,6 +1,6 @@
 {
   "name": "wanda",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Wanda — radically simple, local-first Personal AI Bot hub bridging native local agent CLIs (agy / codex / pi) to Telegram and Paseo",
   "license": "MIT",
   "private": true,
