@@ -100,6 +100,8 @@ for await (const raw of createInterface({ input: process.stdin })) {
       }
     }
     if (current === "hold") continue;
+    if (current === "silent-abort") { result({ is_error: true, terminal_reason: "aborted_streaming" }); continue; }
+    if (current.startsWith("error:")) { result({ is_error: true, result: current.slice(6) }); continue; }
     if (current === "error") { result({ is_error: true, result: "429 rate limit" }); continue; }
     if (current.startsWith("/compact")) { boundary(); ask("Read", { file_path: "README" }); continue; }
     if (current === "stream") {

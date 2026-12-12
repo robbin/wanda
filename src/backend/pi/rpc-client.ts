@@ -13,8 +13,8 @@ import { decodePiDialog, encodePiAnswer, type PiDialog } from "./ui.js";
 import { redact } from "../../logger.js";
 import { MAX_FRAME_BYTES, PiJsonlDecoder, type PiFrame } from "./jsonl.js";
 import { ensurePiSessionDirectory, findPiSessionFile, listPiSessions, piSessionDirectory } from "./sessions.js";
-import { BackendRpcError, backendErrorKind, PI_CAPABILITIES, type AcpCallOptions, type AgentBackend,
-  type BackendErrorKind, type CompactResult, type SessionUsageStats, type SteerResult } from "../types.js";
+import { BackendRpcError, PI_CAPABILITIES, type AcpCallOptions, type AgentBackend,
+  type CompactResult, type SessionUsageStats, type SteerResult } from "../types.js";
 
 const number = z.number().finite().nonnegative();
 const modelSchema = z.object({ provider: z.string().min(1), id: z.string().min(1), name: z.string(), contextWindow: number.optional() });
@@ -79,7 +79,7 @@ interface Pending {
 }
 interface Turn {
   rpcId: number; promise: Promise<PromptResult>; resolve(result: PromptResult): void; reject(error: Error): void;
-  failure?: BackendErrorKind; retryFailure?: BackendErrorKind; usage?: unknown; cleanup(): void;
+  failure?: BackendRpcError; retryFailure?: BackendRpcError; aborted?: boolean; usage?: unknown; cleanup(): void;
   buffered: boolean; updates: SessionUpdate[]; bytes: number;
 }
 interface ProcessSession {
@@ -279,7 +279,7 @@ export class PiRpcClient implements AgentBackend {
         const raw = typeof frame.error === "string" ? frame.error : "";
         const mapped = pending.mapError?.(raw);
         if (mapped !== undefined) { pending.resolve(mapped); return; }
-        pending.reject(new BackendRpcError(-32000, backendErrorKind(raw)));
+        pending.reject(BackendRpcError.from(-32000, raw));
         return;
       }
       try { pending.accept?.(frame.data); pending.resolve(frame.data); }
@@ -292,7 +292,7 @@ export class PiRpcClient implements AgentBackend {
       if ((event.type === "text_delta" || event.type === "thinking_delta") && typeof event.delta === "string")
         this.emit(p, { sessionUpdate: event.type === "text_delta" ? "agent_message_chunk" : "agent_thought_chunk", content: { type: "text", text: event.delta } });
     } else if (frame.type === "tool_execution_start" && typeof frame.toolCallId === "string" && typeof frame.toolName === "string") {
-      if (p.tools.size >= 2048) { this.fail(p, "invalid_protocol"); return; }
+      if (p.tools.size >= 2048) { this.emit(p, { sessionUpdate: "tool_call" }); this.fail(p, "invalid_protocol"); return; }
       const title = formatPiToolTitle(frame.toolName, frame.args);
       p.tools.set(frame.toolCallId, { name: frame.toolName, title });
       this.emit(p, { sessionUpdate: "tool_call", toolCallId: frame.toolCallId, title, name: frame.toolName, status: "in_progress", rawInput: frame.args });
@@ -302,10 +302,16 @@ export class PiRpcClient implements AgentBackend {
       const title = tracked?.title ?? name;
       p.tools.delete(frame.toolCallId);
       this.emit(p, { sessionUpdate: "tool_call_update", toolCallId: frame.toolCallId, title, name, status: frame.isError ? "failed" : "completed" });
+    } else if (frame.type === "tool_execution_start" || frame.type === "tool_execution_end") {
+      // Malformed identity still counts as tool activity for replay safety.
+      this.emit(p, { sessionUpdate: "tool_call" });
     } else if (frame.type === "message_end") {
       const message = record(frame.message);
       if (message.role !== "assistant") return;
-      if (p.turn) p.turn.failure = message.stopReason === "error" ? backendErrorKind(typeof message.errorMessage === "string" ? message.errorMessage : "") : undefined;
+      if (p.turn) {
+        p.turn.aborted = message.stopReason === "aborted";
+        p.turn.failure = message.stopReason === "error" ? BackendRpcError.from(-32000, typeof message.errorMessage === "string" ? message.errorMessage : "") : undefined;
+      }
       const usage = record(message.usage);
       const values = [usage.input, usage.output, usage.cacheRead, usage.cacheWrite];
       if (values.every(v => typeof v === "number" && Number.isFinite(v) && v >= 0)) {
@@ -314,7 +320,7 @@ export class PiRpcClient implements AgentBackend {
         this.usage(p, used, p.state?.model?.contextWindow);
       }
     } else if (frame.type === "auto_retry_end" && p.turn) {
-      p.turn.retryFailure = frame.success === false ? backendErrorKind(typeof frame.finalError === "string" ? frame.finalError : "") : undefined;
+      p.turn.retryFailure = frame.success === false ? BackendRpcError.from(-32000, typeof frame.finalError === "string" ? frame.finalError : "") : undefined;
     } else if (frame.type === "turn_end") this.closeTools(p);
     else if (frame.type === "agent_settled") {
       this.clearUi(p, true);
@@ -323,8 +329,8 @@ export class PiRpcClient implements AgentBackend {
       if (!turn) return;
       turn.cleanup();
       const finish = () => {
-        if (frame.aborted === true) turn.resolve({ stopReason: "cancelled" });
-        else if (turn.failure || turn.retryFailure) turn.reject(new BackendRpcError(-32000, turn.retryFailure ?? turn.failure));
+        if (frame.aborted === true || turn.aborted) turn.resolve({ stopReason: "cancelled" });
+        else if (turn.failure || turn.retryFailure) turn.reject(turn.retryFailure ?? turn.failure!);
         else turn.resolve({ stopReason: "end_turn", ...(turn.usage ? { usage: turn.usage } : {}) });
       };
       if (turn.buffered) setImmediate(() => { this.flushTurn(p, turn); finish(); }); else finish();

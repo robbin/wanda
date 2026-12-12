@@ -336,7 +336,7 @@ export class IsolatedRunner {
         if (result.stopReason === "cancelled") abort("cancelled");
         else if (result.stopReason === "end_turn") {
           const failure = classifyExecutorFailureForBackend(client.capabilities, run.text);
-          if (failure) { status = "error"; errorKind = failure; }
+          if (failure) { status = "error"; errorKind = failure === "authentication_required" ? "unknown" : failure; }
         }
       } catch (error) { failed(error); } // Also contain late failures after interruption wins the race; never expose their bodies.
     };

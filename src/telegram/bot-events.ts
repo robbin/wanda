@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { InlineKeyboard } from "grammy";
 import type { CronScheduler } from "../bridge/cron/scheduler.js";
 import { extractOutboundFiles } from "../bridge/outbound-files.js";
+import type { RetryOffer } from "../bridge/session/failed-inputs.js";
 import type { BridgeEvent, PendingApproval, PendingQuestion } from "../bridge/session/manager.js";
 import { extractSkillProposalDirectives } from "../bridge/skills/proposals.js";
 import type { GeminiWeeklyQuotaProbe } from "../backend/agy/usage.js";
@@ -12,6 +13,7 @@ import type { createCwdUi } from "./cwd-ui.js";
 import type { createCronUi } from "./cron-ui.js";
 import { checkAbort, formatReplyFooter, renderTables, splitText, type telegramRetry as retryFn } from "./formatter.js";
 import { ProgressRenderer } from "./progress-renderer.js";
+import type { createRetryUi } from "./retry-ui.js";
 import type { ProviderActionKind, ProviderActions } from "./provider-actions.js";
 import type { createReviewUi } from "./review-ui.js";
 import type { createSkillsUi } from "./skills-ui.js";
@@ -33,6 +35,7 @@ export interface BotEventsDeps {
   host: TelegramUiHost;
   getProviderEpoch: () => number;
   bumpProviderEpoch: () => void;
+  retryUi: ReturnType<typeof createRetryUi>;
   providerActions: ProviderActions;
   clearProviderCards: (chatKey?: string) => void;
   providerCard: (chatKey: string, text: string, kinds: ProviderActionKind[], live: () => boolean, revision?: number) => Promise<void>;
@@ -141,8 +144,51 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
     void job.finally(() => { if (questionJobs.get(q.token) === job) questionJobs.delete(q.token); });
   };
 
+  // Both paths capture this turn's final job synchronously. Waiting inside ordered()
+  // would deadlock the renderer when its last edit or file send needs the same lock.
+  const deliverRecovery = (chatKey: string, offer?: RetryOffer, rate?: Extract<BridgeEvent, { kind: "rate-limit-detected" }>) => {
+    const final = finalJobs.get(chatKey), epoch = deps.getProviderEpoch();
+    const probe = rate && config.geminiFallbackApiKey && manager.activeProvider() === "subscription" ? rate : undefined;
+    if (!probe && !offer) return;
+    const live = () => !shutdownSignal.aborted && !isTopicDeleted(chatKey) && epoch === deps.getProviderEpoch() &&
+      (!probe || (manager.isRateLimitCurrent(chatKey, probe.revision) && (probe.expiresAt === undefined || probe.expiresAt > Date.now())));
+    deliver(async () => {
+      const [quota] = await Promise.all([probe && quotaProbe.probe(), final?.catch(() => {})]);
+      if (!live()) return;
+      await ordered(chatKey, async () => {
+        if (!live()) return;
+        if (!quota || !probe) return deps.retryUi.show(chatKey, offer);
+        const revision = probe.revision, expiresAt = offer?.expiresAt ?? probe.expiresAt;
+        const percent = (value?: number) => value === undefined ? tr(chatKey, "notMeasured") : (value * 100).toFixed(1) + "%";
+        if (quota.status === "available") {
+          const five = quota.fiveHour;
+          const text = tr(chatKey, "providerAvailable", { remaining: percent(quota.remaining),
+            fiveHour: five ? tr(chatKey, five.disabled ? "providerFiveHourDisabled" : "providerFiveHour", {
+              remaining: percent(five.remaining), reset: five.reset ?? tr(chatKey, "notProvided"),
+            }) : "" });
+          if (offer) await deps.retryUi.show(chatKey, offer, { text, revision, expiresAt: offer.expiresAt });
+          else await send(chatKey, text);
+          return;
+        }
+        const canRetry = !probe.hadToolCalls && manager.canRetryLastFailed(chatKey);
+        const text = tr(chatKey, quota.status === "exhausted" ? "providerExhausted" : "providerUnknown", {
+          reset: quota.reset ?? tr(chatKey, "notProvided"), model: config.geminiFallbackModel ?? "gemini-4-neon",
+          effort: config.geminiFallbackEffort ?? "medium", background: tr(chatKey, "providerBackground"),
+        }) + (canRetry ? "" : "\n" + tr(chatKey, "providerNoReplay"));
+        if (expiresAt !== undefined) {
+          await deps.retryUi.show(chatKey, offer, { text, revision, expiresAt, api: canRetry ? "retry" : "switch" });
+        } else {
+          // Standalone provider notifications without a turn-bound credential.
+          await providerCard(chatKey, text, canRetry ? ["retry", "api"] : ["api"], live, revision);
+        }
+      });
+    });
+  };
+
   return (e: BridgeEvent) => {
+    if (e.kind === "retry-invalidated") { deps.retryUi.clear(e.chatKey); return; }
     if (e.kind === "provider-switched") {
+      deps.retryUi.clear();
       deps.bumpProviderEpoch(); clearProviderCards(); cwdUi.clear();
       // Backend-independent proposal menus remain valid; session/model/effort/recovery menus do not.
       for (const [chatKey, menu] of [...menus, ...sessionMenus]) deliver(() => removeProviderButtons(chatKey, menu.messageId));
@@ -152,6 +198,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
       return;
     }
     if (e.kind === "chat-deleted") {
+      deps.retryUi.clear(e.chatKey);
       providerActions.clear(e.chatKey); menus.delete(e.chatKey); sessionMenus.delete(e.chatKey);
       batcher.clearChat(e.chatKey);
       for (const flight of inboundFlights) if (flight.chatKey === e.chatKey) flight.invalidated = true;
@@ -163,36 +210,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
     }
     if (shutdownSignal.aborted || isTopicDeleted(e.chatKey)) return;
     if (e.kind === "bg-done" || e.kind === "queue-paused" || e.kind === "queue-dispatched") { busyUi.handleEvent(e); return; }
-    if (e.kind === "rate-limit-detected") {
-      if (!config.geminiFallbackApiKey || manager.activeProvider() !== "subscription") return;
-      const epoch = deps.getProviderEpoch();
-      const live = () => !shutdownSignal.aborted && !isTopicDeleted(e.chatKey) && epoch === deps.getProviderEpoch() &&
-        manager.activeProvider() === "subscription" && manager.isRateLimitCurrent(e.chatKey, e.revision);
-      const final = finalJobs.get(e.chatKey) ?? Promise.resolve();
-      deliver(async () => {
-        const result = await quotaProbe.probe();
-        await final;
-        if (!live()) return;
-        await ordered(e.chatKey, async () => {
-          if (!live()) return;
-          const percent = (value?: number) => value === undefined ? tr(e.chatKey, "notMeasured") : (value * 100).toFixed(1) + "%";
-          if (result.status === "available") {
-            const five = result.fiveHour;
-            await send(e.chatKey, tr(e.chatKey, "providerAvailable", { remaining: percent(result.remaining),
-              fiveHour: five ? tr(e.chatKey, five.disabled ? "providerFiveHourDisabled" : "providerFiveHour", {
-                remaining: percent(five.remaining), reset: five.reset ?? tr(e.chatKey, "notProvided"),
-              }) : "" }));
-            return;
-          }
-          const canRetry = !e.hadToolCalls && manager.canRetryLastFailed(e.chatKey);
-          const text = tr(e.chatKey, result.status === "exhausted" ? "providerExhausted" : "providerUnknown", {
-            reset: result.reset ?? tr(e.chatKey, "notProvided"), model: config.geminiFallbackModel ?? "gemini-4-neon",
-            effort: config.geminiFallbackEffort ?? "medium", background: tr(e.chatKey, "providerBackground"),
-          }) + (canRetry ? "" : "\n" + tr(e.chatKey, "providerNoReplay"));
-          await providerCard(e.chatKey, text, canRetry ? ["retry", "api"] : ["api"], live, e.revision);
-        });
-      }); return;
-    }
+    if (e.kind === "rate-limit-detected") { deliverRecovery(e.chatKey, e.retryOffer, e); return; }
     if (e.kind === "skill-nudge") { skillsUi.handleNudgeEvent(e); return; }
     if (e.kind === "context-warning") {
       // finish() queues its own ordered operations asynchronously, possibly many chunks/files.
@@ -313,6 +331,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
         finalJobs.set(e.chatKey, final);
         void final.finally(() => { if (finalJobs.get(e.chatKey) === final) finalJobs.delete(e.chatKey); }).catch(deliveryError);
       }
+      if (e.retryOffer && !e.rateLimitPending) deliverRecovery(e.chatKey, e.retryOffer);
     }
   };
 }

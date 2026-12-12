@@ -31,6 +31,7 @@ import { createSkillsUi } from "./skills-ui.js";
 import { createCronUi, cronReferenceBlock, MAX_CRON_MIRROR_CONTEXT_BYTES, MAX_CRON_REPLY_CONTEXT_BYTES } from "./cron-ui.js";
 import { createBotEventHandler, type BotMemoryAction, type BotMenu, type BotSessionMenu } from "./bot-events.js";
 import { registerBotCommands } from "./bot-commands.js";
+import { createRetryUi } from "./retry-ui.js";
 import { registerBotCallbacks } from "./bot-callbacks.js";
 
 export { MAX_OUTPUT_QUEUE_PER_CHAT, MAX_PENDING_DELIVERIES } from "./ui-host.js";
@@ -468,7 +469,9 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     key, tr, ct, argument, safe, reply, send, sendText, editText, sendPlainChunks,
     sendFormatted, sendFiles, ordered, deliver, withShutdownSignal, assertTopicOpen,
     deliveryError, removeProviderButtons, flushInbound,
+    hasPendingInbound: chatKey => batcher.hasPending(chatKey) || inboundJobs.has(chatKey),
   };
+  const retryUi = createRetryUi(uiHost);
   const reviewUi = createReviewUi(uiHost, review);
   const skillsUi = createSkillsUi(uiHost, {
     skillProposals,
@@ -480,13 +483,13 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   const cwdUi = createCwdUi(uiHost);
   const busyUi = createBusyUi(uiHost);
   const cronUi = createCronUi(uiHost, () => scheduler);
-  const cronActionTimer = setInterval(() => { cwdUi.prune(); cronUi.prune(); reviewUi.prune(); skillsUi.prune(); providerActions.prune(); }, 60000); cronActionTimer.unref();
+  const cronActionTimer = setInterval(() => { cwdUi.prune(); cronUi.prune(); reviewUi.prune(); skillsUi.prune(); providerActions.prune(); retryUi.prune(); }, 60000); cronActionTimer.unref();
 
   const unsubscribe = manager.onEvent(createBotEventHandler({
     host: uiHost,
     getProviderEpoch: () => providerEpoch,
     bumpProviderEpoch: () => { providerEpoch++; },
-    providerActions, clearProviderCards, providerCard, quotaProbe,
+    providerActions, clearProviderCards, providerCard, quotaProbe, retryUi,
     menus, sessionMenus, memoryActions, inboundFlights, finalJobs, renderers,
     chatActivity, batcher, getScheduler: () => scheduler,
     busyUi, cwdUi, cronUi, reviewUi, skillsUi, telegramRetry, typing, deleteMessage, noticeKey,
@@ -505,7 +508,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       // Active /skills draft and /skills use persist locale only after validation succeeds.
       const busyRead = ctx.callbackQuery?.data === "qu:l" || !hasForwardOrigin(ctx.message ?? {}) &&
         (ctx.hasCommand("queue") || ctx.hasCommand("bg")) && /^(?:list)?$/.test(argument(ctx));
-      const localRead = busyRead || /^(?:cwd|sp|sh|sn):/.test(ctx.callbackQuery?.data ?? "") || /^cr:[rd]:[a-f0-9]{8}$/.test(ctx.callbackQuery?.data ?? "") || /^rv:(?:[ars]|b[ar]):[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") ||
+      const localRead = busyRead || /^(?:fr|cwd|sp|sh|sn):/.test(ctx.callbackQuery?.data ?? "") || /^cr:[rd]:[a-f0-9]{8}$/.test(ctx.callbackQuery?.data ?? "") || /^rv:(?:[ars]|b[ar]):[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") ||
         !hasForwardOrigin(ctx.message ?? {}) && (ctx.hasCommand("footer") || ctx.hasCommand("memory") || ctx.hasCommand("history") || ctx.hasCommand("skills") || ctx.hasCommand("cron") || ctx.hasCommand("review"));
       if (!deleting && !localRead) manager.setLocale(key(ctx), resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx))));
       // Forwarded slash text bypasses registered commands, even when Telegram supplies command entities.
@@ -569,7 +572,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   registerBotCallbacks({
     host: uiHost,
     getProviderEpoch: () => providerEpoch,
-    providerActions, providerName, menus, sessionMenus, memoryActions,
+    retryUi, providerActions, providerName, menus, sessionMenus, memoryActions,
     skillsUi, reviewUi, cwdUi, cronUi, summary, telegramRetry,
   });
 
@@ -603,10 +606,10 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
         await telegramRetry(() => bot.api.setMyCommands(zhCommands, { language_code: "zh" }));
       }
     },
-    abortPendingOperations: () => { stopping = true; batcher.dispose(); usageAbort.abort(); providerActions.clear(); cwdUi.clear(); cronUi.abortPending(); },
+    abortPendingOperations: () => { retryUi.clear(); stopping = true; batcher.dispose(); usageAbort.abort(); providerActions.clear(); cwdUi.clear(); cronUi.abortPending(); },
     outputQueueStats: () => ({ depths: new Map(outputQueueDepth), pending: pendingOutputCount, deliveries: deliveries.size }),
     dispose: async (timeoutMs = 5000) => {
-      stopping = true; batcher.dispose(); usageAbort.abort(); providerActions.clear(); memoryActions.clear(); chatActivity.clear();
+      retryUi.clear(); stopping = true; batcher.dispose(); usageAbort.abort(); providerActions.clear(); memoryActions.clear(); chatActivity.clear();
       cwdUi.clear(); cronUi.dispose(); reviewUi.dispose(); skillsUi.dispose();
       clearInterval(cronActionTimer); unsubscribe();
       const activeReview = reviewUi.activeJob();

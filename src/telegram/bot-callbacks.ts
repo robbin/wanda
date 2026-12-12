@@ -7,6 +7,7 @@ import type { BotMemoryAction, BotMenu, BotSessionMenu } from "./bot-events.js";
 import type { createCwdUi } from "./cwd-ui.js";
 import type { createCronUi } from "./cron-ui.js";
 import type { telegramRetry as retryFn } from "./formatter.js";
+import type { createRetryUi } from "./retry-ui.js";
 import type { ProviderActions } from "./provider-actions.js";
 import type { createReviewUi } from "./review-ui.js";
 import type { createSkillsUi } from "./skills-ui.js";
@@ -16,6 +17,7 @@ import type { TelegramUiHost } from "./ui-host.js";
 export interface BotCallbacksDeps {
   host: TelegramUiHost;
   getProviderEpoch: () => number;
+  retryUi: ReturnType<typeof createRetryUi>;
   providerActions: ProviderActions;
   providerName: (chatKey: string, provider?: FrontendProvider) => string;
   menus: Map<string, BotMenu>;
@@ -43,6 +45,7 @@ export function registerBotCallbacks(deps: BotCallbacksDeps): void {
     if (shutdownSignal.aborted) return;
     const data = ctx.callbackQuery!.data!, chatKey = key(ctx);
     const ack = (text: string) => telegramRetry(() => ctx.answerCallbackQuery({ text }));
+    if (data.startsWith("fr:")) return deps.retryUi.handleCallback(ctx, data, ack);
     if (data.startsWith("cwd:")) return cwdUi.handleCallback(ctx, data.slice(4), ack);
     if (data.startsWith("pv:")) {
       // Validate binding, expiry and action; remove every sibling synchronously before the first await.

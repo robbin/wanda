@@ -4,7 +4,7 @@ import { isAbsolute } from "node:path";
 import { z } from "zod";
 import type { BrainMcpOptions } from "../brain-mcp.js";
 import { CONSECUTIVE_DENY_LIMIT, type PermissionPolicy } from "../permission-policy.js";
-import { CLAUDE_CAPABILITIES, BackendRpcError, backendErrorKind, type AcpCallOptions, type AgentBackend,
+import { CLAUDE_CAPABILITIES, BackendRpcError, type AcpCallOptions, type AgentBackend,
   type CompactResult, type ElicitationRequest, type ElicitationResult, type PermissionOutcome, type PermissionRequest,
   type PromptContentBlock, type PromptResult, type RpcId, type SessionOpenOptions, type SessionUpdate } from "../types.js";
 import { availableTools, classify, modes, nativeMode, Questions, type Input, type Mode } from "./approvals.js";
@@ -24,7 +24,7 @@ interface Session extends Settings {
   published?: boolean; proc?: ClaudeProcess; closing?: Promise<void>; turn?: Turn; advertised?: Set<string>; requests: Set<string>;
 }
 interface Turn {
-  boundary?: CompactResult; output: Output; denies: number;
+  boundary?: CompactResult; output: Output; denies: number; onPermissionAbort?: () => void;
   done: ReturnType<typeof Promise.withResolvers<PromptResult>>; timer?: NodeJS.Timeout;
 }
 interface Callback { session: Session; proc: ClaudeProcess; turn: Turn; id: string; input: Input; questions?: Questions }
@@ -66,8 +66,9 @@ export class ClaudeCodeClient implements AgentBackend {
   async ensureConnected() { if (this.disposed) throw unavailable(); }
   async listSessions(cwd?: string) { return this.store.list(cwd); }
   newSession(cwd: string, options: SessionOpenOptions = {}) { return this.open(cwd, options); }
-  resumeSession(id: string, cwd: string, options: Pick<SessionOpenOptions, "approvalMode"> = {}) { return this.open(cwd, options, id); }
+  resumeSession(id: string, cwd: string, options: Pick<SessionOpenOptions, "approvalMode" | "requireExisting"> = {}) { return this.open(cwd, options, id); }
   private async open(cwd: string, options: SessionOpenOptions, resume?: string) {
+    if (resume) await this.sessions.get(resume)?.closing;
     options.signal?.throwIfAborted();
     const id = resume ?? randomUUID(), ephemeral = !!options.ephemeral, unattended = ephemeral && !options.interactive;
     const mode = unattended ? options.approvedFull === true ? "auto" : "plan" : options.approvalMode ?? this.options.approvalMode ?? "default";
@@ -85,10 +86,11 @@ export class ClaudeCodeClient implements AgentBackend {
       return { sessionId: id, configOptions: configOptions(s) };
     } catch (e) { await this.close(s); throw e; }
   }
-  private async start(s: Session, options: AcpCallOptions) {
+  private async start(s: Session, options: SessionOpenOptions) {
     options.signal?.throwIfAborted();
     if (s.closing) throw unavailable();
     const flag = s.ephemeral ? "--session-id" : this.store.resume(s.id, s.cwd);
+    if (options.requireExisting && flag !== "--resume") throw unavailable();
     s.advertised = undefined; s.requests.clear(); s.state = "starting";
     const proc: ClaudeProcess = new ClaudeProcess({ binary: this.options.binary ?? "claude", spawn: this.options.spawn, env: this.env,
       id: s.id, mode: s.mode, cwd: s.cwd, brain: s.brain, ephemeral: s.ephemeral, model: s.model || undefined, flag,
@@ -189,7 +191,7 @@ export class ClaudeCodeClient implements AgentBackend {
   private begin(s: Session, content: string | PromptContentBlock[], compact: boolean, options: AcpCallOptions) {
     options.signal?.throwIfAborted();
     const frame = userMessage(content);
-    const turn: Turn = { denies: 0, done: Promise.withResolvers(), output: new Output(update => {
+    const turn: Turn = { denies: 0, onPermissionAbort: options.onPermissionAbort, done: Promise.withResolvers(), output: new Output(update => {
       for (const fn of this.updates) fn(s.id, update);
     }) };
     const abort = () => { if (s.turn === turn) void this.cancel(s.id).catch(() => {}); };
@@ -240,7 +242,7 @@ export class ClaudeCodeClient implements AgentBackend {
       if (!s.ephemeral) this.store.pin(s.id);
       this.clear(t); s.turn = undefined; s.state = "idle";
       if (cancelled) { t.done.resolve({ stopReason: "cancelled" }); this.detach(s); }
-      else if (f.is_error || f.subtype !== "success") t.done.reject(new BackendRpcError(-1, backendErrorKind(f.result ?? "", f.errors)));
+      else if (f.is_error || f.subtype !== "success") t.done.reject(BackendRpcError.from(-1, f.result ?? "", f.errors));
       else t.done.resolve({ stopReason: "end_turn", usage: f.usage });
     } else if (s.state === "compacting" && f.type === "system" && f.subtype === "compact_boundary") {
       const m = boundarySchema.parse(f.compact_metadata);
@@ -271,7 +273,7 @@ export class ClaudeCodeClient implements AgentBackend {
     if (verdict === "allow") { turn.denies = 0; return this.reply(proc, id, input); }
     if (verdict === "deny" || s.unattended || !this.permissions.size) return deny();
     const rpcId = ++this.sequence; this.callbacks.set(rpcId, cb);
-    for (const fn of this.permissions) fn({ rpcId, sessionId: s.id, toolCall: verdict, options: [
+    for (const fn of this.permissions) fn({ rpcId, sessionId: s.id, toolCall: { ...verdict, name }, options: [
       { kind: "allow_once", optionId: "allow", name: "Allow once" }, { kind: "reject_once", optionId: "deny", name: "Deny" },
     ] });
   }
@@ -287,9 +289,11 @@ export class ClaudeCodeClient implements AgentBackend {
   async respondPermission(key: RpcId, outcome: PermissionOutcome) {
     const cb = this.take(key, false); if (!cb) return;
     const allow = outcome.outcome === "selected" && outcome.optionId === "allow";
+    const trip = !allow && outcome.outcome === "selected" && ++cb.turn.denies >= CONSECUTIVE_DENY_LIMIT;
+    if (trip) cb.turn.onPermissionAbort?.();
     this.reply(cb.proc, cb.id, allow ? cb.input : undefined);
     if (allow) cb.turn.denies = 0;
-    else if (outcome.outcome === "selected" && ++cb.turn.denies >= CONSECUTIVE_DENY_LIMIT) await this.cancel(cb.session.id);
+    else if (trip) await this.cancel(cb.session.id);
   }
   async respondElicitation(key: RpcId, result: ElicitationResult) {
     const cb = this.take(key, true); if (!cb) return;

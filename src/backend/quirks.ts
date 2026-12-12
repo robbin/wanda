@@ -18,7 +18,7 @@ export function isRelayedToolUpdateForBackend(
 export function classifyExecutorFailureForBackend(
   backend: QuirkBackend,
   text: string,
-): "rate_limited" | "unknown" | undefined {
+): ReturnType<typeof executorFailure> {
   return capabilitiesFor(backend).agyQuirks ? executorFailure(text) : undefined;
 }
 

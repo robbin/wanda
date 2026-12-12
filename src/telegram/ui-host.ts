@@ -40,7 +40,7 @@ export interface TelegramUiHost {
   reply: (ctx: Context, text: string, keyboard?: InlineKeyboard) => Promise<number>;
   send: (chatKey: string, text: string, keyboard?: InlineKeyboard, extraSignal?: AbortSignal) => Promise<{ message_id: number }>;
   sendText: (chatKey: string, text: string, options?: { parse_mode?: "HTML"; reply_markup?: InlineKeyboard }, extraSignal?: AbortSignal) => Promise<{ message_id: number }>;
-  editText: (chatKey: string, messageId: number, text: string, options?: { parse_mode?: "HTML"; reply_markup?: { inline_keyboard: never[] } }, extraSignal?: AbortSignal) => Promise<unknown>;
+  editText: (chatKey: string, messageId: number, text: string, options?: { parse_mode?: "HTML"; reply_markup?: InlineKeyboard | { inline_keyboard: never[] } }, extraSignal?: AbortSignal) => Promise<unknown>;
   sendPlainChunks: (chatKey: string, text: string, keyboard?: InlineKeyboard, signal?: AbortSignal) => Promise<number>;
   sendFormatted: typeof formatted;
   sendFiles: (chatKey: string, requests: OutboundFileRequest[], truncated: number, baseCwd?: string, strictTopic?: boolean, extraSignal?: AbortSignal) => Promise<void>;
@@ -50,5 +50,6 @@ export interface TelegramUiHost {
   assertTopicOpen: (chatKey: string) => void;
   deliveryError: (error: unknown) => void;
   removeProviderButtons: (chatKey: string, messageId: number) => Promise<void>;
+  hasPendingInbound: (chatKey: string) => boolean;
   flushInbound: (chatKey: string) => Promise<void>;
 }
