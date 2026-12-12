@@ -1,6 +1,55 @@
+import { z } from "zod";
+import type { HistoryEntry } from "./history.js";
 import type { HistoryQuery, HistoryQueryResult } from "./history-query.js";
 
-export const HISTORY_USAGE = "wanda history search <terms> [--session-id ID] | scroll --session-id ID --anchor ANCHOR [--window 0..20] | sessions [--limit 1..20]\nOptions: --after ISO|7d --before ISO|24h --include-internal --exclude-session-id ID --include-current --json --env-file PATH";
+export const HISTORY_USAGE = "wanda history search <terms> [--session-id ID] | scroll --session-id ID --anchor ANCHOR [--window 0..20] | sessions [--limit 1..20] | append [--stdin] [--json]\nOptions: --after ISO|7d --before ISO|24h --include-internal --exclude-session-id ID --include-current --json --env-file PATH";
+
+const appendInputSchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  kind: z.enum(["message", "partial"]).default("message"),
+  origin: z.enum(["interactive", "scheduled", "memory_consolidation", "review", "background"]).default("interactive"),
+  chatKey: z.string().regex(/^[A-Za-z0-9._-]{1,32}$/).optional(),
+  sessionId: z.string().trim().min(1).max(256).optional(),
+  cwd: z.string().trim().min(1).max(2048).optional(),
+  expectedDefaultCwd: z.string().trim().min(1).max(2048).optional(),
+  text: z.string().max(256 * 1024),
+  idempotencyKey: z.string().trim().min(1).max(256).optional(),
+}).strict();
+
+export type ParsedHistoryAppendInput = Omit<HistoryEntry, "chatKey"> & {
+  chatKey?: string;
+  expectedDefaultCwd?: string;
+  idempotencyKey?: string;
+};
+
+export function parseHistoryAppendPayload(raw: string): ParsedHistoryAppendInput {
+  let decoded: unknown;
+  try { decoded = JSON.parse(raw); } catch { throw new Error("invalid_payload"); }
+  const parsed = appendInputSchema.safeParse(decoded);
+  if (!parsed.success) throw new Error("invalid_payload");
+  return parsed.data;
+}
+
+export function parseHistoryAppendArgs(args: string[]): { json: boolean; envFile?: string } {
+  let json = false, envFile: string | undefined;
+  const seen = new Set<string>();
+  for (let i = 1; i < args.length; i++) {
+    const arg = args[i]!;
+    if (seen.has(arg)) throw new Error("invalid_arguments");
+    seen.add(arg);
+    if (arg === "--json") { json = true; continue; }
+    if (arg === "--stdin") continue;
+    if (arg === "--env-file") {
+      const value = args[++i];
+      if (!value || value.startsWith("--")) throw new Error("invalid_arguments");
+      envFile = value;
+      continue;
+    }
+    throw new Error("invalid_arguments");
+  }
+  return { json, envFile };
+}
+
 export function parseHistoryArgs(args: string[]): { input: HistoryQuery; json: boolean; envFile?: string } {
   const [mode, ...rest] = args;
   if (!["search", "scroll", "sessions"].includes(mode ?? "")) throw new Error("invalid_arguments");

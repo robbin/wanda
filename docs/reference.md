@@ -334,17 +334,52 @@ ACP_PROXY_SOURCE=paseo
 
 Defaults match the bot: `~/.wanda/workspace`, `~/.wanda/state/state.json`, allowed roots `[home]`, binary `agy`, history, `wanda-brain` MCP mounting and skill seeding enabled. `STATE_FILE` is only an isolation guard and must be outside the brain directory. `ACP_PROXY_SOURCE` defaults to `paseo`; use 1–32 letters, digits, dots, underscores or hyphens for the archive's `chatKey`. `--env-file` overrides `WANDA_ENV_FILE` (with backward compatibility for `AGY_BOT_ENV_FILE`); explicitly defined environment variables (including empty strings) win over file values. Both Telegram environment keys are always removed before spawning the CLI.
 
-With a plugin version registering `better-paseo-antigravity-custom`, manually merge this example into your Paseo configuration, replacing absolute paths:
+### One-command Paseo configuration sync (recommended)
+
+Instead of editing Paseo JSON files by hand, use `wanda paseo` to inspect or sync single or all Wanda bots automatically according to each bot's backend (`agy` or `pi`):
+
+```sh
+# Inspect Paseo integration and plugin status for all bots (read-only)
+wanda paseo status --all
+
+# Preview planned changes without writing disk
+wanda paseo sync --all --dry-run
+
+# Sync all bots (pass --install-plugin to install paseo-wanda-brain for Pi bots, --reload to apply immediately)
+wanda paseo sync --all --install-plugin --reload
+
+# Sync or unlink a single named bot
+wanda -p loki paseo sync --reload
+wanda -p loki paseo unlink --reload
+```
+
+Behavior and safety boundaries:
+
+- For `agy` bots: when `better-paseo-antigravity >= 0.12.0` (which dynamically discovers any `better-paseo-antigravity-<slug>` entry) is enabled in Paseo, `sync` configures `better-paseo-antigravity-<bot>` without `extends` so sessions keep plugin hardening and plan-quota reporting. When that plugin is not enabled, `sync` automatically falls back to generic Paseo `"extends": "acp"` under `wanda-<bot>` (`wanda` for default); override with `--mode plugin|acp`.
+- For `pi` bots: `sync` configures `wanda-<bot>` (`"extends": "pi"`, preserving existing custom `models` or inheriting `pi.models` with the bot's `PI_MODEL` marked default) and atomically writes the `0600` mapping in `~/.wanda/paseo-providers.json`.
+- Preserves existing sessions and manual entries: an existing binding for the same bot/mode (such as a legacy `better-paseo-antigravity-custom` entry) is reused in place rather than renamed; collisions with reserved or non-Wanda provider IDs fail closed; atomic writes use optimistic stat verification and never copy `.env` secrets into Paseo config.
+
+### Manual multi-bot `agy` configuration (reference)
+
+With `better-paseo-antigravity >= 0.12.0` (supporting any `better-paseo-antigravity-<slug>` entry), you can also manually merge multi-bot entries into `~/.paseo/config.json` (complete template in [`templates/paseo/paseo.config.providers.example.json`](../templates/paseo/paseo.config.providers.example.json)), replacing absolute paths:
 
 ```json
 {
   "agents": {
     "providers": {
-      "better-paseo-antigravity-custom": {
-        "label": "Antigravity · Wanda Shared Brain",
+      "better-paseo-antigravity-wanda": {
+        "label": "Wanda · 共享大脑",
         "command": [
           "/Users/YOUR_USER/.local/bin/wanda",
           "acp-proxy",
+          "acp", "--disable-telemetry", "--process-per-session"
+        ]
+      },
+      "better-paseo-antigravity-loki": {
+        "label": "Loki · 共享大脑",
+        "command": [
+          "/Users/YOUR_USER/.local/bin/wanda",
+          "-p", "loki", "acp-proxy",
           "acp", "--disable-telemetry", "--process-per-session"
         ]
       }
@@ -353,11 +388,41 @@ With a plugin version registering `better-paseo-antigravity-custom`, manually me
 }
 ```
 
-Pass `"--env-file", "/absolute/path/to/brain.env"` before `"acp"` if you want a separate env file, or invoke `["/absolute/path/to/node", "/Users/YOUR_USER/.wanda/app/dist/acp-proxy.js", ...]` directly. Including `--process-per-session` is strongly recommended so `session/close` immediately reclaims the `wanda-brain` MCP subprocess via EOF and ACP-mounted server config takes precedence over global same-name entries. Do not add `extends: "acp"` to this plugin provider override. Reload Paseo after manually configuring it. For other ACP hosts, use the same executable and argument array. Do not launch through `pnpm`, whose script banners can contaminate protocol stdout. Keep `--env-file` before `acp`: the plugin retains that prefix for `--version` and `-p /usage --output-format json` probes. Non-ACP calls pass through without validating or creating the brain directory; exit codes/signals are preserved. Point `AGY_BINARY` to the real official CLI, never back to this proxy.
+Using `wanda -p <name> acp-proxy` automatically loads `~/.wanda/bots/<name>/.env` and isolates `DEFAULT_CWD`, `STATE_FILE`, and `KNOWLEDGE_ROOT` without repeating `env` overrides. Pass `"--env-file", "/absolute/path/to/brain.env"` before `"acp"` if you want a standalone env file (mutually exclusive with `-p <name>`), or invoke `["/absolute/path/to/node", "/Users/YOUR_USER/.wanda/app/dist/acp-proxy.js", ...]` directly. Including `--process-per-session` is strongly recommended so `session/close` immediately reclaims the `wanda-brain` MCP subprocess via EOF and ACP-mounted server config takes precedence over global same-name entries. Do not add `extends: "acp"` to `better-paseo-antigravity-*` overrides; after adding or removing such entries, run `paseo plugin reload better-paseo-antigravity && paseo reload`. Without that plugin, use `"extends": "acp"` under `wanda-<name>` instead. Do not launch through `pnpm`, whose script banners can contaminate protocol stdout. Keep `-p <name>` and `--env-file` before `acp`: the plugin retains that prefix for `--version` and `-p /usage --output-format json` probes. Non-ACP calls pass through without validating or creating the brain directory; exit codes/signals are preserved. Point `AGY_BINARY` to the real official CLI, never back to this proxy.
 
 Only a new session's first ordinary prompt receives shared-brain instructions; `session/load`, `session/resume`, slash commands and `[System Auto-Recovery]` prompts are not injected. Both `session/load` and `session/resume` stay tracked for live archiving and `wanda-brain` MCP mounting without reinjecting frozen memory. Commands/recovery inputs and history replay are not archived. User originals and live assistant text are archived with session cwd and existing secret redaction; cancelled/error replies are marked `partial`. Set `HISTORY_ARCHIVE_ENABLED=false` to disable writes and history search, or `WANDA_MCP_ENABLED=false` to disable MCP mounting. The proxy adds no Telegram file directives or scheduling instructions; custom `BOT.md` content is still included unchanged.
 
 Frames are limited to 16 MiB; tracking is bounded to 512 entries and assistant archives use the existing 16,000-character limit. Permissions, tools and unknown protocol extensions pass through unchanged. The proxy does not change official CLI authentication or turn a new session into a restored conversation. Logs and raw child diagnostics go to stderr (diagnostics may contain sign-in URLs). POSIX process-group cleanup is used on stdin closure and termination signals. Shared files are not a synchronization/merge service: concurrent agents should coordinate edits to memory and skills.
+
+### Sharing a Wanda brain with Pi Agent (and non-agy backends) in Paseo
+
+`wanda acp-proxy` is strictly `agy acp`-only, not a Pi-to-ACP adapter. Pointing a bot configured with `AGENT_BACKEND=pi` at `wanda -p <name> acp-proxy` would launch `agy` rather than Pi.
+
+To run Pi Agent (and future Codex or Claude Code) bots natively in Paseo while sharing the same Wanda brain, reuse the single bundled thin Paseo hook plugin [`plugins/paseo-wanda-brain`](../plugins/paseo-wanda-brain/README.md) (recommended via `wanda paseo sync --all --install-plugin --reload`, or manually below):
+
+1. Define a custom provider in `~/.paseo/config.json` using `"extends": "pi"` (see the `wanda-karen` entry in [`templates/paseo/paseo.config.providers.example.json`](../templates/paseo/paseo.config.providers.example.json)).
+2. Copy [`templates/paseo/paseo-providers.json.example`](../templates/paseo/paseo-providers.json.example) to `~/.wanda/paseo-providers.json` (`0600`) to map Paseo provider IDs to Wanda profiles:
+
+```json
+{
+  "wandaBinary": "/Users/YOUR_USER/.local/bin/wanda",
+  "providers": {
+    "wanda-karen": {
+      "profile": "karen",
+      "archiveHistory": true
+    }
+  }
+}
+```
+
+3. Install the plugin and reload Paseo (from a release install, point directly to `~/.wanda/app/plugins/paseo-wanda-brain` with no dev dependencies needed; for source development, use the repo checkout path):
+
+```sh
+paseo plugin install ~/.wanda/app/plugins/paseo-wanda-brain
+paseo reload
+```
+
+The plugin only touches provider IDs explicitly listed in `~/.wanda/paseo-providers.json` (leaving built-in `pi`, `codex`, and all other providers untouched) and never reads any `.env` file directly. On `agent.open.before`, it delegates to `wanda [-p <name>] brain-context --cwd <cwd> --json` to reuse Wanda's full path-isolation, symlink, `KNOWLEDGE_SKILLS`, and `SHARED_CONTEXT_ENABLED` enforcement and mounts the `wanda-brain` stdio MCP server (do not attach another MCP server named `wanda-brain` to the same provider). On `agent.turn.after`, it paginates `entries[].item` by `turnId` and delegates to `wanda [-p <name>] history append --stdin --json` with a deterministic idempotency key, reusing Wanda's full redaction and safe append checks while freezing the agent's binding at session open to prevent mid-session cross-bot writes.
 
 ## Configuration
 

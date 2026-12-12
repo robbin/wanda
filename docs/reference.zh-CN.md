@@ -334,17 +334,52 @@ ACP_PROXY_SOURCE=paseo
 
 默认值与 Bot 一致：大脑目录 `~/.wanda/workspace`，状态路径 `~/.wanda/state/state.json`，允许根目录 `[home]`，二进制 `agy`，归档、`wanda-brain` MCP 挂载与技能种子均开启。`STATE_FILE` 只作隔离校验，必须位于大脑目录之外。`ACP_PROXY_SOURCE` 默认为 `paseo`，作为归档的 `chatKey`，限 1–32 个字母、数字、点、下划线或短横线。`--env-file` 优先于 `WANDA_ENV_FILE`（并向后兼容 `AGY_BOT_ENV_FILE`）；显式环境变量（含空字符串）优先于文件值。启动子进程前始终删除两个 Telegram 环境变量。
 
-使用已注册 `better-paseo-antigravity-custom` 的插件版本时，可手动把以下示例合并到 Paseo 配置，替换为自己的绝对路径：
+### 一键同步配置到 Paseo（推荐）
+
+无需手改 JSON，直接用 `wanda paseo` 命令自动按每个 Bot 的后端（`agy` 或 `pi`）生成或更新 Paseo Provider 配置与 `~/.wanda/paseo-providers.json` 映射：
+
+```sh
+# 只读查看当前所有 Bot 在 Paseo 中的接入状态与插件状态
+wanda paseo status --all
+
+# 先预览计划变更（不写磁盘）
+wanda paseo sync --all --dry-run
+
+# 一键同步所有 Bot（有 Pi Bot 时可附带 --install-plugin 安装内置钩子插件，附带 --reload 自动重载）
+wanda paseo sync --all --install-plugin --reload
+
+# 仅同步或解绑单个 Bot
+wanda -p loki paseo sync --reload
+wanda -p loki paseo unlink --reload
+```
+
+命令行为与安全边界：
+
+- 对 `agy` Bot：若 Paseo 已启用 `better-paseo-antigravity`（`>= 0.12.0` 支持任意命名槽位），自动生成 `better-paseo-antigravity-<bot名>`（不写 `extends`，完整复用插件加固与用量源）；未安装该插件时自动降级为 Paseo 原生 `extends: "acp"` 的 `wanda-<bot名>`（默认 Bot 为 `wanda`），也可用 `--mode plugin|acp` 显式指定。
+- 对 `pi` Bot：自动生成 `extends: "pi"` 的 `wanda-<bot名>`（保留已有自定义 `models`，新建时可继承 `pi.models` 并将 `PI_MODEL` 标为默认），同时以 `0600` 权限原子写入 `~/.wanda/paseo-providers.json` 映射。
+- 保护既有会话与手写配置：若目标 Bot 在当前模式下已有绑定条目（如历史遗留的 `better-paseo-antigravity-custom`），原地复用不擅自改名；若目标 Provider ID 已被非 Wanda 的其他配置占用或属于保留内置 ID，直接 fail-closed 拒绝覆盖；使用乐观锁原子写回，且绝不把 `.env` 凭据写入 Paseo 配置。
+
+### 手动配置 `agy` 多 Bot（参考）
+
+使用支持任意命名槽位（`better-paseo-antigravity-<slug>`）的 `better-paseo-antigravity >= 0.12.0` 插件时，也可手动把以下多 Bot 示例合并到 `~/.paseo/config.json`（完整模板见 [`templates/paseo/paseo.config.providers.example.json`](../templates/paseo/paseo.config.providers.example.json)），替换为自己的绝对路径：
 
 ```json
 {
   "agents": {
     "providers": {
-      "better-paseo-antigravity-custom": {
-        "label": "Antigravity · Wanda 共享大脑",
+      "better-paseo-antigravity-wanda": {
+        "label": "Wanda · 共享大脑",
         "command": [
           "/Users/YOUR_USER/.local/bin/wanda",
           "acp-proxy",
+          "acp", "--disable-telemetry", "--process-per-session"
+        ]
+      },
+      "better-paseo-antigravity-loki": {
+        "label": "Loki · 共享大脑",
+        "command": [
+          "/Users/YOUR_USER/.local/bin/wanda",
+          "-p", "loki", "acp-proxy",
           "acp", "--disable-telemetry", "--process-per-session"
         ]
       }
@@ -353,11 +388,41 @@ ACP_PROXY_SOURCE=paseo
 }
 ```
 
-如需指定独立环境文件，可在 `acp` 前追加 `"--env-file", "/absolute/path/to/brain.env"`，或继续直接指向 `["/absolute/path/to/node", "/Users/YOUR_USER/.wanda/app/dist/acp-proxy.js", ...]`。强烈建议保留 `--process-per-session`，以便 `session/close` 后通过 EOF 立即回收 `wanda-brain` MCP 子进程并让 ACP 挂载配置优先于同名全局配置。不要为该插件 Provider 覆写添加 `extends: "acp"`。手动配置后重载 Paseo；其他 ACP 宿主使用同一可执行文件和参数数组。宿主不要通过 `pnpm` 启动，以免脚本横幅污染协议 stdout。`--env-file` 放在 `acp` 前，插件探测 `--version` 和 `-p /usage --output-format json` 时会保留此前缀。非 ACP 调用原样透传参数、退出码与信号，不校验或创建大脑目录。`AGY_BINARY` 必须指向真正的官方 CLI，不能指回代理自身。
+多 Bot 使用 `wanda -p <name> acp-proxy` 会自动读取 `~/.wanda/bots/<name>/.env` 并隔离各自的 `DEFAULT_CWD`、`STATE_FILE` 与 `KNOWLEDGE_ROOT`，无需重复手写 `env`；如需指定独立环境文件，可在 `acp` 前追加 `"--env-file", "/absolute/path/to/brain.env"`（注意 `-p <name>` 与显式 `--env-file` 互斥），或继续直接指向 `["/absolute/path/to/node", "/Users/YOUR_USER/.wanda/app/dist/acp-proxy.js", ...]`。强烈建议保留 `--process-per-session`，以便 `session/close` 后通过 EOF 立即回收 `wanda-brain` MCP 子进程并让 ACP 挂载配置优先于同名全局配置。使用 `better-paseo-antigravity-*` 时不要添加 `extends: "acp"`，增删该前缀条目后先执行 `paseo plugin reload better-paseo-antigravity && paseo reload`；未安装该插件时可改用 `"extends": "acp"` + `wanda-<name>`。宿主不要通过 `pnpm` 启动，以免脚本横幅污染协议 stdout。`-p <name>` 与 `--env-file` 放在 `acp` 前，插件探测 `--version` 和 `-p /usage --output-format json` 时会保留此前缀。非 ACP 调用原样透传参数、退出码与信号，不校验或创建大脑目录。`AGY_BINARY` 必须指向真正的官方 CLI，不能指回代理自身。
 
 仅新会话的首条普通消息注入共享大脑指令；`session/load`、`session/resume` 恢复、斜杠命令和 `[System Auto-Recovery]` 不注入。`session/load` 与 `session/resume` 均保持跟踪以支持实时归档和 `wanda-brain` MCP 挂载，但绝不重复注入冻结记忆。命令／恢复提示与历史回放不归档；普通用户原文和实时助手正文带会话 cwd 归档并复用已有脱敏，取消／错误回复标为 `partial`。设 `HISTORY_ARCHIVE_ENABLED=false` 可关闭归档写入与历史检索，设 `WANDA_MCP_ENABLED=false` 可关闭 MCP 挂载。代理内置指令不含 Telegram 文件回传或定时任务说明，但自定义 `BOT.md` 内容仍原样包含。
 
 单帧上限 16 MiB，跟踪表上限 512 条，助手归档沿用 16,000 字符上限。权限、工具和未知协议扩展原样透传，不改变官方 CLI 登录态，也不把新会话变成历史恢复。日志与子进程原始诊断只走 stderr（诊断可能含登录链接）；stdin 关闭或终止信号触发 POSIX 进程组清理。共享文件不是自动合并服务：多个 Agent 同时编辑记忆或技能时仍需协调。
+
+### Pi Agent 等非 agy 后端在 Paseo 中共享大脑
+
+`wanda acp-proxy` 仅代理 `agy acp`，不是 Pi-to-ACP 适配器；对配置了 `AGENT_BACKEND=pi` 的 Bot，若强行配置 `wanda -p <name> acp-proxy`，Paseo 侧实际启动的仍是 `agy` 而非 Pi。
+
+要让 Pi Agent（及后续 Codex、Claude Code 等非 ACP 后端）Bot 在 Paseo 中真正以原生引擎运行并共享同一大脑，统一复用仓库内置的单个极薄 Paseo 钩子插件 [`plugins/paseo-wanda-brain`](../plugins/paseo-wanda-brain/README.md)（推荐直接运行 `wanda paseo sync --all --install-plugin --reload`，或按以下三步手动配置）：
+
+1. 在 `~/.paseo/config.json` 的 `agents.providers` 下用 `"extends": "pi"` 定义自定义 Provider（参考 [`templates/paseo/paseo.config.providers.example.json`](../templates/paseo/paseo.config.providers.example.json) 中的 `wanda-karen` 条目）。
+2. 复制 [`templates/paseo/paseo-providers.json.example`](../templates/paseo/paseo-providers.json.example) 到 `~/.wanda/paseo-providers.json`（权限 `0600`），将 Paseo Provider ID 显式映射到对应的 Wanda profile：
+
+```json
+{
+  "wandaBinary": "/Users/YOUR_USER/.local/bin/wanda",
+  "providers": {
+    "wanda-karen": {
+      "profile": "karen",
+      "archiveHistory": true
+    }
+  }
+}
+```
+
+3. 安装插件并重载 Paseo（独立安装版直接指向 `~/.wanda/app/plugins/paseo-wanda-brain`，无需安装开发依赖；源码开发可用仓库路径）：
+
+```sh
+paseo plugin install ~/.wanda/app/plugins/paseo-wanda-brain
+paseo reload
+```
+
+该插件仅对 `~/.wanda/paseo-providers.json` 中显式列出的 Provider 生效（不干扰原生 `pi`、`codex` 等其他 Provider），且插件自身不读取任何 `.env` 文件：在 `agent.open.before` 时通过 `wanda [-p <name>] brain-context --cwd <cwd> --json` 复用主仓完整的路径隔离、符号链接校验、`KNOWLEDGE_SKILLS` 与 `SHARED_CONTEXT_ENABLED` 约束，注入共享大脑指令并挂载 `wanda-brain` stdio MCP（请勿在同一 Provider 上重复配置同名 `wanda-brain` MCP）；在 `agent.turn.after` 时按 `turnId` 提取 `entries[].item` 文本并通过 `wanda [-p <name>] history append --stdin --json` 复用主仓完整脱敏、安全写入与持久化幂等去重逻辑，且在会话打开时冻结绑定防止运行中改绑导致跨 Bot 错写。
 
 ## 环境变量配置
 

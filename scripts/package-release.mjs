@@ -78,7 +78,25 @@ function copyProdDependencies(sourceRoot, targetRoot) {
 }
 
 function stageRuntime(stageDir) {
-  const required = ["dist/index.js", "dist/cli.js", "dist/acp-proxy.js", "dist/mcp/entry.js", "dist/ops/service.js"];
+  const required = [
+    "dist/index.js",
+    "dist/cli.js",
+    "dist/acp-proxy.js",
+    "dist/mcp/entry.js",
+    "dist/ops/service.js",
+    "dist/ops/paseo.js",
+    "templates/paseo/paseo-providers.json.example",
+    "templates/paseo/paseo.config.providers.example.json",
+    "plugins/paseo-wanda-brain/paseo-plugin.json",
+    "plugins/paseo-wanda-brain/package.json",
+    "plugins/paseo-wanda-brain/tsconfig.json",
+    "plugins/paseo-wanda-brain/README.md",
+    "plugins/paseo-wanda-brain/OVERVIEW.md",
+    "plugins/paseo-wanda-brain/OVERVIEW.zh-CN.md",
+    "plugins/paseo-wanda-brain/index.server.ts",
+    "plugins/paseo-wanda-brain/server/config.ts",
+    "plugins/paseo-wanda-brain/server/wanda-cli.ts",
+  ];
   for (const rel of required) {
     if (!existsSync(join(repoRoot, rel))) {
       throw new Error(`Missing build artifact ${rel}. Run "pnpm build" first.`);
@@ -110,6 +128,29 @@ function stageRuntime(stageDir) {
   const templatesSkillsDir = join(repoRoot, "templates", "skills");
   if (existsSync(templatesSkillsDir)) {
     cpSync(templatesSkillsDir, join(stageDir, "templates", "skills"), { recursive: true });
+  }
+  for (const rel of ["paseo-providers.json.example", "paseo.config.providers.example.json"]) {
+    const src = join(repoRoot, "templates", "paseo", rel);
+    const dest = join(stageDir, "templates", "paseo", rel);
+    mkdirSync(dirname(dest), { recursive: true });
+    cpSync(src, dest);
+  }
+  const paseoPluginFiles = [
+    "paseo-plugin.json",
+    "package.json",
+    "tsconfig.json",
+    "README.md",
+    "OVERVIEW.md",
+    "OVERVIEW.zh-CN.md",
+    "index.server.ts",
+    "server/config.ts",
+    "server/wanda-cli.ts",
+  ];
+  for (const rel of paseoPluginFiles) {
+    const src = join(repoRoot, "plugins", "paseo-wanda-brain", rel);
+    const dest = join(stageDir, "plugins", "paseo-wanda-brain", rel);
+    mkdirSync(dirname(dest), { recursive: true });
+    cpSync(src, dest);
   }
   if (existsSync(join(stageDir, "install.sh"))) chmodSync(join(stageDir, "install.sh"), 0o755);
 

@@ -6,6 +6,8 @@ import { canonicalPath, within } from "../../config.js";
 import { log, redactSecrets } from "../../logger.js";
 import { isSensitivePath } from "../outbound-files.js";
 import { protectedStatePaths, isProtectedStatePath } from "../file-safety.js";
+import { acquireExclusiveLock, readSafeUtf8Snapshot, snapshotDirChain, verifyDirChain } from "../safe-io.js";
+import { atomicWrite } from "../secure-json-file.js";
 
 export interface HistoryOptions {
   defaultCwd: string; allowedRoots: string[]; stateFile: string; historyArchiveEnabled?: boolean; now?: Date;
@@ -134,21 +136,65 @@ function limitText(text: string, maximum: number): string {
   return text.slice(0, end);
 }
 
+export type AppendHistoryStatus = "appended" | "duplicate" | "disabled" | "empty" | "failed";
+export interface AppendHistoryResult { status: AppendHistoryStatus; id?: string }
+
+const IDEMPOTENCY_TAIL_BYTES = 64 * 1024;
+const IDEMPOTENCY_MAX_IDS = 2048;
+const IDEMPOTENCY_FILE_LIMIT = 128 * 1024;
+
+function deterministicId(key: string): string {
+  return "idem-" + createHash("sha256").update(key).digest("hex").slice(0, 32);
+}
+
+function tailContainsRecordId(fd: number, fileSize: number, id: string): boolean {
+  if (fileSize <= 0) return false;
+  const start = Math.max(0, fileSize - IDEMPOTENCY_TAIL_BYTES);
+  const length = fileSize - start;
+  const buffer = Buffer.allocUnsafe(length);
+  let offset = 0;
+  while (offset < length) {
+    const read = readSync(fd, buffer, offset, length - offset, start + offset);
+    if (read <= 0) break;
+    offset += read;
+  }
+  return buffer.subarray(0, offset).toString("utf8").includes(`"id":"${id}"`);
+}
+
+function readIdempotencyIndex(indexPath: string, verifyParent: () => void): { ids: string[]; stat?: Stats } {
+  const snap = readSafeUtf8Snapshot(indexPath, IDEMPOTENCY_FILE_LIMIT, verifyParent, fail, { allowMissing: true });
+  if (!snap) return { ids: [] };
+  try {
+    const parsed = JSON.parse(snap.text) as { ids?: unknown };
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.ids)) return { ids: [], stat: snap.stat };
+    return {
+      ids: parsed.ids.filter((item): item is string => typeof item === "string" && /^idem-[a-f0-9]{32}$/.test(item)).slice(-IDEMPOTENCY_MAX_IDS),
+      stat: snap.stat,
+    };
+  } catch {
+    try { log("history_write_failed"); } catch { /* ignore */ }
+    return { ids: [], stat: snap.stat };
+  }
+}
+
 /** Shared append entry point for all Wanda channels. This is an observed, redacted,
  * 16,000-character-capped conversation archive, not a complete transcript or transaction log.
  * Cooperating local writers use one O_APPEND write: no lock wait, retry loop or fsync.
- * I/O is synchronous (not an async filesystem guarantee); short writes/errors are diagnosed
- * without throwing into message forwarding. Crashes/non-cooperating writers can leave fragments
- * or lose records, including the next append joined to a broken tail. Readers never repair it.
+ * When `idempotencyKey` is provided, cooperating callers acquire an exclusive directory lock
+ * and record the deterministic ID in a bounded sidecar index for cross-month deduplication.
  * Never uses entry.cwd as an output destination. */
-export function appendHistory(options: HistoryOptions, entry: HistoryEntry): void {
-  if (options.historyArchiveEnabled === false) return;
+export function appendHistoryChecked(
+  options: HistoryOptions,
+  entry: HistoryEntry & { idempotencyKey?: string },
+): AppendHistoryResult {
+  if (options.historyArchiveEnabled === false) return { status: "disabled" };
   let fd: number | undefined, directoryFd: number | undefined;
+  let lock: ReturnType<typeof acquireExclusiveLock> | undefined;
   try {
-    if (!entry.text.trim()) return;
+    if (!entry.text.trim()) return { status: "empty" };
     if (!historyOrigins.includes(entry.origin)) fail();
     const redacted = redactHistory(entry.text), text = limitText(redacted, MAX_HISTORY_TEXT_CHARACTERS);
-    if (!text.trim()) return;
+    if (!text.trim()) return { status: "empty" };
     const now = options.now ?? new Date(), ts = now.toISOString();
     const month = `${String(now.getFullYear()).padStart(4, "0")}-${String(now.getMonth() + 1).padStart(2, "0")}`;
     if (!monthName.test(month)) fail();
@@ -157,19 +203,65 @@ export function appendHistory(options: HistoryOptions, entry: HistoryEntry): voi
     directoryFd = openSync(loc.directory, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     if (!same(fstatSync(directoryFd), loc.directoryStat) || !fstatSync(directoryFd).isDirectory()) fail();
     verifyLocation(loc); fchmodSync(directoryFd, 0o700);
+
+    const id = entry.idempotencyKey ? deterministicId(entry.idempotencyKey) : randomUUID();
+    const dirs = entry.idempotencyKey ? snapshotDirChain(loc.directory, fail) : undefined;
+    const verifyParent = () => { verifyLocation(loc); if (dirs) verifyDirChain(dirs, fail); };
+    const indexPath = resolve(loc.directory, ".idempotency.json");
+    let indexData: { ids: string[]; stat?: Stats } | undefined;
+
+    if (entry.idempotencyKey) {
+      lock = acquireExclusiveLock(resolve(loc.directory, ".append.lock"), verifyParent, {
+        waitMs: 3000,
+        busy: fail,
+        fail,
+      });
+      indexData = readIdempotencyIndex(indexPath, verifyParent);
+      if (indexData.ids.includes(id)) {
+        return { status: "duplicate", id };
+      }
+    }
+
     const before = optionalStat(path);
     if (before && (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1)) fail();
-    fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
-    verifyHistoryFile(loc, path, fd, before); fchmodSync(fd, 0o600); verifyHistoryFile(loc, path, fd, before);
+    const openMode = entry.idempotencyKey ? constants.O_RDWR : constants.O_WRONLY;
+    fd = openSync(path, openMode | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+    verifyHistoryFile(loc, path, fd, before); fchmodSync(fd, 0o600);
+    const verifiedStat = verifyHistoryFile(loc, path, fd, before);
+    if (entry.idempotencyKey && tailContainsRecordId(fd, verifiedStat.size, id)) {
+      if (dirs && indexData && !indexData.ids.includes(id)) {
+        try {
+          atomicWrite(indexPath, JSON.stringify({ ids: [...indexData.ids, id].slice(-IDEMPOTENCY_MAX_IDS) }) + "\n", dirs, indexData.stat);
+        } catch {
+          try { log("history_write_failed"); } catch { /* ignore */ }
+        }
+      }
+      return { status: "duplicate", id };
+    }
     // Generate once at append time; neither caller fields nor quoted JSON can override metadata.
-    const record = { v: 2, id: randomUUID(), origin: entry.origin, ts, role: entry.role, chatKey: redactSecrets(entry.chatKey),
+    const record = { v: 2, id, origin: entry.origin, ts, role: entry.role, chatKey: redactSecrets(entry.chatKey),
       ...(entry.threadId !== undefined ? { threadId: entry.threadId } : {}),
       ...(entry.sessionId ? { sessionId: redactSecrets(entry.sessionId) } : {}), ...(entry.cwd ? { cwd: redactSecrets(entry.cwd) } : {}), kind: entry.kind, text,
       ...(text !== redacted ? { truncated: true } : {}) };
     const data = Buffer.from(JSON.stringify(record) + "\n", "utf8");
     if (writeSync(fd, data, 0, data.length) !== data.length) fail();
-  } catch { try { log("history_write_failed"); } catch { /* Logging cannot break the chat either. */ } }
-  finally { close(fd); close(directoryFd); }
+    if (entry.idempotencyKey && dirs && indexData) {
+      const nextIds = [...indexData.ids, id].slice(-IDEMPOTENCY_MAX_IDS);
+      try {
+        atomicWrite(indexPath, JSON.stringify({ ids: nextIds }) + "\n", dirs, indexData.stat);
+      } catch {
+        try { log("history_write_failed"); } catch { /* Best-effort index update after O_APPEND write (no fsync by design). */ }
+      }
+    }
+    return { status: "appended", id };
+  } catch {
+    try { log("history_write_failed"); } catch { /* Logging cannot break the chat either. */ }
+    return { status: "failed" };
+  } finally { close(fd); close(directoryFd); lock?.release(); }
+}
+
+export function appendHistory(options: HistoryOptions, entry: HistoryEntry): void {
+  appendHistoryChecked(options, entry);
 }
 
 interface Query { month?: string; regex?: RegExp; keyword?: string }

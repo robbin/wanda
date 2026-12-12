@@ -1,0 +1,9 @@
+{
+  "wandaBinary": "/Users/YOUR_USER/.local/bin/wanda",
+  "providers": {
+    "wanda-karen": {
+      "profile": "karen",
+      "archiveHistory": true
+    }
+  }
+}

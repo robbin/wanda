@@ -1,0 +1,14 @@
+{
+  "id": "paseo-wanda-brain",
+  "name": "Wanda Shared Brain",
+  "description": "Injects Wanda shared-brain instructions (BOT.md, MEMORY.md, USER.md, skills index, knowledge vault guidance), mounts the wanda-brain MCP server, and optionally archives turns into monthly history for configured Paseo providers such as Pi or Codex.",
+  "translations": {
+    "zh-CN": {
+      "name": "Wanda 共享大脑",
+      "description": "为已映射的 Paseo Provider（如 Pi、Codex 等）自动注入对应 Wanda Bot 的共享大脑指令（BOT.md、MEMORY.md、USER.md、技能索引与知识库指引）、挂载 wanda-brain MCP 服务，并可选将对话回合脱敏归档到月度 history。"
+    }
+  },
+  "requirements": {
+    "paseo": ">=0.20.2"
+  }
+}

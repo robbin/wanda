@@ -1,0 +1,17 @@
+{
+  "name": "paseo-wanda-brain",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Thin Paseo hook plugin that attaches a Wanda bot's shared brain and wanda-brain MCP server to configured Paseo providers (e.g. Pi).",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test tests/*.test.ts"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "^0.21.1",
+    "@types/node": "^24",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3"
+  }
+}

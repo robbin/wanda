@@ -17,7 +17,8 @@ import {
 import {
   SHARED_USER_FILENAME, readBotSummary, renderBotTemplate, renderSharedUserTemplate, resolveBotWorkspace,
 } from "./bridge/shared-context.js";
-import { log, setLogStream } from "./logger.js";
+import { log, registerSecret, setLogStream } from "./logger.js";
+import { readSafeUtf8Snapshot, snapshotDirChain, verifyDirChain } from "./bridge/safe-io.js";
 import { RestartGuard } from "./ops/restart-guard.js";
 import { acquireInstanceLock, inspectInstanceLock, type InstanceLock } from "./ops/instance-lock.js";
 
@@ -40,6 +41,7 @@ export interface CliContext {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
   prompt?: (question: string) => Promise<string>;
+  stdinText?: string;
   profile?: ProfileLayout;
   secrets?: Set<string>;
   jsonOutput?: (text: string) => void;
@@ -48,6 +50,8 @@ export interface CliContext {
   runForeground?: (env: NodeJS.ProcessEnv) => Promise<void>;
   runProxy?: (args: string[], env: NodeJS.ProcessEnv) => Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
   startMcp?: (env: NodeJS.ProcessEnv) => Promise<unknown>;
+  execPaseo?: (binary: string, args: string[]) => { status: number; stdout: string; stderr: string };
+  wandaBinary?: string;
 }
 
 export function resolveWandaHome(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
@@ -96,8 +100,12 @@ Setup & Runtime:
                                Initialize ~/.wanda directories and .env (0600)
   run [--env-file <path>]      Run Wanda in the foreground
   acp-proxy [args...]          Run the shared-brain ACP proxy (passes args to agy)
-  history search|scroll|sessions [options]
-                               Read archived history (--json, --env-file supported)
+  brain-context [--cwd <path>] [--json] [--env-file <path>]
+                               Emit shared-brain instructions and wanda-brain MCP config
+  paseo status|sync|unlink [options]
+                               Inspect or sync Wanda bots as Paseo providers (--all, --dry-run, --reload, --json)
+  history search|scroll|sessions|append [options]
+                               Read or safely append archived history (--json, --env-file supported)
   memory read|write [options]   Cooperative MEMORY.md maintenance (--json, --env-file supported)
   review run|list|show|approve|reject [options]
                                Manual incremental review and pending proposals (--json, --env-file)
@@ -130,9 +138,26 @@ function normalizeLogFlags(args: string[]): string[] {
   return out;
 }
 
-function loadEnvIntoProcess(envFile: string, target: NodeJS.ProcessEnv, profile?: ProfileLayout): void {
-  if (!profile && !fs.existsSync(envFile)) return;
-  const parsed = profile ? readProfileEnv(profile) : parseEnv(fs.readFileSync(envFile, "utf8"));
+const MAX_ENV_FILE_BYTES = 128 * 1024;
+
+function readEnvFileSafe(envFile: string, allowMissing = true): Record<string, string> {
+  const fail = (): never => { throw new ProfileError("Unsafe .env file (symlinks, special files, or oversized files are rejected)."); };
+  const dirs = snapshotDirChain(dirname(envFile), fail);
+  const snap = readSafeUtf8Snapshot(envFile, MAX_ENV_FILE_BYTES, () => verifyDirChain(dirs, fail), fail, {
+    allowMissing,
+  });
+  if (!snap) return {};
+  const parsed = parseEnv(snap.text);
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (typeof value === "string") out[key] = value;
+  }
+  return out;
+}
+
+function loadEnvIntoProcess(envFile: string, target: NodeJS.ProcessEnv, profile?: ProfileLayout, requireFile = false): void {
+  if (!profile && !requireFile && !fs.existsSync(envFile)) return;
+  const parsed = profile ? readProfileEnv(profile) : readEnvFileSafe(envFile, !requireFile);
   for (const [key, value] of Object.entries(parsed)) {
     if (target[key] === undefined) target[key] = value;
   }
@@ -142,9 +167,27 @@ function loadCliBrainConfig(ctx: CliContext, explicitEnvFile?: string) {
   const env = { ...ctx.env };
   const file = resolveEnvFile(explicitEnvFile, ctx.appRoot, env, ctx.home, ctx.cwd);
   if (explicitEnvFile && !fs.existsSync(file)) throw new Error();
-  loadEnvIntoProcess(file, env, ctx.profile); // CLI only; never mutate the caller environment.
+  loadEnvIntoProcess(file, env, ctx.profile, Boolean(explicitEnvFile)); // CLI only; never mutate the caller environment.
+  rememberSensitive(env, ctx.secrets!);
+  for (const secret of ctx.secrets!) registerSecret(secret);
   const config = loadBrainConfig(env, ctx.home, { readOnly: true });
   return { env, config, options: { ...config, allowedRoots: config.allowedCwdRoots } };
+}
+
+async function readStdinText(ctx: CliContext, limitBytes = 256 * 1024): Promise<string> {
+  if (ctx.stdinText !== undefined) {
+    if (Buffer.byteLength(ctx.stdinText, "utf8") > limitBytes) throw new Error("stdin_too_large");
+    return ctx.stdinText;
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of process.stdin) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.byteLength;
+    if (total > limitBytes) throw new Error("stdin_too_large");
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 function setEnvValue(template: string, key: string, value: string): string {
@@ -622,7 +665,7 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
         : flag.startsWith("--bot=") ? flag.slice("--bot=".length) : argv.shift();
       if (!explicit || explicit.startsWith("-")) throw new ProfileError("Missing profile name.");
     }
-    if (argv[0] === "mcp" || argv[0] === "acp-proxy") setLogStream("stderr");
+    if (argv[0] === "mcp" || argv[0] === "acp-proxy" || argv[0] === "brain-context") setLogStream("stderr");
     if (argv[0] === "mcp") {
       if (explicit !== undefined) throw new ProfileError("wanda mcp rejects -p/--profile; configure brain environment explicitly (no .env).");
       // WANDA_PROFILE/WANDA_BOT must never cause MCP to discover bots or load a dotenv file.
@@ -645,6 +688,8 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
           throw new ProfileError("Profile selection cannot be combined with --env-file.");
         if (SERVICE_COMMANDS.has(command ?? "") && argv.includes("--all"))
           throw new ProfileError("Profile selection cannot be combined with service --all.");
+        if (command === "paseo" && argv.includes("--all"))
+          throw new ProfileError("Profile selection cannot be combined with paseo --all.");
         ctx.profile = resolveProfileLayout(resolveWandaHome(ctx.env, ctx.home), selected, profileDeps(ctx).platform, ctx.home);
         if (selected !== "default") requireProfile(ctx.profile);
         else if (fs.existsSync(ctx.profile.profileDir)) guardProfileDirectory(ctx.profile.profileDir);
@@ -717,9 +762,136 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
     return await runUpdate(args, ctx);
   }
 
+  if (command === "paseo") {
+    const { parsePaseoArgs, runPaseoCommand, formatPaseoResult, PASEO_USAGE } = await import("./ops/paseo.js");
+    if (!args.length || args.includes("--help") || args.includes("-h")) {
+      ctx.stdout(PASEO_USAGE);
+      return 0;
+    }
+    let parsed;
+    try { parsed = parsePaseoArgs(args); }
+    catch { ctx.stderr(PASEO_USAGE); return 1; }
+    try {
+      const result = runPaseoCommand(parsed, {
+        home: ctx.home,
+        appRoot: ctx.appRoot,
+        env: ctx.env,
+        platform: profileDeps(ctx).platform,
+        wandaHome: resolveWandaHome(ctx.env, ctx.home),
+        selectedProfile: ctx.profile,
+        wandaBinary: ctx.wandaBinary,
+        execPaseo: ctx.execPaseo,
+      });
+      if (parsed.json) ctx.jsonOutput!(JSON.stringify(result));
+      else ctx.stdout(formatPaseoResult(result));
+      return result.exitCode;
+    } catch (error) {
+      if (error instanceof ProfileError) {
+        ctx.stderr(`[FAIL] ${error.message}`);
+        return 1;
+      }
+      ctx.stderr("[FAIL] Paseo configuration sync failed (details omitted).");
+      return 1;
+    }
+  }
+
+  if (command === "brain-context") {
+    setLogStream("stderr");
+    const usage = "Usage: wanda [-p <name>] brain-context [--cwd <path>] [--env-file <path>] [--json]";
+    if (args.includes("--help") || args.includes("-h")) { ctx.stdout(usage); return 0; }
+    let json = false, envFile: string | undefined, sessionCwd: string | undefined;
+    const seen = new Set<string>();
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i]!;
+      if (seen.has(arg)) { ctx.stderr(usage); return 1; }
+      seen.add(arg);
+      if (arg === "--json") { json = true; continue; }
+      if (arg === "--cwd" || arg === "--env-file") {
+        const value = args[++i];
+        if (!value || value.startsWith("--")) { ctx.stderr(usage); return 1; }
+        if (arg === "--cwd") sessionCwd = expandPath(value, ctx.home);
+        else envFile = value;
+        continue;
+      }
+      ctx.stderr(usage); return 1;
+    }
+    try {
+      const { config, options } = loadCliBrainConfig(ctx, envFile);
+      const { seedSkillManager } = await import("./bridge/skills/skills.js");
+      if (config.autoSeedSkillManager) {
+        try { seedSkillManager(options); } catch { log("skill_seed_failed"); }
+      }
+      const { buildSessionInstructions } = await import("./bridge/session/instructions.js");
+      const { buildBrainMcp } = await import("./backend/brain-mcp.js");
+      const built = buildSessionInstructions({
+        ...options,
+        sessionCwd: sessionCwd ?? ctx.cwd,
+        channel: "acp",
+      });
+      const rawMcp = buildBrainMcp(config);
+      const mcpServer = rawMcp
+        ? {
+            name: rawMcp.name,
+            type: "stdio" as const,
+            command: rawMcp.command,
+            args: rawMcp.args,
+            env: Object.fromEntries(rawMcp.env.map(({ name, value }) => [name, value])),
+          }
+        : null;
+      const redactedInstructions = redactProfileOutput(built.text, ctx.secrets!);
+      const payload = {
+        profile: ctx.profile?.name ?? "default",
+        defaultCwd: canonicalPath(config.defaultCwd),
+        historyArchiveEnabled: config.historyArchiveEnabled,
+        mcpEnabled: config.mcpEnabled,
+        proxySource: config.proxySource,
+        instructions: redactedInstructions,
+        mcpServer,
+      };
+      if (json) ctx.jsonOutput!(JSON.stringify(payload));
+      else ctx.stdout(redactedInstructions);
+      return 0;
+    } catch { ctx.stderr("Brain context configuration/read failed (details omitted)."); return 1; }
+  }
+
   if (command === "history") {
-    const { parseHistoryArgs, formatHistoryResult, HISTORY_USAGE } = await import("./bridge/memory/history-cli.js");
+    const {
+      parseHistoryArgs, parseHistoryAppendArgs, parseHistoryAppendPayload,
+      formatHistoryResult, HISTORY_USAGE,
+    } = await import("./bridge/memory/history-cli.js");
     if (args.includes("--help")) { ctx.stdout(HISTORY_USAGE); return 0; }
+    if (args[0] === "append") {
+      setLogStream("stderr");
+      let appendArgs;
+      try { appendArgs = parseHistoryAppendArgs(args); }
+      catch { ctx.stderr(HISTORY_USAGE); return 1; }
+      try {
+        const raw = await readStdinText(ctx, 512 * 1024);
+        const payload = parseHistoryAppendPayload(raw);
+        const { config, options } = loadCliBrainConfig(ctx, appendArgs.envFile);
+        if (payload.expectedDefaultCwd && canonicalPath(config.defaultCwd) !== payload.expectedDefaultCwd) {
+          const out = { kind: "error", status: "target_mismatch" };
+          if (appendArgs.json) ctx.jsonOutput!(JSON.stringify(out));
+          else ctx.stderr("History append skipped: target brain directory mismatch.");
+          return 1;
+        }
+        const { appendHistoryChecked } = await import("./bridge/memory/history.js");
+        const result = appendHistoryChecked(options, {
+          role: payload.role,
+          kind: payload.kind,
+          origin: payload.origin,
+          chatKey: payload.chatKey ?? config.proxySource,
+          sessionId: payload.sessionId,
+          cwd: payload.cwd,
+          text: payload.text,
+          idempotencyKey: payload.idempotencyKey,
+        });
+        const out = { kind: result.status === "failed" ? "error" : "ok", ...result };
+        if (appendArgs.json) ctx.jsonOutput!(JSON.stringify(out));
+        else ctx.stdout(`History append: ${result.status}`);
+        return result.status === "failed" ? 1 : 0;
+      } catch { ctx.stderr("History append failed (details omitted)."); return 1; }
+    }
     let parsed;
     try { parsed = parseHistoryArgs(args); }
     catch { ctx.stderr(HISTORY_USAGE); return 1; }

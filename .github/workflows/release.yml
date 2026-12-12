@@ -30,6 +30,9 @@ jobs:
           pnpm typecheck
           pnpm test
           pnpm build
+          pnpm --dir plugins/paseo-wanda-brain install --frozen-lockfile
+          pnpm --dir plugins/paseo-wanda-brain run typecheck
+          pnpm --dir plugins/paseo-wanda-brain test
 
       - name: Package release archive
         env:

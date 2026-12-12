@@ -59,7 +59,7 @@ Paseo / 其他 ACP 宿主     <-- stdio  --> wanda acp-proxy   <-- stdio ACP -->
 - 分层长期记忆与历史检索：跨 `shared/USER.md`、首轮冻结 `BOT.md` 与 16 KiB `MEMORY.md`、按需加载 `memory/<topic>.md` 的三级渐进加载与改前原子轻备份；月度脱敏归档 `history/YYYY-MM.jsonl`、极薄本地 stdio MCP（`wanda-brain`）、本地 `/history` 检索，以及支持主题分流、零模型过期清理与一键审批的防熵增 `/review`。（[记忆架构](./docs/memory-architecture.zh-CN.md) · [查看细则](./docs/reference.zh-CN.md#长期记忆与本地历史检索)）
 - 技能自进化闭环：`.agents/skills/` 提案先行与摘要绑定审批、配套 `scripts/` 与 `references/` 联动、使用遥测、本地只读 `/skills audit`、回合后轻提醒及内容寻址快照回滚账本。（[查看细则](./docs/reference.zh-CN.md#技能自维护skill-manager)）
 - 高韧性定时任务与 Heartbeat：临时隔离会话执行、64 位摘要审阅授权、执行与投递解耦、每任务持久 KV、确定性 `preflight` 零成本过滤、`contextFrom` 串联、故障签名去重、配额退避与播报回复续聊。（[查看细则](./docs/reference.zh-CN.md#定时任务与主动触达cron--heartbeat)）
-- Paseo / ACP 共享大脑：`wanda acp-proxy` 透明代理，让桌面端按任务开 session 干重活时与手机 Telegram 无缝共享同一份记忆、技能与历史，且不接触 Telegram 凭据。（[查看细则](./docs/reference.zh-CN.md#paseo--通用-acp-共享大脑代理)）
+- Paseo / ACP 共享大脑：`wanda paseo sync --all` 一键接入桌面端——`agy` Bot 走 `wanda acp-proxy`（装有 `better-paseo-antigravity` 时自动启用命名加固槽位，未装时自动降级原生 ACP），Pi Agent 等非 `agy` Bot 统一复用内置钩子插件 [`plugins/paseo-wanda-brain`](./plugins/paseo-wanda-brain/README.md)，与手机 Telegram 无缝共享记忆、技能与历史且不接触 Telegram 凭据。（[查看细则](./docs/reference.zh-CN.md#paseo--通用-acp-共享大脑代理) · [配置模板](./templates/paseo/paseo.config.providers.example.json)）
 
 ## 快速开始
 

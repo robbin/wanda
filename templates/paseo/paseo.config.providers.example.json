@@ -1,0 +1,58 @@
+{
+  "agents": {
+    "providers": {
+      "better-paseo-antigravity-wanda": {
+        "label": "Wanda · 共享大脑",
+        "command": [
+          "/Users/YOUR_USER/.local/bin/wanda",
+          "-p",
+          "default",
+          "acp-proxy",
+          "acp",
+          "--disable-telemetry",
+          "--process-per-session"
+        ]
+      },
+      "better-paseo-antigravity-loki": {
+        "label": "Loki · 共享大脑",
+        "command": [
+          "/Users/YOUR_USER/.local/bin/wanda",
+          "-p",
+          "loki",
+          "acp-proxy",
+          "acp",
+          "--disable-telemetry",
+          "--process-per-session"
+        ]
+      },
+      "better-paseo-antigravity-pepper": {
+        "label": "Pepper · 共享大脑",
+        "command": [
+          "/Users/YOUR_USER/.local/bin/wanda",
+          "-p",
+          "pepper",
+          "acp-proxy",
+          "acp",
+          "--disable-telemetry",
+          "--process-per-session"
+        ]
+      },
+      "wanda-karen": {
+        "extends": "pi",
+        "label": "Karen · 共享大脑",
+        "models": [
+          {
+            "id": "ollama-cloud/deepseek-v4.1-flash",
+            "label": "DeepSeek V4.1 Flash",
+            "isDefault": true,
+            "thinkingOptions": [
+              { "id": "low", "label": "Low" },
+              { "id": "high", "label": "High", "isDefault": true },
+              { "id": "max", "label": "Max" }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
