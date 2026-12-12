@@ -138,7 +138,7 @@ Wanda 工具审批透传已有 Telegram 权限卡片；支持的 `extension_ui_r
 
 月度 JSONL 是唯一权威源。Bot 的后台 worker 在 `dirname(STATE_FILE)/cache/history/<归档路径哈希>/` 维护可重建的私有 SQLite FTS5 缓存。状态和缓存目录应保持 0700，文件为 0600。查询不写库，只在内存补齐新增尾部或变动月份（最多 8 MiB、32,768 行），超限则退回有界扫描；不安全的归档会被排除。索引正则检索有独立预算（50,000 行、正文 32 MiB 或 1 秒，逐行检查）。CLI/MCP 关键词检索默认 `sort: "recent"`，按不区分大小写的字面子串匹配；`"relevance"` 在相同命中集、相同优先级桶内按多语言分词的 BM25 排序。没有可用索引或有效词元时退回时间排序。归档有变动时，若缓存词元语料超过 100,000 行或 32 MiB，也退回时间排序并提示预算上限。正则、滚动和会话列表不接受 relevance。
 
-用 `/history 设计决策`、`/history release`、`/history 2026-01 项目` 或 `/history /发布|release/i` 本地检索，不启动 ACP、不消耗 token、不失效静默恢复。按月份与行号倒序扫描，返回最近 8 条命中，展示主聊天/话题来源、会话短 ID、角色与紧邻对方角色的上下文。降级扫描单次最多读取 24 个月度文件、累计 20 MiB，结果未完整时提示更多命中或预算上限。正则最长 120 字符，并保守限制重复量词、反向引用及环视。
+用 `/history 设计决策`、`/history release`、`/history 2026-01 项目` 或 `/history /发布|release/i` 本地检索，不启动 ACP、不消耗 token、不失效静默恢复。按月份与行号倒序扫描，返回最近 8 条命中，自动合并同轮问答并以本地时间、来源标签、关键词高亮和可折叠引用块卡片展示（若 Telegram 拒绝 HTML 则自动降级纯文本）。降级扫描单次最多读取 24 个月度文件、累计 20 MiB，结果未完整时提示更多命中或预算上限。正则最长 120 字符，并保守限制重复量词、反向引用及环视。
 
 为在 Telegram 与 Paseo 双通道统一提供结构化跨会话召回、协作式 `MEMORY.md` 写入保护及人工增量复盘，Wanda 提供共用 CLI 与极薄本地 stdio MCP 服务（保留名 `wanda-brain`，默认自动挂载到 `session/new`、`session/load`、`session/resume`，可通过 `WANDA_MCP_ENABLED=false` 关闭）：
 

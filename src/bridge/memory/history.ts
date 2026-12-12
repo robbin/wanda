@@ -25,7 +25,9 @@ export interface HistoryEntry {
 export interface HistoryHit {
   ts: string; role: HistoryEntry["role"]; chatKey: string; threadId?: number; sessionId?: string;
   kind: HistoryEntry["kind"]; excerpt: string; contextRole?: HistoryEntry["role"]; contextExcerpt?: string;
-  file?: string; line?: number;
+  contextDirection?: "before" | "after"; contextOffset?: number; contextLine?: number;
+  contextChatKey?: string; contextThreadId?: number;
+  file?: string; line?: number; offset?: number;
   v?: 2; id?: string; origin?: HistoryOrigin; // Absent for legacy records; do not invent provenance.
 }
 export type HistorySearchResult = { kind: "usage" | "invalid-regex" } |
@@ -462,13 +464,25 @@ export function searchHistory(options: HistoryOptions, rawQuery: string): Histor
         }
       };
       const preferred = row.role === "user" ? -1 : 1;
-      const context = neighbor(preferred) ?? neighbor(-preferred);
+      const preferredNeighbor = neighbor(preferred);
+      const context = preferredNeighbor ?? neighbor(-preferred);
+      const contextDirection = context
+        ? ((preferredNeighbor ? preferred : -preferred) < 0 ? "after" as const : "before" as const)
+        : undefined;
       return { ts: row.ts, role: row.role, chatKey: telegramField(row.chatKey), threadId: row.threadId,
         sessionId: row.sessionId ? telegramField(row.sessionId) : undefined, kind: row.kind,
         excerpt: historyExcerpt(cleanHistoryField(row.text), at, 200),
         ...(row.v === 2 ? { v: 2 as const, id: telegramField(row.id!), origin: row.origin } : {}),
-        ...(context ? { contextRole: context.role, contextExcerpt: historyExcerpt(cleanHistoryField(context.text), 0, 100) } : {}),
-        file: row.file, ...(row.line ? { line: row.line } : {}) };
+        ...(context ? {
+          contextRole: context.role,
+          contextExcerpt: historyExcerpt(cleanHistoryField(context.text), 0, 100),
+          contextDirection,
+          contextOffset: context.offset,
+          ...(context.line ? { contextLine: context.line } : {}),
+          contextChatKey: telegramField(context.chatKey),
+          ...(context.threadId !== undefined ? { contextThreadId: context.threadId } : {}),
+        } : {}),
+        file: row.file, ...(row.line ? { line: row.line } : {}), offset: row.offset };
     });
     return result;
   };
