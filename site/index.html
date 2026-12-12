@@ -390,6 +390,10 @@
             <p>Heavy platforms bundle UIs, routers, dozens of chat adapters, and opaque auto-mutating memory into a monolith. Hosted bots are convenient but lock your history in their cloud and cannot touch your local workspace. Wanda stays razor-thin, transparent, and blazing fast.</p>
           </details>
           <details class="faq-item">
+            <summary>How do I upgrade Wanda, and will it touch my memory or config?<span class="faq-plus">+</span></summary>
+            <p>Your data stays untouched. Run <span class="inline-code">wanda update</span> to replace the shared runtime in <span class="inline-code">~/.wanda/app</span> in place and rolling-restart every bot that was running before the update—<span class="inline-code">.env</span>, memory, history, skills, and multi-bot folders are all preserved. Follow up with <span class="inline-code">wanda doctor</span> (or <span class="inline-code">wanda doctor --all</span>) to verify health; you only need to re-run <span class="inline-code">wanda install</span> if a release changes the service definition or your Node.js path moved.</p>
+          </details>
+          <details class="faq-item">
             <summary>What happens if I stop using Wanda five years from now?<span class="faq-plus">+</span></summary>
             <p>Everything that matters—<span class="inline-code">shared/USER.md</span>, <span class="inline-code">BOT.md</span>, <span class="inline-code">MEMORY.md</span>, <span class="inline-code">memory/</span>, <span class="inline-code">.agents/skills/</span>, <span class="inline-code">schedules.json</span>, and <span class="inline-code">history/</span>—is stored as clean, standard plain text on your disk. Copy the folder and take your entire AI brain with you.</p>
           </details>

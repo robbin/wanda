@@ -171,6 +171,20 @@ wanda status
 
 Open your bot in Telegram private chat and send `/help` or `/status` to verify the connection.
 
+### 5. Upgrading
+
+```sh
+# Update the shared runtime in place, preserving all config & data, and rolling-restart running bots
+wanda update
+
+# Verify health and service status (add --all for multi-bot setups)
+wanda doctor
+wanda status
+```
+
+- When needed: run `wanda install` (or `wanda -p <name> install` per bot) if a release updates the service definition, your local Node.js path changed, or no background service is installed yet. If you use Paseo desktop integration and the bundled plugin was updated, also run `wanda paseo sync --all --install-plugin --reload`.
+- Useful options: `wanda update --no-restart` (skip restarts), `wanda update --version v2.1.0` (pin a release tag), `wanda update --local .` (update from a local source checkout).
+
 ### Multiple Bots (Shared Base + Active Roster)
 
 Each bot runs an independent Node process with its own credentials, brain, state and user service, while sharing the installed runtime and `~/.wanda/shared/` (read-only `USER.md` and shared `skills/`, with precedence `bot > shared > knowledge`; disable with `SHARED_CONTEXT_ENABLED=false`). When two or more configured bots exist, Wanda automatically injects a compact read-only bots roster derived from each bot's `BOT.md` summary (0 bytes for single-bot installs; disable independently with `ROSTER_ENABLED=false`).

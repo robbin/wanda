@@ -598,6 +598,8 @@ wanda uninstall
 
 `install` 写入并启动用户服务（macOS 会替换并重新加载指定 label）；`start` / `stop` 启停已安装的服务；`update` 原地更新 `~/.wanda/app` 并自动保留 `.env`、`state/`、`workspace/`、`bots/`、`shared/` 及旧版 `profiles/`（未传 `--no-restart` 时，仅滚动重启更新前正在运行的 profile）；`uninstall` 停止并移除服务，同样保留配置、状态、工作区和日志。重启会中断正在进行的任务。同一个 Bot Token 不应同时运行两个服务。
 
+升级标准流程：`wanda update` -> `wanda doctor`（多 Bot 用 `wanda doctor --all`）-> `wanda status`（或 `wanda status --all`）。`wanda update` 支持 `--version <tag>`（指定发布标签）、`--local <dir>`（从本地源码目录构建安装）、`--from-source`（跳过预构建包直接从 GitHub 源码构建）和 `--no-restart`（仅更新运行时不重启）。若新版本变更了 launchd/systemd 服务定义、本机 Node.js 路径已变更，或此前未安装后台服务，再补跑 `wanda install`（多 Bot 按需加 `-p <name>`）；使用 Paseo 桌面端且插件有更新时，执行 `wanda paseo sync --all --install-plugin --reload`。
+
 - macOS 默认 label 为 `com.wanda.service`，配置位于 `~/Library/LaunchAgents/<label>.plist`，日志位于 `~/Library/Logs/<label>.log`。请在已登录桌面用户的 GUI 会话中操作。
 - Linux 默认 unit 为 `wanda.service`，配置位于 `~/.config/systemd/user/<unit>`。使用 `systemctl --user` 和 `journalctl --user`，不操作系统级服务；需要运行中的用户管理器和会话总线。退出登录后继续运行可能需要管理员为该用户启用 lingering；CLI 不自动修改此策略。
 - 未选择 profile 时，`--label <name>` 为各命令指定服务名（首字符为字母或数字，其余限字母、数字、点、下划线、连字符，总长不超过 128）。Linux 可省略 `.service` 后缀。接管手工安装或旧版 `agy-telegram-bot` 服务时，请始终使用原 label，或先卸载旧服务再安装新服务。

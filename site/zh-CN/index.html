@@ -390,6 +390,10 @@
             <p>重型平台把界面、路由、几十个聊天适配器和团队看板全塞进单体，升级排错很重，自动写记忆和技能还容易黑盒攒垃圾；托管型 Bot 省事但数据锁在云端、碰不到本机工作环境。Wanda 极度克制，只做好透明、极快、可深度掌控的中间层。</p>
           </details>
           <details class="faq-item">
+            <summary>如何升级 Wanda？升级会影响我的记忆和配置吗？<span class="faq-plus">+</span></summary>
+            <p>不会影响。直接运行 <span class="inline-code">wanda update</span> 即可原地更新 <span class="inline-code">~/.wanda/app</span> 共享运行时，并自动滚动重启更新前正在运行的 Bot，<span class="inline-code">.env</span>、长期记忆、历史归档、技能与多 Bot 目录全部原样保留。升级后建议跑一次 <span class="inline-code">wanda doctor</span>（多 Bot 加 <span class="inline-code">--all</span>）做健康检查；仅在服务定义变更或更换本机 Node.js 路径时，才需要再执行 <span class="inline-code">wanda install</span>。</p>
+          </details>
+          <details class="faq-item">
             <summary>五年后如果我不再用 Wanda 了，我的数据怎么办？<span class="faq-plus">+</span></summary>
             <p>所有真正重要的资产——<span class="inline-code">shared/USER.md</span>、<span class="inline-code">BOT.md</span>、<span class="inline-code">MEMORY.md</span>、<span class="inline-code">memory/</span>、<span class="inline-code">.agents/skills/</span>、<span class="inline-code">schedules.json</span> 与 <span class="inline-code">history/</span>——全都是标准明文文件，打包拷贝走即可无缝迁移到任何未来工具。</p>
           </details>

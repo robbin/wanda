@@ -171,6 +171,20 @@ wanda status
 
 启动后在 Telegram 私聊中找到你的 Bot，发送 `/help` 或 `/status` 即可确认联通。
 
+### 5. 日常升级
+
+```sh
+# 原地更新共享运行时，保留所有配置与数据，并自动滚动重启更新前运行中的 Bot
+wanda update
+
+# 健康检查与状态确认（多 Bot 请加 --all）
+wanda doctor
+wanda status
+```
+
+- 按需补跑：如果新版本调整了服务定义、升级了本机 Node.js 路径，或此前尚未安装后台服务，再执行 `wanda install`（多 Bot 为 `wanda -p <name> install`）；如已接入 Paseo 桌面端且更新了内置插件，可顺手执行 `wanda paseo sync --all --install-plugin --reload`。
+- 常用选项：`wanda update --no-restart`（仅更新不重启）、`wanda update --version v2.1.0`（指定版本）、`wanda update --local .`（从本地源码目录更新）。
+
 ### 多 Bot（Shared Base + Active Roster）
 
 每个 Bot 使用独立 Node 进程、凭据、大脑、状态与用户服务，共享同一份已安装运行时与 `~/.wanda/shared/` 公共基座（只读 `USER.md` 与共享技能库 `skills/`，优先级 `bot > shared > knowledge`，可用 `SHARED_CONTEXT_ENABLED=false` 关闭）。存在 2 个及以上已配置 Bot 时，首轮自动注入极简活跃花名册（直接提取各 Bot `BOT.md` 一句话摘要，单 Bot 下零字节静默，可用 `ROSTER_ENABLED=false` 单独关闭）。
