@@ -12,8 +12,8 @@ import { chatKeyFromContext, isThreadNotFoundError, isServiceMessage, parseChatK
 import type { SessionManager, InboundBatch } from "../bridge/session/manager.js";
 import { log, redactSecrets } from "../logger.js";
 import type { ProgressRenderer } from "./progress-renderer.js";
-import { OutboundFileError, safeOutboundFilename, type OutboundFileRequest, type OutboundFileErrorCode } from "../bridge/outbound-files.js";
-import { sendOutboundFile } from "./outbound.js";
+import { estimateOutboundMediaGroupItemBytes, MAX_OUTBOUND_MEDIA_GROUP_BYTES, MAX_OUTBOUND_MEDIA_GROUP_ITEMS, OUTBOUND_MEDIA_GROUP_BASE_OVERHEAD_BYTES, OutboundFileError, safeOutboundFilename, type OutboundFile, type OutboundFileRequest, type OutboundFileErrorCode } from "../bridge/outbound-files.js";
+import { sendOutboundFile, sendOutboundMediaGroup } from "./outbound.js";
 import { bridgeAbortSignal, type AbortSignalLike, abortable, checkAbort, telegramError, telegramRetry as retry, sendFormatted as formatted, splitText, splitPlainText } from "./formatter.js";
 import { queryUsage, GeminiWeeklyQuotaProbe, type UsageResult } from "../backend/agy/usage.js";
 import { ProviderActions, type ProviderActionKind } from "./provider-actions.js";
@@ -224,6 +224,12 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     let failed = false;
     // Check each API attempt, including retries/fallbacks after an in-flight upload.
     const api = {
+      sendMediaGroup: async (...args: Parameters<typeof bot.api.sendMediaGroup>) => {
+        assertTopicOpen(chatKey);
+        const messages = await bot.api.sendMediaGroup(...args);
+        bumpActivity(chatKey);
+        return messages;
+      },
       sendPhoto: async (...args: Parameters<typeof bot.api.sendPhoto>) => {
         assertTopicOpen(chatKey);
         const message = await bot.api.sendPhoto(...args);
@@ -243,32 +249,83 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
         return message;
       },
     };
+    const reportOutboundFailure = async (label: string, error: unknown): Promise<"stop" | "continue"> => {
+      checkAbort(signal);
+      if (deletedTopics.has(chatKey) || error instanceof DeletedTopicError) return "stop";
+      if (isThreadNotFoundError(error)) { if (strictTopic) throw error; log("topic_not_found"); return "stop"; }
+      const blocked = error instanceof OutboundFileError;
+      if (!blocked) failed = true;
+      log(blocked ? "outbound_file_blocked" : "telegram_error");
+      const reason = blocked && Object.hasOwn(outboundReasons, error.code) ? outboundReasons[error.code] : "outboundSendFailed";
+      try {
+        await send(chatKey, tr(chatKey, "outboundError", {
+          label, reason: tr(chatKey, reason),
+        }), undefined, signal);
+      } catch (noticeError) {
+        checkAbort(signal);
+        if (deletedTopics.has(chatKey) || noticeError instanceof DeletedTopicError) return "stop";
+        if (isThreadNotFoundError(noticeError)) { if (strictTopic) throw noticeError; log("topic_not_found"); return "stop"; }
+        failed = true; log("telegram_error");
+      } // Other failed notices must not stop the remaining files.
+      return deletedTopics.has(chatKey) ? "stop" : "continue";
+    };
+    let pendingPhotos: Array<{ request: OutboundFileRequest; file: OutboundFile }> = [];
+    let pendingPhotoBytes = 0;
+    const flushPhotos = async (): Promise<"stop" | "continue"> => {
+      if (!pendingPhotos.length) return "continue";
+      const batch = pendingPhotos;
+      pendingPhotos = [];
+      pendingPhotoBytes = 0;
+      checkAbort(signal);
+      if (deletedTopics.has(chatKey)) return "stop";
+      if (batch.length === 1) {
+        const { request, file } = batch[0]!;
+        try {
+          await sendOutboundFile(api, chatKey, file, signal);
+        } catch (error) {
+          return reportOutboundFailure(safeOutboundFilename(request.rawPath), error);
+        }
+        return deletedTopics.has(chatKey) ? "stop" : "continue";
+      }
+      try {
+        const outcome = await sendOutboundMediaGroup(api, chatKey, batch.map(item => item.file), signal, async (_file, index, error) =>
+          reportOutboundFailure(safeOutboundFilename(batch[index]!.request.rawPath), error));
+        if (outcome === "stop") return "stop";
+      } catch (error) {
+        const label = batch.map(item => safeOutboundFilename(item.request.rawPath)).join(", ");
+        return reportOutboundFailure(label, error);
+      }
+      return deletedTopics.has(chatKey) ? "stop" : "continue";
+    };
     for (const request of requests) {
       checkAbort(signal);
       if (deletedTopics.has(chatKey)) return;
+      let file: OutboundFile;
       try {
-        const file = manager.prepareOutboundFile(chatKey, request.rawPath, request.caption === undefined ? undefined : redactSecrets(request.caption), baseCwd);
+        file = manager.prepareOutboundFile(chatKey, request.rawPath, request.caption === undefined ? undefined : redactSecrets(request.caption), baseCwd);
+      } catch (error) {
+        if (await flushPhotos() === "stop") return;
+        if (await reportOutboundFailure(safeOutboundFilename(request.rawPath), error) === "stop") return;
+        continue;
+      }
+      if (file.kind === "photo") {
+        const itemBytes = estimateOutboundMediaGroupItemBytes(file);
+        if (pendingPhotos.length >= MAX_OUTBOUND_MEDIA_GROUP_ITEMS ||
+          (pendingPhotos.length > 0 && OUTBOUND_MEDIA_GROUP_BASE_OVERHEAD_BYTES + pendingPhotoBytes + itemBytes > MAX_OUTBOUND_MEDIA_GROUP_BYTES)) {
+          if (await flushPhotos() === "stop") return;
+        }
+        pendingPhotos.push({ request, file });
+        pendingPhotoBytes += itemBytes;
+        continue;
+      }
+      if (await flushPhotos() === "stop") return;
+      try {
         await sendOutboundFile(api, chatKey, file, signal);
       } catch (error) {
-        checkAbort(signal);
-        if (deletedTopics.has(chatKey)) return;
-        if (isThreadNotFoundError(error)) { if (strictTopic) throw error; log("topic_not_found"); return; }
-        const blocked = error instanceof OutboundFileError;
-        if (!blocked) failed = true;
-        log(blocked ? "outbound_file_blocked" : "telegram_error");
-        const reason = blocked && Object.hasOwn(outboundReasons, error.code) ? outboundReasons[error.code] : "outboundSendFailed";
-        try {
-          await send(chatKey, tr(chatKey, "outboundError", {
-            label: safeOutboundFilename(request.rawPath), reason: tr(chatKey, reason),
-          }), undefined, signal);
-        } catch (error) {
-          checkAbort(signal);
-          if (deletedTopics.has(chatKey)) return;
-          if (isThreadNotFoundError(error)) { if (strictTopic) throw error; log("topic_not_found"); return; }
-          failed = true; log("telegram_error");
-        } // Other failed notices must not stop the remaining files.
+        if (await reportOutboundFailure(safeOutboundFilename(request.rawPath), error) === "stop") return;
       }
     }
+    if (await flushPhotos() === "stop") return;
     checkAbort(signal);
     if (truncated > 0 && !deletedTopics.has(chatKey)) await send(chatKey, tr(chatKey, "outboundTruncated", { count: truncated }), undefined, signal);
     if (strictTopic && failed) throw new Error("cron_file_delivery_failed");

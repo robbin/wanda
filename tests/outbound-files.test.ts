@@ -1,14 +1,18 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import fs, { mkdirSync, writeFileSync, symlinkSync, truncateSync, renameSync, unlinkSync } from "node:fs";
+import fs, { existsSync, mkdirSync, writeFileSync, symlinkSync, truncateSync, renameSync, unlinkSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { Api, InputFile } from "grammy";
 import { extractOutboundFiles, parseOutboundRequest, prepareOutboundFile, OutboundFileError, safeOutboundFilename,
   MAX_OUTBOUND_FILE_BYTES, MAX_OUTBOUND_PHOTO_BYTES, MAX_OUTBOUND_FILES_PER_TURN, MAX_CAPTION_LENGTH,
-  type OutboundFileErrorCode } from "../src/bridge/outbound-files.js";
-import { sendOutboundFile } from "../src/telegram/outbound.js";
+  MAX_OUTBOUND_MEDIA_GROUP_BYTES, MAX_OUTBOUND_MEDIA_GROUP_ITEMS,
+  OUTBOUND_MEDIA_GROUP_BASE_OVERHEAD_BYTES, OUTBOUND_MEDIA_GROUP_ITEM_OVERHEAD_BYTES,
+  estimateOutboundMediaGroupItemBytes,
+  type OutboundFile, type OutboundFileErrorCode } from "../src/bridge/outbound-files.js";
+import type { CronJob } from "../src/bridge/cron/scheduler.js";
+import { sendOutboundFile, sendOutboundMediaGroup } from "../src/telegram/outbound.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
 import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { Watch } from "../src/bridge/session/watch.js";
@@ -262,7 +266,7 @@ test("manager uses owned session cwd even when unloaded, otherwise default cwd w
   assert.equal(h.manager.prepareOutboundFile("1", "file").data.toString(), "active");
   assert.equal(h.launches(), launches); assert.equal(h.manager.snapshot("1").loaded, false);
 });
-const mediaCalls = (h: ReturnType<typeof mockTelegram>) => h.calls.filter(c => ["sendPhoto", "sendAudio", "sendDocument"].includes(c.method));
+const mediaCalls = (h: ReturnType<typeof mockTelegram>) => h.calls.filter(c => ["sendMediaGroup", "sendPhoto", "sendAudio", "sendDocument"].includes(c.method));
 async function finish(h: ReturnType<typeof mockTelegram>) {
   await h.client["request"]("test/finish", { sessionId: h.manager.snapshot("1").state.activeSessionId }).promise;
   await until(() => !h.manager.snapshot("1").turn);
@@ -280,10 +284,12 @@ test("Agent completed turn sends clean text then media, truncates, continues aft
     "Ready\n[[send-file: .env]]\n[[send-file: fail.txt]]\n" + "[[send-file: good.png | <caption>]]\n".repeat(10) } });
   await finish(h);
   await until(() => h.calls.some(c => c.payload.text === text("zh", "outboundTruncated", { count: 2 })));
-  assert.equal(mediaCalls(h).length, 8);
+  const media = mediaCalls(h);
+  assert.deepEqual(media.map(c => c.method), ["sendMediaGroup"]);
+  assert.equal((media[0]!.payload.media as unknown[]).length, 8);
   assert.ok(h.calls.some(c => c.method === "editMessageText" && c.payload.text === "Ready\n"));
   const finalIndex = h.calls.findIndex(c => c.method === "editMessageText" && c.payload.text === "Ready\n");
-  assert.ok(h.calls.findIndex(c => c.method === "sendPhoto") > finalIndex);
+  assert.ok(h.calls.findIndex(c => c.method === "sendMediaGroup") > finalIndex);
   assert.doesNotMatch(JSON.stringify(h.calls), /send-file|SECRET|https:\/\/private/);
   assert.ok(!JSON.stringify(h.calls).includes(h.cwd));
   assert.deepEqual(logs.map(line => JSON.parse(line).event), ["outbound_file_blocked", "telegram_error"]);
@@ -329,4 +335,450 @@ test("unauthorized and non-private /send is ignored before reading files or cont
   const h = mockTelegram(t), prepare = t.mock.method(h.manager, "prepareOutboundFile");
   await h.message("/send /private", 2); await h.message("/send /private", 1, "group");
   assert.equal(prepare.mock.callCount(), 0); assert.equal(h.calls.length, 0); assert.equal(h.launches(), 0);
+});
+
+test("sendOutboundMediaGroup sends 2..10 photos with threadId, Buffer InputFiles, and plain captions", async () => {
+  assert.equal(MAX_OUTBOUND_MEDIA_GROUP_ITEMS, 10);
+  assert.equal(MAX_OUTBOUND_MEDIA_GROUP_BYTES, 45 * 1024 * 1024);
+  const api = new Api(TEST_TOKEN);
+  const calls: Array<{ method: string; payload: Record<string, unknown> }> = [];
+  api.config.use(async (_prev, method, payload) => {
+    calls.push({ method, payload: payload as unknown as Record<string, unknown> });
+    return { ok: true, result: [] } as Awaited<ReturnType<typeof _prev>>;
+  });
+  await sendOutboundMediaGroup(api, "1:42", []);
+  assert.equal(calls.length, 0);
+
+  const single: OutboundFile = { kind: "photo", filename: "one.png", data: Buffer.from("one"), caption: "single" };
+  await sendOutboundMediaGroup(api, "1:42", [single]);
+  assert.deepEqual(calls.map(c => c.method), ["sendPhoto"]);
+  assert.equal(calls[0]!.payload.message_thread_id, 42);
+
+  calls.length = 0;
+  const photos: OutboundFile[] = [
+    { kind: "photo", filename: "a.png", data: Buffer.from("alpha"), caption: "<>& first" },
+    { kind: "photo", filename: "b.jpg", data: Buffer.from("beta") },
+    { kind: "photo", filename: "c.webp", data: Buffer.from("gamma"), caption: "third" },
+  ];
+  await sendOutboundMediaGroup(api, "1:42", photos);
+  assert.deepEqual(calls.map(c => c.method), ["sendMediaGroup"]);
+  assert.equal(calls[0]!.payload.message_thread_id, 42);
+  const media = calls[0]!.payload.media as Array<{ type: string; media: unknown; caption?: string; parse_mode?: string }>;
+  assert.equal(media.length, 3);
+  for (let i = 0; i < photos.length; i++) {
+    assert.equal(media[i]!.type, "photo");
+    assert.ok(media[i]!.media instanceof InputFile);
+    assert.equal((media[i]!.media as InputFile).filename, photos[i]!.filename);
+    assert.equal(await (media[i]!.media as InputFile).toRaw(), photos[i]!.data);
+    assert.equal(media[i]!.caption, photos[i]!.caption);
+    assert.equal(media[i]!.parse_mode, undefined);
+  }
+});
+
+test("sendOutboundMediaGroup retries 429, falls back on 400 per-photo, and never falls back on 403 or thread-not-found", async () => {
+  const photos: OutboundFile[] = [
+    { kind: "photo", filename: "good.png", data: Buffer.from("good") },
+    { kind: "photo", filename: "tall.png", data: Buffer.from("tall") },
+    { kind: "photo", filename: "blocked.png", data: Buffer.from("blocked") },
+  ];
+
+  // 429 retry reconstructs fresh InputFiles and succeeds without falling back.
+  {
+    const api = new Api(TEST_TOKEN);
+    const calls: string[] = [];
+    const seenInputs: InputFile[] = [];
+    api.config.use(async (_prev, method, payload) => {
+      calls.push(method);
+      const media = (payload as unknown as { media?: Array<{ media: InputFile }> }).media;
+      if (media?.[0]?.media) seenInputs.push(media[0].media);
+      if (calls.length === 1) return { ok: false, error_code: 429, description: "rate limit", parameters: { retry_after: 0 } };
+      return { ok: true, result: [] } as Awaited<ReturnType<typeof _prev>>;
+    });
+    await sendOutboundMediaGroup(api, "1", photos.slice(0, 2));
+    assert.deepEqual(calls, ["sendMediaGroup", "sendMediaGroup"]);
+    assert.equal(seenInputs.length, 2);
+    assert.notEqual(seenInputs[0], seenInputs[1]);
+  }
+
+  // 400 falls back to per-photo sendOutboundFile (bad photo falls back to sendDocument, 403 reports via callback and continues).
+  {
+    const api = new Api(TEST_TOKEN);
+    const calls: Array<{ method: string; name?: string }> = [];
+    const fallbackErrors: Array<{ filename: string; index: number }> = [];
+    api.config.use(async (_prev, method, payload) => {
+      const record = payload as unknown as Record<string, unknown>;
+      const input = (record.photo ?? record.document) as InputFile | undefined;
+      calls.push({ method, name: input?.filename });
+      if (method === "sendMediaGroup") return { ok: false, error_code: 400, description: "PHOTO_INVALID_DIMENSIONS" };
+      if (method === "sendPhoto" && input?.filename === "tall.png") return { ok: false, error_code: 400, description: "PHOTO_INVALID_DIMENSIONS" };
+      if (method === "sendPhoto" && input?.filename === "blocked.png") return { ok: false, error_code: 403, description: "forbidden" };
+      return { ok: true, result: true } as Awaited<ReturnType<typeof _prev>>;
+    });
+    await sendOutboundMediaGroup(api, "1", photos, undefined, (file, index) => {
+      fallbackErrors.push({ filename: file.filename, index });
+    });
+    assert.deepEqual(calls, [
+      { method: "sendMediaGroup", name: undefined },
+      { method: "sendPhoto", name: "good.png" },
+      { method: "sendPhoto", name: "tall.png" },
+      { method: "sendDocument", name: "tall.png" },
+      { method: "sendPhoto", name: "blocked.png" },
+    ]);
+    assert.deepEqual(fallbackErrors, [{ filename: "blocked.png", index: 2 }]);
+  }
+
+  // 403 and thread-not-found throw immediately without per-photo fallback.
+  for (const failure of [
+    { error_code: 403, description: "bot was blocked" },
+    { error_code: 400, description: "Bad Request: message thread not found" },
+  ]) {
+    const api = new Api(TEST_TOKEN);
+    const calls: string[] = [];
+    api.config.use(async (_prev, method) => {
+      calls.push(method);
+      return { ok: false, ...failure };
+    });
+    await assert.rejects(sendOutboundMediaGroup(api, "1:9", photos.slice(0, 2)));
+    assert.deepEqual(calls, ["sendMediaGroup"]);
+  }
+
+  // Pre-aborted signal makes zero Telegram API calls.
+  {
+    const api = new Api(TEST_TOKEN);
+    const controller = new AbortController();
+    controller.abort();
+    const calls: string[] = [];
+    api.config.use(async (_prev, method) => {
+      calls.push(method);
+      return { ok: true, result: [] } as Awaited<ReturnType<typeof _prev>>;
+    });
+    await assert.rejects(sendOutboundMediaGroup(api, "1", photos, controller.signal));
+    assert.deepEqual(calls, []);
+  }
+
+  // Abort during 429 retry wait stops immediately without retrying.
+  {
+    const api = new Api(TEST_TOKEN);
+    const controller = new AbortController();
+    const calls: string[] = [];
+    api.config.use(async (_prev, method) => {
+      calls.push(method);
+      setImmediate(() => controller.abort());
+      return { ok: false, error_code: 429, description: "rate limit", parameters: { retry_after: 3600 } };
+    });
+    await assert.rejects(sendOutboundMediaGroup(api, "1", photos.slice(0, 2), controller.signal), { name: "AbortError" });
+    assert.deepEqual(calls, ["sendMediaGroup"]);
+  }
+
+  // Abort stops mid-fallback after the first photo completes.
+  {
+    const api = new Api(TEST_TOKEN);
+    const controller = new AbortController();
+    const calls: string[] = [];
+    api.config.use(async (_prev, method) => {
+      calls.push(method);
+      if (method === "sendMediaGroup") return { ok: false, error_code: 400, description: "bad photo" };
+      controller.abort();
+      return { ok: true, result: true } as Awaited<ReturnType<typeof _prev>>;
+    });
+    await assert.rejects(sendOutboundMediaGroup(api, "1", photos, controller.signal));
+    assert.deepEqual(calls, ["sendMediaGroup", "sendPhoto"]);
+  }
+
+  // onFallbackError returning "stop" terminates fallback cleanly without synthetic exceptions.
+  {
+    const api = new Api(TEST_TOKEN);
+    const calls: string[] = [];
+    api.config.use(async (_prev, method) => {
+      calls.push(method);
+      if (method === "sendMediaGroup") return { ok: false, error_code: 400, description: "bad photo" };
+      return { ok: false, error_code: 403, description: "forbidden" };
+    });
+    const outcome = await sendOutboundMediaGroup(api, "1", photos, undefined, () => "stop");
+    assert.equal(outcome, "stop");
+    assert.deepEqual(calls, ["sendMediaGroup", "sendPhoto"]);
+  }
+});
+
+test("pending album flushes before prepareOutboundFile failures and enforces 10-photo / 11-photo boundaries", async t => {
+  const h = mockTelegram(t);
+  for (let i = 1; i <= 11; i++) writeFileSync(resolve(h.cwd, `shot${i}.png`), `shot-${i}`);
+
+  // Pending album directly followed by a missing file flushes album(A,B) -> error -> album(C,D).
+  await h.message("silent-hold");
+  await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: [
+    "Split around missing",
+    "[[send-file: shot1.png]]",
+    "[[send-file: shot2.png]]",
+    "[[send-file: absent.png]]",
+    "[[send-file: shot3.png]]",
+    "[[send-file: shot4.png]]",
+  ].join("\n") } });
+  await finish(h);
+  await until(() => mediaCalls(h).length === 2 && h.ui.outputQueueStats().pending === 0 && h.ui.outputQueueStats().deliveries === 0);
+
+  const albumNames = mediaCalls(h).map(c => (c.payload.media as Array<{ media: InputFile }>).map(m => m.media.filename));
+  assert.deepEqual(albumNames, [["shot1.png", "shot2.png"], ["shot3.png", "shot4.png"]]);
+  const firstAlbumIdx = h.calls.findIndex(c => c.method === "sendMediaGroup");
+  const missingNoticeIdx = h.calls.findIndex(c => c.method === "sendMessage" && c.payload.text === text("zh", "outboundError", {
+    label: "absent.png", reason: text("zh", "outboundNotFound"),
+  }));
+  const secondAlbumIdx = h.calls.findLastIndex(c => c.method === "sendMediaGroup");
+  assert.ok(firstAlbumIdx >= 0 && firstAlbumIdx < missingNoticeIdx && missingNoticeIdx < secondAlbumIdx);
+
+  // Exactly 10 photos form a single album with no truncation notice.
+  h.calls.length = 0;
+  await h.message("silent-hold");
+  await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text:
+    "Ten\n" + Array.from({ length: 10 }, (_, i) => `[[send-file: shot${i + 1}.png]]`).join("\n") } });
+  await finish(h);
+  await until(() => mediaCalls(h).length === 1 && h.ui.outputQueueStats().pending === 0 && h.ui.outputQueueStats().deliveries === 0);
+  assert.deepEqual(mediaCalls(h).map(c => c.method), ["sendMediaGroup"]);
+  assert.equal((mediaCalls(h)[0]!.payload.media as unknown[]).length, 10);
+  assert.equal(h.calls.some(c => c.payload.text === text("zh", "outboundTruncated", { count: 1 })), false);
+
+  // 11 photos send 10 in one album and emit a truncation notice for the 11th.
+  h.calls.length = 0;
+  await h.message("silent-hold");
+  await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text:
+    "Eleven\n" + Array.from({ length: 11 }, (_, i) => `[[send-file: shot${i + 1}.png]]`).join("\n") } });
+  await finish(h);
+  await until(() => h.calls.some(c => c.payload.text === text("zh", "outboundTruncated", { count: 1 }))
+    && h.ui.outputQueueStats().pending === 0 && h.ui.outputQueueStats().deliveries === 0);
+  assert.deepEqual(mediaCalls(h).map(c => c.method), ["sendMediaGroup"]);
+  assert.equal((mediaCalls(h)[0]!.payload.media as unknown[]).length, 10);
+});
+
+test("mixed media preserves exact order and flushes albums around docs, audio, and blocked/missing files", async t => {
+  const h = mockTelegram(t);
+  for (const name of ["p1.png", "p2.jpg", "p3.webp", "p4.png", "p5.png"]) writeFileSync(resolve(h.cwd, name), name);
+  writeFileSync(resolve(h.cwd, "doc.pdf"), "pdf");
+  writeFileSync(resolve(h.cwd, "clip.mp3"), "mp3");
+  writeFileSync(resolve(h.cwd, ".env"), "SECRET=1");
+
+  await h.message("silent-hold");
+  await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: [
+    "Mixed deliverables",
+    "[[send-file: p1.png | first]]",
+    "[[send-file: p2.jpg | second]]",
+    "[[send-file: doc.pdf]]",
+    "[[send-file: p3.webp]]",
+    "[[send-file: clip.mp3]]",
+    "[[send-file: .env]]",
+    "[[send-file: missing.png]]",
+    "[[send-file: p4.png]]",
+    "[[send-file: p5.png]]",
+  ].join("\n") } });
+  await finish(h);
+  await until(() => mediaCalls(h).length === 5);
+
+  const summary = mediaCalls(h).map(c => c.method === "sendMediaGroup"
+    ? `album:${(c.payload.media as Array<{ media: InputFile }>).map(m => m.media.filename).join("+")}`
+    : `${c.method}:${((c.payload.photo ?? c.payload.audio ?? c.payload.document) as InputFile).filename}`);
+  assert.deepEqual(summary, [
+    "album:p1.png+p2.jpg",
+    "sendDocument:doc.pdf",
+    "sendPhoto:p3.webp",
+    "sendAudio:clip.mp3",
+    "album:p4.png+p5.png",
+  ]);
+  const blockedIndex = h.calls.findIndex(c => c.method === "sendMessage" && c.payload.text === text("zh", "outboundError", {
+    label: safeOutboundFilename(".env"), reason: text("zh", "outboundBlocked"),
+  }));
+  const missingIndex = h.calls.findIndex(c => c.method === "sendMessage" && c.payload.text === text("zh", "outboundError", {
+    label: "missing.png", reason: text("zh", "outboundNotFound"),
+  }));
+  const audioIndex = h.calls.findIndex(c => c.method === "sendAudio");
+  const lastAlbumIndex = h.calls.findLastIndex(c => c.method === "sendMediaGroup");
+  assert.ok(audioIndex < blockedIndex && blockedIndex < missingIndex && missingIndex < lastAlbumIndex);
+});
+
+test("consecutive photos account for multipart overhead and split into multiple albums above 45 MB", async t => {
+  const h = mockTelegram(t);
+  const tenMb = Buffer.alloc(MAX_OUTBOUND_PHOTO_BYTES, 0x61);
+  const fiveMb = Buffer.alloc(5 * 1024 * 1024, 0x62);
+  const nineMb = Buffer.alloc(9 * 1024 * 1024, 0x63);
+  for (let i = 1; i <= 4; i++) writeFileSync(resolve(h.cwd, `exact${i}.png`), tenMb);
+  writeFileSync(resolve(h.cwd, "exact5.png"), fiveMb);
+  for (let i = 1; i <= 6; i++) writeFileSync(resolve(h.cwd, `nine${i}.png`), nineMb);
+
+  const sampleBytes = estimateOutboundMediaGroupItemBytes({ data: fiveMb, filename: "exact5.png", caption: "中文说明".repeat(50) });
+  assert.ok(sampleBytes > fiveMb.byteLength + OUTBOUND_MEDIA_GROUP_ITEM_OVERHEAD_BYTES);
+  assert.ok(OUTBOUND_MEDIA_GROUP_BASE_OVERHEAD_BYTES >= 1024);
+  const plainCaptionBytes = estimateOutboundMediaGroupItemBytes({ data: Buffer.alloc(1), filename: "q.png", caption: "a".repeat(MAX_CAPTION_LENGTH) });
+  const escapedCaptionBytes = estimateOutboundMediaGroupItemBytes({ data: Buffer.alloc(1), filename: "q.png", caption: '"'.repeat(MAX_CAPTION_LENGTH) });
+  assert.equal(escapedCaptionBytes - plainCaptionBytes, MAX_CAPTION_LENGTH);
+
+  // JSON-escaped captions (1024 quotes) push 5 x (9 MiB - 1800 B) past the 45 MiB budget and force a split.
+  const nearNineMb = Buffer.alloc(9 * 1024 * 1024 - 1800, 0x64);
+  for (let i = 1; i <= 5; i++) writeFileSync(resolve(h.cwd, `esc${i}.png`), nearNineMb);
+  const quoteCaption = '"'.repeat(MAX_CAPTION_LENGTH);
+  await h.message("silent-hold");
+  await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text:
+    "Escaped captions\n" + [1, 2, 3, 4, 5].map(i => `[[send-file: esc${i}.png | ${quoteCaption}]]`).join("\n") } });
+  await finish(h);
+  await until(() => mediaCalls(h).length === 2 && h.ui.outputQueueStats().pending === 0 && h.ui.outputQueueStats().deliveries === 0);
+  assert.deepEqual(mediaCalls(h).map(c => c.method), ["sendMediaGroup", "sendPhoto"]);
+  assert.equal((mediaCalls(h)[0]!.payload.media as unknown[]).length, 4);
+  h.calls.length = 0;
+
+  // Raw bytes equal exactly 45 MiB (10+10+10+10+5), but multipart overhead + Chinese caption pushes the 5th photo into a second batch.
+  const zhCaption = "中文长配文测试".repeat(30);
+  await h.message("silent-hold");
+  await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text:
+    "Exact raw 45MiB\n" + [1, 2, 3, 4, 5].map(i => `[[send-file: exact${i}.png | ${zhCaption}]]`).join("\n") } });
+  await finish(h);
+  await until(() => mediaCalls(h).length === 2 && h.ui.outputQueueStats().pending === 0 && h.ui.outputQueueStats().deliveries === 0);
+
+  const exactCalls = mediaCalls(h);
+  assert.deepEqual(exactCalls.map(c => c.method), ["sendMediaGroup", "sendPhoto"]);
+  assert.deepEqual(
+    (exactCalls[0]!.payload.media as Array<{ media: InputFile }>).map(m => m.media.filename),
+    ["exact1.png", "exact2.png", "exact3.png", "exact4.png"],
+  );
+  assert.equal((exactCalls[1]!.payload.photo as InputFile).filename, "exact5.png");
+
+  // 6 x 9 MiB photos split into two full albums (4 + 2).
+  h.calls.length = 0;
+  await h.message("silent-hold");
+  await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text:
+    "Two albums\n" + [1, 2, 3, 4, 5, 6].map(i => `[[send-file: nine${i}.png]]`).join("\n") } });
+  await finish(h);
+  await until(() => mediaCalls(h).length === 2 && h.ui.outputQueueStats().pending === 0 && h.ui.outputQueueStats().deliveries === 0);
+
+  const albumCalls = mediaCalls(h);
+  assert.deepEqual(albumCalls.map(c => c.method), ["sendMediaGroup", "sendMediaGroup"]);
+  assert.deepEqual(
+    albumCalls.map(c => (c.payload.media as Array<{ media: InputFile }>).map(m => m.media.filename)),
+    [["nine1.png", "nine2.png", "nine3.png", "nine4.png"], ["nine5.png", "nine6.png"]],
+  );
+});
+
+test("bot media-group 400 falls back per-photo while 403 reports error and continues remaining files", async t => {
+  const h = mockTelegram(t);
+  for (const name of ["ok.png", "tall.png", "p3.png", "p4.png"]) writeFileSync(resolve(h.cwd, name), name);
+  writeFileSync(resolve(h.cwd, "after.txt"), "after");
+
+  let groupCalls = 0;
+  h.ui.bot.api.config.use(async (prev, method, payload, signal) => {
+    const record = payload as unknown as Record<string, unknown>;
+    if (method === "sendMediaGroup") {
+      groupCalls++;
+      if (groupCalls === 1) return { ok: false, error_code: 400, description: "PHOTO_INVALID_DIMENSIONS" } as Awaited<ReturnType<typeof prev>>;
+      return { ok: false, error_code: 403, description: "forbidden token=SECRET" } as Awaited<ReturnType<typeof prev>>;
+    }
+    if (method === "sendPhoto" && (record.photo as InputFile | undefined)?.filename === "tall.png") {
+      return { ok: false, error_code: 400, description: "PHOTO_INVALID_DIMENSIONS" } as Awaited<ReturnType<typeof prev>>;
+    }
+    return prev(method, payload, signal);
+  });
+
+  await h.message("silent-hold");
+  await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: [
+    "Fallback check",
+    "[[send-file: ok.png]]",
+    "[[send-file: tall.png]]",
+    "[[send-file: after.txt]]",
+    "[[send-file: p3.png]]",
+    "[[send-file: p4.png]]",
+  ].join("\n") } });
+  await finish(h);
+  await until(() => h.calls.some(c => c.method === "sendMessage" && String(c.payload.text).includes("p3.png, p4.png")));
+
+  assert.deepEqual(mediaCalls(h).map(c => c.method), [
+    "sendPhoto",     // ok.png from first album fallback
+    "sendDocument",  // tall.png from first album fallback (after sendPhoto 400)
+    "sendDocument",  // after.txt
+  ]);
+  assert.equal(groupCalls, 2);
+  assert.doesNotMatch(JSON.stringify(h.calls), /SECRET/);
+});
+
+test("media-group thread-not-found stops without falling back or sending remaining files", async t => {
+  const deleted = { error_code: 400, description: "Bad Request: message thread not found" };
+  const h = mockTelegram(t, {}, "phase2", {
+    api: async method => {
+      if (method === "sendMediaGroup") throw deleted;
+      return undefined;
+    },
+  });
+  writeFileSync(resolve(h.cwd, "a.png"), "a");
+  writeFileSync(resolve(h.cwd, "b.png"), "b");
+  writeFileSync(resolve(h.cwd, "c.txt"), "c");
+
+  await h.message("silent-hold", 1, "private", 10);
+  await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text:
+    "Topic album\n[[send-file: a.png]]\n[[send-file: b.png]]\n[[send-file: c.txt]]" } }, "1:10");
+  await h.client["request"]("test/finish", { sessionId: h.manager.snapshot("1:10").state.activeSessionId }).promise;
+  await until(() => !h.manager.snapshot("1:10").turn);
+  await until(() => h.calls.some(c => c.method === "sendMediaGroup")
+    && h.ui.outputQueueStats().pending === 0 && h.ui.outputQueueStats().deliveries === 0);
+
+  assert.deepEqual(mediaCalls(h).map(c => c.method), ["sendMediaGroup"]);
+  assert.equal(h.calls.some(c => c.method === "sendPhoto" || c.method === "sendDocument"), false);
+});
+
+test("cron strict delivery handles album 403, thread-not-found, and partial 400-fallback 403 without archiving history", async t => {
+  for (const scenario of ["album-403", "album-thread-not-found", "fallback-403"] as const) {
+    const h = mockTelegram(t, {}, "normal", {
+      api: async (method, record) => {
+        if (method === "sendMediaGroup") {
+          if (scenario === "album-403") throw { error_code: 403, description: "forbidden" };
+          if (scenario === "album-thread-not-found") throw { error_code: 400, description: "Bad Request: message thread not found" };
+          throw { error_code: 400, description: "PHOTO_INVALID_DIMENSIONS" };
+        }
+        if (scenario === "fallback-403" && method === "sendPhoto" && (record.photo as InputFile | undefined)?.filename === "b.png") {
+          throw { error_code: 403, description: "forbidden" };
+        }
+        return undefined;
+      },
+    });
+    for (const name of ["a.png", "b.png", "c.png"]) writeFileSync(resolve(h.cwd, name), name);
+    writeFileSync(resolve(h.cwd, "after.txt"), "after");
+    const job: CronJob = {
+      id: "album-job", name: "Album Job", prompt: "check", enabled: true, everyMinutes: 1,
+      mode: "full", heartbeat: false, timeoutSeconds: 300, chatId: 1, threadId: 22, cwd: h.cwd,
+    };
+    const outcome = await h.ui.deliverScheduledResult(job, {
+      status: "ok",
+      text: "Album report\n[[send-file: a.png]]\n[[send-file: b.png]]\n[[send-file: c.png]]\n[[send-file: after.txt]]",
+      cwd: h.cwd, sessionId: "isolated", durationMs: 1,
+    }, { source: "scheduled", signal: new AbortController().signal });
+
+    assert.equal(outcome, scenario === "album-thread-not-found" ? "topic_not_found" : "error");
+    assert.equal(existsSync(resolve(h.cwd, "history")), false);
+    if (scenario === "album-thread-not-found") {
+      assert.deepEqual(mediaCalls(h).map(c => c.method), ["sendMediaGroup"]);
+    } else if (scenario === "fallback-403") {
+      // a.png succeeds, b.png fails 403, c.png and after.txt still deliver, yet strictTopic marks cron delivery failed.
+      assert.deepEqual(mediaCalls(h).map(c => c.method), ["sendMediaGroup", "sendPhoto", "sendPhoto", "sendPhoto", "sendDocument"]);
+    }
+  }
+});
+
+test("topic deletion mid-album-fallback stops remaining photos and files", async t => {
+  const deleted = { error_code: 400, description: "Bad Request: message thread not found" };
+  let photoAttempts = 0;
+  const h = mockTelegram(t, {}, "phase2", {
+    api: async method => {
+      if (method === "sendMediaGroup") throw { error_code: 400, description: "PHOTO_INVALID_DIMENSIONS" };
+      if (method === "sendPhoto") {
+        photoAttempts++;
+        if (photoAttempts === 2) throw deleted;
+      }
+      return undefined;
+    },
+  });
+  for (const name of ["p1.png", "p2.png", "p3.png"]) writeFileSync(resolve(h.cwd, name), name);
+  writeFileSync(resolve(h.cwd, "tail.txt"), "tail");
+
+  await h.message("silent-hold", 1, "private", 15);
+  await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text:
+    "Mid fallback delete\n[[send-file: p1.png]]\n[[send-file: p2.png]]\n[[send-file: p3.png]]\n[[send-file: tail.txt]]" } }, "1:15");
+  await h.client["request"]("test/finish", { sessionId: h.manager.snapshot("1:15").state.activeSessionId }).promise;
+  await until(() => !h.manager.snapshot("1:15").turn);
+  await until(() => photoAttempts === 2 && h.ui.outputQueueStats().pending === 0 && h.ui.outputQueueStats().deliveries === 0);
+
+  assert.deepEqual(mediaCalls(h).map(c => c.method), ["sendMediaGroup", "sendPhoto", "sendPhoto"]);
+  assert.equal(h.calls.some(c => c.method === "sendDocument"), false);
 });
