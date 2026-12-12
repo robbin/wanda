@@ -20,7 +20,7 @@ export interface SkillFlight {
 
 export type TelegramBotConfig = Pick<Config, "token" | "allowedIds"> & Partial<Pick<Config,
   "knowledgeRoot" | "knowledgeInbox" | "agyBinary" | "claudeBinary" | "claudeModel" | "claudeEffort" | "codexBinary" | "codexModel" | "codexEffort" | "piBinary" | "piModel" | "piThinking" | "locale" |
-  "messageBatchMs" | "albumDebounceMs" | "historyArchiveEnabled" |
+  "messageBatchMs" | "albumDebounceMs" | "historyArchiveEnabled" | "replyFooterEnabled" |
   "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort">>;
 
 export interface TelegramUiHost {

@@ -70,7 +70,7 @@ export function registerBotCommands(deps: BotCommandsDeps) {
   };
 
   const buildMenuCommands = async (locale: Locale) => {
-    const base = commands(locale), seen = new Set(base.map(c => c.command));
+    const base = commands(locale), seen = new Set(["footer", ...base.map(c => c.command)]);
     const listing = await (services.listBotSkills ?? listBotSkills)(manager.memoryOptions());
     for (const skill of listing.skills) {
       if (skill.skipped || skill.name === SKILL_MANAGER_NAME || base.length >= 100) continue;
@@ -103,6 +103,14 @@ export function registerBotCommands(deps: BotCommandsDeps) {
   bot.command("help", safe(ctx => reply(ctx, help(manager.locale(key(ctx))))));
   cronUi.registerCommand();
   skillsUi.registerCommand();
+
+  bot.command("footer", safe(async ctx => {
+    const chatKey = key(ctx), arg = argument(ctx).toLowerCase();
+    if (arg && !["on", "off", "status"].includes(arg)) return reply(ctx, ct(ctx, "footerUsage"));
+    const enabled = arg === "status" ? manager.footerEnabled(chatKey) :
+      manager.setFooterEnabled(chatKey, arg ? arg === "on" : !manager.footerEnabled(chatKey));
+    return reply(ctx, ct(ctx, enabled ? "footerOn" : "footerOff") + "\n⏱ 4.2s · gemini-4-neon (medium) · 28%");
+  }));
 
   bot.command("memory", safe(async ctx => {
     // Read-only: do not flush pending input, acquire ACP sessions or invalidate recovery.

@@ -82,6 +82,7 @@ const envSchema = z.object({
     .pipe(z.number().int().refine(value => value === 0 || (value >= 3 && value <= 50))).default(6),
   CONTEXT_WARN_PERCENT: z.string().regex(/^\d+$/).transform(Number)
     .pipe(z.number().int().refine(value => value === 0 || (value >= 50 && value <= 95))).default(75),
+  REPLY_FOOTER_ENABLED: z.enum(["true", "false"]).default("false"),
   BOT_LOCALE: z.enum(["auto", "en", "zh"]).default("auto"),
   TELEGRAM_BOT_TOKEN: z.string().trim().min(1),
   TELEGRAM_ALLOWED_USER_IDS: z.string().trim().regex(/^[1-9]\d*(\s*,\s*[1-9]\d*)*$/),
@@ -192,6 +193,7 @@ export function sanitizeChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.P
 export interface Config extends CodexConfig, ClaudeConfig {
   codexServiceTier?: z.infer<typeof envSchema>["CODEX_SERVICE_TIER"];
   codexApprovalMode?: z.infer<typeof envSchema>["CODEX_APPROVAL_MODE"];
+  replyFooterEnabled?: boolean;
   toolLoopGuardEnabled?: boolean; bgTimeoutSeconds?: number;
   agentBackend?: AgentBackendKind; piBinary?: string; piModel?: string;
   piThinking?: "" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -252,6 +254,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
     startupTimeoutMs: e.STARTUP_TIMEOUT_MS, quietNoticeMs: e.QUIET_NOTICE_MS,
     stallRecoveryEnabled: e.STALL_RECOVERY_ENABLED === "true", stallTimeoutMs: e.STALL_TIMEOUT_SECONDS * 1000,
     stallMaxRetries: e.STALL_MAX_RETRIES,
+    replyFooterEnabled: e.REPLY_FOOTER_ENABLED === "true",
     toolLoopGuardEnabled: e.TOOL_LOOP_GUARD_ENABLED === "true", bgTimeoutSeconds: e.BG_TIMEOUT_SECONDS,
     reviewAutoEnabled: e.REVIEW_AUTO_ENABLED === "true",
     reviewAutoIntervalMinutes: e.REVIEW_AUTO_INTERVAL_MINUTES,

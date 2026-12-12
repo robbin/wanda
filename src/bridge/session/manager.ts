@@ -43,7 +43,7 @@ export type { PendingApproval } from "./interactions.js";
 export type { BackgroundTaskInfo, IsolatedTaskOptions, IsolatedTaskResult } from "./isolated-runner.js";
 export { MAX_TASK_QUEUE_SIZE, MAX_TASK_TEXT_CHARS, type AvailableCommand, type BridgeEvent, type InboundBatch, type QueuedTask } from "./types.js";
 const RESERVED_COMMANDS = new Set([
-  "help", "new", "cancel", "cwd", "status", "model", "effort", "mode", "sessions", "resume", "usage", "provider", "send", "commands", "topic", "memory", "history", "note", "skills", "cron", "review", "queue", "btw", "bg",
+  "help", "new", "cancel", "cwd", "status", "footer", "model", "effort", "mode", "sessions", "resume", "usage", "provider", "send", "commands", "topic", "memory", "history", "note", "skills", "cron", "review", "queue", "btw", "bg",
 ]);
 export { isExecutorRateLimit };
 export class SessionManager {
@@ -134,7 +134,7 @@ export class SessionManager {
   backendCapabilities() { return capabilitiesFor(this.subscriptionClient.capabilities); }
   permissionPolicy(): PermissionPolicy { return this.config.permissionPolicy ?? "relaxed"; }
   constructor(readonly subscriptionClient: CompatibleAgentBackend, private store: StateStore,
-    private config: Pick<Config, "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "wandaHome" | "sharedContextEnabled" | "rosterEnabled" | "locale" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "skillNudgeMinTools" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "permissionPolicy">> & RecoveryOptions & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number },
+    private config: Pick<Config, "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "wandaHome" | "sharedContextEnabled" | "rosterEnabled" | "locale" | "replyFooterEnabled" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "skillNudgeMinTools" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "permissionPolicy">> & RecoveryOptions & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number },
     private apiClientFactory?: () => CompatibleAgentBackend) {
     this.now = config.now ?? Date.now;
     this.lastIdleTick = this.now();
@@ -527,7 +527,7 @@ export class SessionManager {
         state = { defaultCwd: this.config.defaultCwd, updatedAt: new Date().toISOString() };
         const parentKey = parentChatKey(chatKey);
         const parent = parentKey ? this.runtimes.get(parentKey)?.state ?? this.store.get(parentKey) : undefined;
-        if (parent) for (const field of ["locale", "preferredModel", "preferredEffort", "preferredMode", "preferredModeBackend", "apiPreferredModel", "apiPreferredEffort"] as const) {
+        if (parent) for (const field of ["locale", "footerEnabled", "preferredModel", "preferredEffort", "preferredMode", "preferredModeBackend", "apiPreferredModel", "apiPreferredEffort"] as const) {
           // Copy only initial preferences, never session ownership or cwd.
           Object.assign(state, parent[field] !== undefined ? { [field]: parent[field] } : {});
         }
@@ -558,7 +558,7 @@ export class SessionManager {
         this.recovery.settled(chatKey, turn, outcome);
         if (r!.compactFlushPending?.turn === turn) r!.compactFlushPending.outcome = outcome;
         if (r!.archiveTurn) this.archive(chatKey, "assistant", outcome === "completed" ? "message" : "partial", extractOutboundFiles(extractSkillProposalDirectives(turnText(turn)).text).text, turn.sessionId, origin);
-        this.emit({ kind: "turn-end", chatKey, turn, outcome });
+        this.emit({ kind: "turn-end", chatKey, turn, outcome, origin });
         if (this.backendCapabilities().providerFallback && origin === "interactive" && this.provider === "subscription" && this.config.geminiFallbackApiKey &&
           turn.failureKind === "rate_limited" && !turn.loopAborted && !turn.canceling && !this.stopping) {
           const input = r!.turnInput;
@@ -723,6 +723,16 @@ export class SessionManager {
     const previous = r.state;
     r.state = { ...previous, locale: resolved };
     try { this.save(chatKey, r); } catch (error) { r.state = previous; throw error; }
+  }
+  footerEnabled(chatKey: string): boolean {
+    return this.runtime(chatKey).state.footerEnabled ?? this.config.replyFooterEnabled ?? false;
+  }
+  setFooterEnabled(chatKey: string, enabled: boolean): boolean {
+    const r = this.runtime(chatKey), previous = r.state;
+    if (previous.footerEnabled === enabled && this.store.get(chatKey)) return enabled;
+    r.state = { ...previous, footerEnabled: enabled };
+    try { this.save(chatKey, r); } catch (error) { r.state = previous; throw error; }
+    return enabled;
   }
   snapshot(chatKey: string) {
     const r = this.runtime(chatKey);

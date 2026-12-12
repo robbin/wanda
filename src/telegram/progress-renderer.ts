@@ -2,7 +2,7 @@ import { extractSkillProposalDirectives } from "../bridge/skills/proposals.js";
 import { log, redact, redactSecrets, redactStreamingSecrets } from "../logger.js";
 import { extractOutboundFiles, type OutboundFileRequest } from "../bridge/outbound-files.js";
 import { turnText, type ActiveTurn, type TurnOutcome } from "../bridge/session/turn-tracker.js";
-import { abortable, sendFormatted, splitText, renderTables, telegramError, telegramRetry } from "./formatter.js";
+import { abortable, sendFormatted, replyChunks, telegramError, telegramRetry, type FormattedChunk } from "./formatter.js";
 import { t, type Locale } from "../i18n.js";
 import { isThreadNotFoundError } from "./topics.js";
 import { DeletedTopicError } from "./ui-host.js";
@@ -106,7 +106,7 @@ export class ProgressRenderer {
   constructor(private port: ProgressPort, private turn: ActiveTurn, intervalMs = 1500,
     private language: Locale | (() => Locale) = "en", typingIntervalMs = 4000, private now: () => number = Date.now, shutdownSignal?: AbortSignal) {
     this.signal = shutdownSignal ? AbortSignal.any([shutdownSignal, this.abort.signal]) : this.abort.signal;
-    this.work = this.render(t(this.locale(), "processing"), false)
+    this.work = this.render(t(this.locale(), "processing"))
       .then(() => { this.sendTyping(); })
       .catch(error => this.handleError(error));
     this.timer = setInterval(() => this.flush(), intervalMs);
@@ -192,7 +192,7 @@ export class ProgressRenderer {
         }
         if (this.waitingForUser()) {
           if (deleted) { this.messageId = undefined; this.previous = ""; }
-          else await this.render(this.formatFlushText(this.turn), false, true);
+          else await this.render(this.formatFlushText(this.turn), true);
           return;
         }
         this.messageId = undefined;
@@ -200,11 +200,13 @@ export class ProgressRenderer {
       }
       if (this.terminated || this.ended) return;
       // Partial Markdown is deliberately rendered as plain text.
-      await this.render(this.formatFlushText(this.turn), false, true);
+      await this.render(this.formatFlushText(this.turn), true);
     }).catch(error => this.handleError(error)).finally(() => { this.flushing = false; });
   }
-  private async render(text: string, formatted: boolean, streaming = false): Promise<void> {
-    if (this.terminated || (text === this.previous && this.messageId !== undefined)) return;
+  private async render(text: string | FormattedChunk, streaming = false): Promise<void> {
+    const formatted = typeof text !== "string";
+    const plain = formatted ? text.plain : text;
+    if (this.terminated || (plain === this.previous && this.messageId !== undefined)) return;
     let skipped = false;
     const send = async (body: string, mode?: "HTML") => {
       if (this.terminated || (streaming && this.ended)) { skipped = true; return; }
@@ -231,9 +233,9 @@ export class ProgressRenderer {
     };
     if (formatted) await sendFormatted(text, send, undefined, this.signal);
     else await telegramRetry(() => send(text), undefined, this.signal);
-    if (!skipped) this.previous = text;
+    if (!skipped) this.previous = plain;
   }
-  finish(turn: ActiveTurn, outcome: TurnOutcome): Promise<void> {
+  finish(turn: ActiveTurn, outcome: TurnOutcome, footer?: string): Promise<void> {
     if (this.ended) return this.work;
     this.ended = true; this.turn = turn;
     if (this.timer) clearInterval(this.timer);
@@ -247,11 +249,12 @@ export class ProgressRenderer {
         outcome === "failed" && turn.failureKind === "rate_limited" ? "failedRateLimited" : outcome);
       const result = outbound ? (outbound.text.trim() ? outbound.text : outbound.requests.length
         ? t(locale, "outboundCompleted", { count: outbound.requests.length }) : status) : status + (text ? "\n\n" + text : "");
-      const chunks = splitText(renderTables(result));
+      const chunks = replyChunks(result, outcome === "completed" ? footer : undefined);
       const summary = () => t(locale, "progressSummary", {
         status, seconds: Math.max(0, Math.round((this.now() - turn.startedAt) / 1000)), chunks: chunks.length,
       });
-      if (chunks.length === 1 && chunks[0]!.length <= 3800) {
+      const single = chunks.length === 1 ? chunks[0] : undefined;
+      if (single && single.plain.length <= 3800 && (!footer || (single.html?.length ?? 0) <= 3800)) {
         const deliverAtBottom = async () => {
           const deleted = await this.tryDelete(this.messageId!);
           if (this.terminated) return;
@@ -265,21 +268,21 @@ export class ProgressRenderer {
           if (this.terminated) return;
           this.messageId = undefined;
           this.previous = "";
-          await sendFormatted(chunks[0]!, (body, mode) => this.port.send(body, mode, this.signal), undefined, this.signal);
+          await sendFormatted(single, (body, mode) => this.port.send(body, mode, this.signal), undefined, this.signal);
         };
         await this.runLocked(async () => {
           if (this.terminated) return;
           if (this.messageId !== undefined && this.port.isDisplaced?.()) {
             await deliverAtBottom();
           } else {
-            await this.render(chunks[0]!, true);
+            await this.render(single);
             if (!this.terminated && this.messageId !== undefined && this.port.isDisplaced?.()) {
               await deliverAtBottom();
             }
           }
         });
       } else {
-        await this.render(summary(), false);
+        await this.render(summary());
         for (const chunk of chunks) {
           if (this.terminated) return;
           await sendFormatted(chunk, (body, mode) => this.port.send(body, mode, this.signal), undefined, this.signal);

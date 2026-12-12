@@ -1,12 +1,28 @@
 import type { ContextUsage } from "../backend/types.js";
 import { t, type Locale } from "../i18n.js";
-import { openingFence, closingFence, markdownToHtml, type Fence } from "./markdown.js";
-export { renderTables } from "./markdown.js";
+import { redact } from "../logger.js";
+import { openingFence, closingFence, escapeHtml, markdownToHtml, renderTables, type Fence } from "./markdown.js";
+export { renderTables };
 export function formatContextUsage(usage: ContextUsage | undefined, locale: Locale = "en"): string {
   if (!usage) return t(locale, "contextUnknown");
   const tokens = (n: number) => n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
   const percent = (Math.min(usage.used / usage.size, Number.MAX_VALUE / 100) * 100).toFixed(1);
   return t(locale, "context", { used: tokens(usage.used), size: tokens(usage.size), percent });
+}
+export function formatReplyFooter(elapsedMs: number, metadata: { model?: string; effort?: string; contextUsage?: ContextUsage }, locale: Locale = "en"): string {
+  const seconds = Math.max(0, elapsedMs) / 1000;
+  const duration = seconds < 60 ? seconds.toFixed(1) + "s" : Math.floor(seconds / 60) + "m " + Math.floor(seconds % 60) + "s";
+  const parts = ["⏱ " + duration];
+  const label = (value?: string) => {
+    const clean = redact(value ?? "", locale).replace(/\s+/g, " ").trim();
+    // Bound untrusted backend labels after redaction, even if every character needs escaping.
+    return clean.length <= 200 ? clean : clean.slice(0, 199).replace(/[\uD800-\uDBFF]$/, "") + "…";
+  };
+  const model = label(metadata.model), effort = label(metadata.effort);
+  if (model) parts.push(effort ? model + " (" + effort + ")" : model);
+  const usage = metadata.contextUsage;
+  if (usage && usage.size > 0) parts.push(Math.round(usage.used / usage.size * 100) + "%");
+  return parts.join(" · ");
 }
 export const TELEGRAM_LIMIT = 4096;
 interface FenceEvent { index: number; open?: Fence }
@@ -162,15 +178,41 @@ export async function telegramRetry<T>(operation: () => Promise<T>, sleep?: (ms:
     }
   }
 }
-export async function sendFormatted<T>(text: string, send: (body: string, parseMode?: "HTML", signal?: AbortSignal) => Promise<T>,
-  sleep?: (ms: number) => Promise<void>, signal?: AbortSignal): Promise<T> {
+export interface FormattedChunk { plain: string; html?: string }
+function formatChunk(plain: string, limit = Infinity): FormattedChunk {
+  const html = toSafeHtml(plain);
   // Rule-only output must not become an empty Telegram message.
-  const html = toSafeHtml(text);
-  try { return await telegramRetry(() => send(html.trim() ? html : "—", "HTML", signal), sleep, signal); }
+  return html.length > limit ? { plain } : { plain, html: html.trim() ? html : "—" };
+}
+
+export function replyChunks(text: string, footer?: string): FormattedChunk[] {
+  // Bound both representations, including entity expansion and a possible plain-text retry.
+  const chunks = splitText(renderTables(text)).map(plain => formatChunk(plain, footer ? TELEGRAM_LIMIT : Infinity));
+  if (!footer) return chunks;
+  const last = chunks.at(-1), italic = "<i>" + escapeHtml(footer) + "</i>";
+  if (last?.html && last.html.length + 2 + italic.length <= TELEGRAM_LIMIT &&
+      last.plain.length + 2 + footer.length <= TELEGRAM_LIMIT) {
+    last.html += "\n\n" + italic;
+    last.plain += "\n\n" + footer;
+  } else if (italic.length <= TELEGRAM_LIMIT) {
+    chunks.push({ plain: footer, html: italic });
+  } else {
+    // Even backend-supplied labels can be arbitrarily long.
+    for (const plain of splitPlainText(footer)) chunks.push({ plain });
+  }
+  return chunks;
+}
+
+export async function sendFormatted<T>(text: string | FormattedChunk, send: (body: string, parseMode?: "HTML", signal?: AbortSignal) => Promise<T>,
+  sleep?: (ms: number) => Promise<void>, signal?: AbortSignal): Promise<T> {
+  const { plain, html } = typeof text === "string" ? formatChunk(text) : text;
+  const sendPlain = () => telegramRetry(() => send(plain, undefined, signal), sleep, signal);
+  if (!html) return sendPlain();
+  try { return await telegramRetry(() => send(html, "HTML", signal), sleep, signal); }
   catch (error) {
     const e = telegramError(error);
     if (e.error_code === 400 && /parse entities|entity|unsupported start tag/i.test(e.description ?? ""))
-      return telegramRetry(() => send(text, undefined, signal), sleep, signal);
+      return sendPlain();
     throw error;
   }
 }
