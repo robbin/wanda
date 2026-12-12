@@ -1,7 +1,10 @@
 import { InlineKeyboard, type Context } from "grammy";
 import { resolve } from "node:path";
 import { SkillProposalService, MAX_SKILL_PROPOSALS_PER_TURN, skillProposalHasUnsafeControl, type SkillProposal, type SkillProposalResult } from "../bridge/skills/proposals.js";
-import { formatSkillLedgerSummary, formatSkillLedgerDetails, formatSkillProposalDetails, formatSkillProposalSummary } from "../bridge/skills/proposal-format.js";
+import {
+  formatSkillLedgerButton, formatSkillLedgerDetails, formatSkillLedgerSummary,
+  formatSkillProposalButton, formatSkillProposalDetails, formatSkillProposalSummary,
+} from "../bridge/skills/proposal-format.js";
 import { auditBotSkills, formatSkillAuditReport } from "../bridge/skills/audit.js";
 import { readSkillUsage } from "../bridge/skills/usage.js";
 import { listBotSkills, readBotSkill, skillDescription } from "../bridge/skills/skills.js";
@@ -121,7 +124,7 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
       const actionable = p.status === "pending" && Date.parse(p.expiresAt) > Date.now() && !readOnly && !skillProposalHasUnsafeControl(p);
       // Store already validates and scans all material; show the ENTIRE proposal verbatim, split
       // across plain-text chunks without rewriting Markdown. The button binds only after all sends succeed.
-      const details = formatSkillProposalDetails(p, locale, { commandPrefix: "/skills", telegramHint: true, actionable });
+      const details = formatSkillProposalDetails(p, locale, { commandPrefix: "/skills", telegramHint: true, actionable, compact: true });
       prune();
       const token = skillActions.reserveToken();
       const keyboard = actionable ? new InlineKeyboard().text(t(locale, "skillProposalApproveButton"), "sp:a:" + token).text(t(locale, "reviewRejectButton"), "sp:r:" + token) : undefined;
@@ -149,13 +152,13 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
         const token = skillShowActions.reserveToken(reservedShow);
         reservedShow.add(token);
         pendingTokens.push({ token, proposalId: p.proposalId, digest: p.digest });
-        keyboard!.text(t(locale, "reviewShowButton", { number: index + 1 }), "sp:s:" + token);
-        if (index % 2 === 1 && index < shown.length - 1) keyboard!.row();
+        keyboard!.text(formatSkillProposalButton(p, index, locale), "sp:s:" + token);
+        if (index < shown.length - 1) keyboard!.row();
       });
       const text = [
         readOnly ? t(locale, "skillProposalReadOnly") : "",
         header,
-        ...shown.map((p, index) => formatSkillProposalSummary(p, index, locale)),
+        ...shown.map((p, index) => formatSkillProposalSummary(p, index, locale, { compact: true })),
         proposals.length > shown.length ? t(locale, "skillProposalsListTruncated", { count: proposals.length - shown.length }) : "",
         shown.length ? footer : "",
       ].filter(Boolean).join("\n\n");
@@ -262,12 +265,12 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
             const token = skillHistoryShowActions.reserveToken(reservedHist);
             reservedHist.add(token);
             pending.push({ token, entryId: entry.entryId });
-            keyboard!.text(t(locale, "reviewShowButton", { number: index + 1 }), "sh:s:" + token);
-            if (index % 2 === 1 && index < shown.length - 1) keyboard!.row();
+            keyboard!.text(formatSkillLedgerButton(entry, index, locale), "sh:s:" + token);
+            if (index < shown.length - 1) keyboard!.row();
           });
           const text = [result.readOnly ? t(locale, "skillLedgerReadOnly") : "",
             t(locale, shown.length ? "skillHistoryTitle" : "skillHistoryEmpty"),
-            ...shown.map((entry, index) => formatSkillLedgerSummary(entry, index, locale)),
+            ...shown.map((entry, index) => formatSkillLedgerSummary(entry, index, locale, { compact: true })),
             entries.length > 10 ? t(locale, "skillHistoryTruncated") : "", shown.length ? t(locale, "skillHistoryHint") : ""].filter(Boolean).join("\n\n");
           const messageId = await sendSkillChunks(flight, text, keyboard);
           if (messageId === undefined || !isFlightLive(flight)) return;
@@ -406,7 +409,7 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
       try {
         if (result.readOnly) log("skill_ledger_state_invalid");
         const actionable = !!entry.canRollback && !result.readOnly;
-        const details = formatSkillLedgerDetails(entry, locale, { commandPrefix: "/skills", telegramHint: true, actionable });
+        const details = formatSkillLedgerDetails(entry, locale, { commandPrefix: "/skills", telegramHint: true, actionable, compact: true });
         const decisionToken = skillHistoryActions.reserveToken();
         const keyboard = actionable ? new InlineKeyboard().text(t(locale, "skillRollbackButton"), "sh:r:" + decisionToken) : undefined;
         await ack(t(locale, "reviewOpened"));
@@ -430,8 +433,9 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
         const prefix = splitPlainText(redactSecrets(text), 4096 - receipt.length - 4)[0] ?? "";
         const updated = prefix + (prefix.length < text.length ? "…" : "") + "\n\n" + receipt;
         await host.editText(chatKey, action.messageId, updated, { reply_markup: { inline_keyboard: [] } });
-      } catch (error) { host.deliveryError(error); await host.reply(ctx, receipt); }
+      } catch (error) { host.deliveryError(error); }
       await ack(receipt.slice(0, 200));
+      await host.reply(ctx, receipt);
     })();
     if (data.startsWith("sh:")) return (async () => { await ack(host.ct(ctx, "skillLedgerExpired")); })();
     const skillShow = /^sp:s:([a-f0-9]{16})$/.exec(data);
