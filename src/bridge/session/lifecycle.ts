@@ -202,9 +202,7 @@ export class SessionLifecycle {
     if (!preserveBinding) this.host.clearMetadata(r);
     if (r.state.activeSessionId && wasLoaded) {
       // A missing close acknowledgement must not reset other topics on the shared transport.
-      try {
-        await this.host.client().closeSession(r.state.activeSessionId, { timeoutMs: this.host.config().cancelTimeoutMs, resetOnTimeout: false });
-      } catch { /* already closed is idempotent */ }
+      try { await this.host.client().closeSession(r.state.activeSessionId, { resetOnTimeout: false }); } catch { /* already closed is idempotent */ }
     }
     this.host.checkGeneration(chatKey, gen);
     if (preserveBinding) return; // Keep the original retryable binding until adoption commits.

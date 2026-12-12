@@ -109,6 +109,7 @@ for (const completion of ["timeout", "ok"] as const) test("hanging isolated clos
   await until(() => !h.manager.snapshot("1").turn); assert.equal(h.client["pending"].size, 0);
 });
 for (const command of ["new", "resume"]) test(`/${command} with a hanging session/close preserves another topic's live prompt`, async t => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
   const h = offline(t);
   await h.manager.ensureSession("1:10");
   const oldId = h.manager.snapshot("1:10").state.activeSessionId;
@@ -116,26 +117,28 @@ for (const command of ["new", "resume"]) test(`/${command} with a hanging sessio
   const sibling = h.manager.snapshot("1:20").turn!;
   const prompt = h.wire.sent.find(f => f.method === "session/prompt")!;
   h.wire.hang.add("session/close");
-  const disconnects: string[] = [];
-  h.client.onDisconnect(reason => disconnects.push(reason));
-  try {
-    if (command === "new") await h.manager.newSession("1:10");
-    else await h.manager.resumeSession("1:10", { sessionId: "saved", cwd: h.cwd });
-  } finally {
-    assert.deepEqual(disconnects, []);
-  }
+  const outcomes: string[] = [];
+  h.manager.onEvent(e => { if (e.kind === "turn-end" && e.chatKey === "1:20") outcomes.push(e.outcome); });
+  const switching = command === "new" ? h.manager.newSession("1:10")
+    : h.manager.resumeSession("1:10", { sessionId: "saved", cwd: h.cwd });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const close = h.wire.sent.find(f => f.method === "session/close")!;
+  assert.deepEqual(close.params, { sessionId: oldId });
+  t.mock.timers.tick(99); // Keep the wire's 100 ms control timeout, not the 20 ms cancel timeout.
+  assert.ok(h.client["pending"].has(close.id!));
+  t.mock.timers.tick(1);
+  await switching;
   const current = h.manager.snapshot("1:10");
   assert.ok(current.loaded);
   assert.notEqual(current.state.activeSessionId, oldId);
   if (command === "resume") assert.equal(current.state.activeSessionId, "saved");
-  const close = h.wire.sent.find(f => f.method === "session/close")!;
-  assert.deepEqual(close.params, { sessionId: oldId });
-  await until(() => !h.client["pending"].has(close.id!));
+  assert.ok(!h.client["pending"].has(close.id!));
   h.wire.reply(close, {}); // A late close acknowledgement cannot settle a different RPC.
   assert.equal(h.manager.snapshot("1:20").turn, sibling);
   assert.ok(h.client["pending"].has(prompt.id!));
   h.wire.reply(prompt, { stopReason: "end_turn" });
-  await until(() => !h.manager.snapshot("1:20").turn);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(outcomes, ["completed"]);
   assert.equal(h.client["pending"].size, 0);
 });
 test("external isolated cancellation unregisters pending prompt immediately", async t => {
