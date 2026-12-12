@@ -39,7 +39,7 @@ export function startHistoryMaintenance(options: HistoryOptions): () => Promise<
       // In source checkouts Worker does not inherit tsx's ESM resolver. Production loads plain compiled JS.
       const entry = import.meta.url.endsWith(".ts") ? new URL("data:text/javascript," + encodeURIComponent(
         `import { register } from ${JSON.stringify(import.meta.resolve("tsx/esm/api"))}; register(); await import(${JSON.stringify(import.meta.url)});`)) : new URL(import.meta.url);
-      const worker = new Worker(entry, { workerData: { wandaHistoryMaintenance: true, historyConnectionGuard, options } });
+      const worker = new Worker(entry, { execArgv: [], workerData: { wandaHistoryMaintenance: true, historyConnectionGuard, options } });
       worker.on("error", () => { /* Optional cache; never propagate native diagnostics to the bot. */ });
       const exited = new Promise<void>(done => worker.once("exit", () => done()));
       worker.unref();

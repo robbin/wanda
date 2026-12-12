@@ -30,12 +30,12 @@ function filter(scope: Scope) {
 }
 const newest = "ts_ms DESC, file DESC, offset DESC";
 const physical = "file DESC, offset DESC";
-export function* candidates(view: HistoryIndex, terms: string[], scope?: Scope, regex?: RegExp): Generator<HistoryRow & { score?: number }> {
+export function* candidates(view: HistoryIndex, terms: string[], scope?: Scope, regex?: RegExp, requireAll = true): Generator<HistoryRow & { score?: number }> {
   const { conditions, args } = filter(scope ?? { includeInternal: true });
   // SQLite lower() is ASCII-only. 'folded' uses the exact same JS lowercasing as the final check.
-  // OR is a superset of both passes; literal instr has no LIKE wildcard or FTS syntax.
+  // Filter strict matches before hydration. Callers retry with OR only after checking eligibility and redaction.
   if (terms.length && terms.length <= 16 && !terms.some(t => t.includes("\0"))) {
-    conditions.push("(" + terms.map(() => "instr(folded,?)>0").join(" OR ") + ")");
+    conditions.push("(" + terms.map(() => "instr(folded,?)>0").join(requireAll ? " AND " : " OR ") + ")");
     args.push(...terms);
   }
   const order = !scope ? physical : scope.sessionId ? newest : "is_scheduled, " + newest;
@@ -55,7 +55,7 @@ export function* candidates(view: HistoryIndex, terms: string[], scope?: Scope, 
     const fts = view.ranking;
     const sql = `WITH scores AS MATERIALIZED (SELECT rowid AS doc,bm25(${fts}) AS score FROM ${fts} WHERE ${fts} MATCH ?)
       SELECT m.*,s.score FROM ${view.messages} m LEFT JOIN scores s ON m.rowid=s.doc WHERE ${where}`;
-    for (const r of view.db.prepare(sql).iterate(scope.expression, ...args)) yield { ...decode(r), score: Number(r.score) };
+    for (const r of view.db.prepare(sql).iterate(scope.expression, ...args)) yield { ...decode(r), score: r.score == null ? undefined : Number(r.score) };
   } else {
     const sql = `SELECT * FROM ${view.messages} WHERE ${where} ORDER BY ${order}`;
     for (const r of view.db.prepare(sql).iterate(...args)) yield decode(r);

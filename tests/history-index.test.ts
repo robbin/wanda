@@ -12,6 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseHistoryArgs } from "../src/bridge/memory/history-cli.js";
 import { ftsExpression, readHistoryIndex, syncHistoryIndex, tokenizeForFts } from "../src/bridge/memory/history-index.js";
 import { startHistoryMaintenance } from "../src/bridge/memory/history-maintenance.js";
+import { candidates } from "../src/bridge/memory/history-index-query.js";
 import { queryHistory } from "../src/bridge/memory/history-query.js";
 import { appendHistoryChecked, scanHistory, searchHistory, type HistoryOptions } from "../src/bridge/memory/history.js";
 
@@ -72,6 +73,65 @@ function overflow(h: ReturnType<typeof fixture>) {
   for (let i = 0; i < 25; i++) fs.writeFileSync(resolve(h.dir, `${1980 + i}-01.jsonl`), "");
   assert.equal(scanHistory(h.options).budgetReached, true);
 }
+
+test("strict SQL hydrates only the rare row; both searches relax only after zero valid hits", t => {
+  const h = fixture(t), rare = "wanda 独家稀缺针眼";
+  fs.writeFileSync(h.file, v2("oldest", "WANDA 独家稀缺针眼 OpenAI") +
+    Array.from({ length: 64 }, (_, i) => v2("common-" + i, "Wanda ordinary")).join(""));
+  overflow(h);
+  assert.ok(syncHistoryIndex(h.options));
+  assert.deepEqual(readHistoryIndex(h.options, view => [...candidates(view, rare.split(" "))].map(r => r.anchor)), ["oldest"]);
+  assert.deepEqual(readHistoryIndex(h.options, view =>
+    [...candidates(view, ["ai"], { expression: ftsExpression("ai") })].map(r => r.score), undefined, true), [undefined]);
+
+  const check = (query: string, relaxed: boolean) => {
+    for (const sort of ["recent", "relevance"]) {
+      const r = queryHistory(h.options, { query, sort });
+      assert.ok(r.kind === "ok" && !r.budgetReached);
+      assert.equal(r.relaxed, relaxed || undefined);
+      assert.equal(r.hasMore, relaxed);
+      assert.equal(r.messages!.length, relaxed ? 8 : 1);
+      assert.equal(r.messages![0]!.anchor, "oldest");
+    }
+    const telegram = searchHistory(h.options, query);
+    assert.ok(telegram.kind === "ok" && !telegram.budgetReached);
+    assert.equal(telegram.relaxed, relaxed || undefined);
+    assert.equal(telegram.hasMore, relaxed);
+    assert.deepEqual(telegram.matches.map(m => m.id), relaxed
+      ? ["oldest", ...Array.from({ length: 7 }, (_, i) => "common-" + (63 - i))]
+      : ["oldest"]);
+  };
+  check(rare, false);
+  check(rare + " absent", true);
+});
+
+test("a strict candidate reduced to a partial hit by local redaction is returned only once", t => {
+  const h = fixture(t), query = "wanda maskedAfterIndexing";
+  fs.writeFileSync(h.file, v2("old", query) + v2("new", "wanda"));
+  assert.ok(syncHistoryIndex(h.options));
+  registerSecret("maskedAfterIndexing");
+  for (const sort of ["recent", "relevance"]) {
+    const r = queryHistory(h.options, { query, sort });
+    assert.ok(r.kind === "ok" && r.relaxed && !r.hasMore);
+    assert.deepEqual(r.messages!.map(m => m.anchor).sort(), ["new", "old"]);
+    assert.doesNotMatch(JSON.stringify(r), /maskedAfterIndexing/);
+  }
+  const telegram = searchHistory(h.options, query);
+  assert.ok(telegram.kind === "ok" && telegram.relaxed && !telegram.hasMore);
+  assert.deepEqual(telegram.matches.map(m => m.id), ["new", "old"]);
+});
+
+test("ineligible strict SQL hit does not suppress relaxed search, including an unsynced tail", t => {
+  const h = fixture(t);
+  fs.writeFileSync(h.file, v2("excluded", "common special", { sessionId: "x".repeat(257) }));
+  assert.ok(syncHistoryIndex(h.options));
+  fs.appendFileSync(h.file, v2("tail", "common"));
+  for (const sort of ["recent", "relevance"]) {
+    const r = queryHistory(h.options, { query: "common special", sort });
+    assert.ok(r.kind === "ok" && r.relaxed && !r.hasMore);
+    assert.deepEqual(r.messages!.map(m => m.anchor), ["tail"]);
+  }
+});
 
 test("differential: exact, relaxed, regex, groups, ownership, barriers and Telegram physical neighbors", t => {
   const h = fixture(t);

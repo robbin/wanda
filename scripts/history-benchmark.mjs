@@ -11,6 +11,7 @@ import { syncHistoryIndex } from "../src/bridge/memory/history-index.ts";
 import { queryHistory } from "../src/bridge/memory/history-query.ts";
 
 const keyword = { query: "Wanda 历史" }, miss = { query: "/never_seen_314159/" };
+const rare = { query: "wanda 独家稀缺针眼" };
 const options = root => ({ defaultCwd: resolve(root, "brain"), stateFile: resolve(root, "state.json"), allowedRoots: [root] });
 function measure(run, n = 1) {
   const samples = [];
@@ -38,7 +39,7 @@ if (process.argv[2] === "--cold") {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const record = i => JSON.stringify({ v: 2, id: `event-${i}`, kind: "message", chatKey: "benchmark", sessionId: `session-${i % 100}`,
       role: i % 2 ? "assistant" : "user", origin: i % 11 ? "interactive" : "scheduled", ts: new Date(Date.UTC(2026, 4, 1) + i * 1000).toISOString(),
-      text: `Message ${i}: ${i % 20 ? "Notes on design and memory" : "Wanda 历史"}. 中文对话记录，索引与缓存。東京の駅を探す。한국어 검색. Straße café 🚀 OpenAI a.b. Review the project and verify the next steps.`,
+      text: `Wanda ${i}: ${i % 20 ? "Notes on design and memory" : "历史"}${i === 0 ? " 独家稀缺针眼" : ""}. 中文对话记录，索引与缓存。東京の駅を探す。한국어 검색. Straße café 🚀 OpenAI a.b. Review the project and verify the next steps.`,
     }) + "\n";
     const fd = fs.openSync(file, "wx", 0o600);
     try { for (let i = 0; i < count; i++) fs.writeSync(fd, record(i)); } finally { fs.closeSync(fd); }
@@ -49,6 +50,9 @@ if (process.argv[2] === "--cold") {
     report.scanOnlyMs = measure(() => assert.equal(scanHistory(o).rows.length, count), n);
     const expected = search(root, keyword);
     report.scanKeywordMs = run(keyword);
+    const expectedRare = search(root, rare);
+    assert.deepEqual(expectedRare.messages.map(m => m.anchor), ["event-0"]);
+    report.scanMultiTermRareMs = run(rare);
     report.scanRegexMissMs = run(miss);
     report.buildMs = measure(() => assert.ok(syncHistoryIndex(o)));
     const cache = resolve(root, "cache/history");
@@ -57,6 +61,9 @@ if (process.argv[2] === "--cold") {
     assert.deepEqual(search(root, keyword), expected);
     report.indexKeywordMs = run(keyword);
     report.indexRelevanceMs = run({ ...keyword, sort: "relevance" });
+    assert.deepEqual(search(root, rare), expectedRare);
+    report.indexMultiTermRareMs = run(rare);
+    report.indexMultiTermRareRelevanceMs = run({ ...rare, sort: "relevance" });
     report.indexRegexMissMs = run(miss);
     report.indexSessionsMs = run({});
     report.indexScrollMs = run({ sessionId: "session-0", anchor: "event-0" });

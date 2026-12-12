@@ -139,22 +139,26 @@ export function queryHistory(options: HistoryOptions, input: unknown): HistoryQu
         if (bucket.length > limit + 1) bucket.pop();
       };
       const withinBudget = regexBudget();
-      for (const row of view ? candidates(view, terms, scope, regex) : scan!.rows) {
-        if (!row || (q.sessionId && row.sessionId !== q.sessionId)) continue;
-        if (!view && regex && !withinBudget(row.text)) { base.budgetReached = true; break; }
-        const text = view ? redactSecrets(row.text) : row.text;
-        const lower = regex ? "" : text.toLowerCase();
-        const matched = terms.filter(term => lower.includes(term));
-        const at = regex ? regex.exec(text)?.index ?? -1 : matched.length === terms.length ? lower.indexOf(terms[0]!) :
-          matched.length ? Math.min(...matched.map(term => lower.indexOf(term))) : -1;
-        if (at < 0 || !eligible(row)) continue;
-        const hit = { row, at, matched: matched.length };
-        if (matched.length === terms.length) {
-          keep(strict, hit);
-          // Indexed stream already visits the entire ordinary bucket before scheduled.
-          if (view && !ranked && strict.length > limit) break;
-        } else if (!strict.length) keep(partial, hit);
-      }
+      const collect = (requireAll: boolean) => {
+        for (const row of view ? candidates(view, terms, scope, regex, requireAll) : scan!.rows) {
+          if (!row || (q.sessionId && row.sessionId !== q.sessionId)) continue;
+          if (!view && regex && !withinBudget(row.text)) { base.budgetReached = true; break; }
+          const text = view ? redactSecrets(row.text) : row.text;
+          const lower = regex ? "" : text.toLowerCase();
+          const matched = terms.filter(term => lower.includes(term));
+          const at = regex ? regex.exec(text)?.index ?? -1 : matched.length === terms.length ? lower.indexOf(terms[0]!) :
+            matched.length ? Math.min(...matched.map(term => lower.indexOf(term))) : -1;
+          if (at < 0 || !eligible(row)) continue;
+          const hit = { row, at, matched: matched.length };
+          if (matched.length === terms.length) {
+            keep(strict, hit);
+            // Indexed stream already visits the entire ordinary bucket before scheduled.
+            if (view && !ranked && strict.length > limit) break;
+          } else if ((!view || !requireAll) && !strict.length) keep(partial, hit);
+        }
+      };
+      collect(true);
+      if (view && terms.length >= 2 && !strict.length) collect(false);
       if (view?.budgetReached) base.budgetReached = true;
       const hits = strict.length ? strict : partial;
       return { ...base, mode: "search" as const, ...(!strict.length && hits.length ? { relaxed: true } : {}),

@@ -413,34 +413,38 @@ export function searchHistory(options: HistoryOptions, rawQuery: string): Histor
     type Match = { row: Row; index: number; at: number; matched: number };
     const strict: Match[] = [], partial: Match[] = [];
     const withinBudget = regexBudget();
-    let index = -1;
-    for (const row of view ? candidates(view, terms, undefined, query.regex) : scan!.rows) {
-      index++;
-      if (!row) continue;
-      if (!view && query.regex && !withinBudget(row.text)) { result.budgetReached = true; break; }
-      const text = view ? redactSecrets(row.text) : row.text;
-      let at = -1, matched = 0;
-      if (query.regex) at = query.regex.exec(text)?.index ?? -1;
-      else {
-        const lower = text.toLowerCase();
-        for (const term of terms) {
-          const pos = lower.indexOf(term);
-          if (pos < 0) continue;
-          matched++;
-          if (at < 0 || pos < at) at = pos;
+    const collect = (requireAll: boolean) => {
+      let index = -1;
+      for (const row of view ? candidates(view, terms, undefined, query.regex, requireAll) : scan!.rows) {
+        index++;
+        if (!row) continue;
+        if (!view && query.regex && !withinBudget(row.text)) { result.budgetReached = true; break; }
+        const text = view ? redactSecrets(row.text) : row.text;
+        let at = -1, matched = 0;
+        if (query.regex) at = query.regex.exec(text)?.index ?? -1;
+        else {
+          const lower = text.toLowerCase();
+          for (const term of terms) {
+            const pos = lower.indexOf(term);
+            if (pos < 0) continue;
+            matched++;
+            if (at < 0 || pos < at) at = pos;
+          }
+        }
+        if (at < 0) continue;
+        const hit = { row, index, at, matched };
+        if (matched === terms.length) {
+          strict.push(hit);
+          if (strict.length > MAX_HISTORY_MATCHES) break;
+        } else if ((!view || !requireAll) && !strict.length) {
+          partial.push(hit);
+          partial.sort((a, b) => b.matched - a.matched || a.index - b.index);
+          if (partial.length > MAX_HISTORY_MATCHES + 1) partial.pop();
         }
       }
-      if (at < 0) continue;
-      const hit = { row, index, at, matched };
-      if (matched === terms.length) {
-        strict.push(hit);
-        if (strict.length > MAX_HISTORY_MATCHES) break;
-      } else if (!strict.length) {
-        partial.push(hit);
-        partial.sort((a, b) => b.matched - a.matched || a.index - b.index);
-        if (partial.length > MAX_HISTORY_MATCHES + 1) partial.pop();
-      }
-    }
+    };
+    collect(true);
+    if (view && terms.length >= 2 && !strict.length) collect(false);
     const hits = strict.length ? strict : partial;
     if (view?.budgetReached) result.budgetReached = true;
     if (!strict.length && partial.length) result.relaxed = true;
