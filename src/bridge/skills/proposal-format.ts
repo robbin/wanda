@@ -106,8 +106,34 @@ function supportingSummary(proposal: SkillProposal, locale: Locale): string {
     modeLabel(f.action === "delete" ? f.baseExecutable : f.executable, locale) + warningText(fileWarnings(f), locale)).join("");
 }
 
-export function formatSkillProposalSummary(proposal: SkillProposal, index: number, locale: Locale): string {
+function formatLocalTimestamp(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return escapeUnsafeDisplayText(iso);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+function formatSkillButtonLabel(index: number, actionLabel: string, name: string, maxChars = 32): string {
+  const raw = `${index + 1}. ${actionLabel} ${escapeUnsafeDisplayText(name).replace(/\s+/gu, " ").trim()}`;
+  const chars = Array.from(raw);
+  return chars.length > maxChars ? chars.slice(0, maxChars - 1).join("") + "…" : raw;
+}
+export function formatSkillProposalButton(proposal: SkillProposal, index: number, locale: Locale): string {
+  return formatSkillButtonLabel(index, shortActionLabels[locale][proposal.action], proposal.name);
+}
+export function formatSkillLedgerButton(entry: SkillLedgerEntryView, index: number, locale: Locale): string {
+  return formatSkillButtonLabel(index, shortLedgerKindLabels[locale][entry.kind], entry.name);
+}
+
+export function formatSkillProposalSummary(
+  proposal: SkillProposal,
+  index: number,
+  locale: Locale,
+  options: { compact?: boolean } = {},
+): string {
   const badge = shortActionLabels[locale][proposal.action];
+  if (options.compact) {
+    return `${index + 1}. [${badge}] ${proposal.name}\n${compactLedgerText(proposal.rationale, 140)}${supportingSummary(proposal, locale)}${regressionText(proposal, locale)}`;
+  }
   const shortId = proposal.proposalId.slice(0, 8);
   return `${index + 1}. [${badge}] ${proposal.name} · #${shortId}\n${escapeUnsafeDisplayText(proposal.rationale)}${supportingSummary(proposal, locale)}${regressionText(proposal, locale)}`;
 }
@@ -115,9 +141,10 @@ export function formatSkillProposalSummary(proposal: SkillProposal, index: numbe
 export function formatSkillProposalDetails(
   proposal: SkillProposal,
   locale: Locale,
-  options: { commandPrefix?: string; telegramHint?: boolean; actionable?: boolean } = {},
+  options: { commandPrefix?: string; telegramHint?: boolean; actionable?: boolean; compact?: boolean } = {},
 ): string {
   const commandPrefix = options.commandPrefix ?? "/skills";
+  const compact = options.compact === true;
   const unsafe = proposalHasUnsafe(proposal);
   const actionable = (options.actionable ?? proposal.status === "pending") && !unsafe;
   const telegramHint = (options.telegramHint ?? commandPrefix === "/skills") && actionable;
@@ -134,8 +161,10 @@ export function formatSkillProposalDetails(
   }
 
   if (locale === "zh") {
-    sections.push(`技能变更提案 · ${status}\n技能：${proposal.name}\n类型：${action}（${proposal.action}）`);
-    sections.push(`理由：\n${escapeUnsafeDisplayText(proposal.rationale)}`);
+    sections.push(compact
+      ? `技能提案 · ${action}：${proposal.name}（${status}）`
+      : `技能变更提案 · ${status}\n技能：${proposal.name}\n类型：${action}（${proposal.action}）`);
+    sections.push(`${compact ? "原因" : "理由"}：\n${escapeUnsafeDisplayText(proposal.rationale)}`);
     if (proposal.action === "create" && proposal.content !== undefined) {
       sections.push(`拟写入 SKILL.md（${Buffer.byteLength(proposal.content, "utf8")} 字节）：\n${escapeUnsafeDisplayText(proposal.content)}`);
     } else if (proposal.action === "update") {
@@ -145,21 +174,27 @@ export function formatSkillProposalDetails(
       sections.push(`拟删除目标：.agents/skills/${proposal.name}/SKILL.md` +
         (proposal.previousPreview ? `\n完整原内容：\n${escapeUnsafeDisplayText(proposal.previousPreview)}` : ""));
     }
-    const auditHeader = telegramHint
-      ? "核对信息（一般直接点下方按钮即可，无需复制）："
-      : "核对信息：";
-    const auditLines = [
-      auditHeader,
-      `提案 ID：${proposal.proposalId}`,
-      `基准文件：${proposal.baseSkillHash}`,
-      `完整摘要（SHA-256）：${proposal.digest}`,
-      `创建时间：${proposal.createdAt}`,
-      `过期时间：${proposal.expiresAt}`,
-    ];
-    if (actionable) auditLines.push(`手动批准：${commandPrefix} approve ${proposal.proposalId} ${proposal.digest}`);
-    sections.push(auditLines.join("\n"));
+    if (compact) {
+      sections.push(`提案编号：${proposal.proposalId.slice(0, 8)} · 有效期至 ${formatLocalTimestamp(proposal.expiresAt)}`);
+    } else {
+      const auditHeader = telegramHint
+        ? "核对信息（一般直接点下方按钮即可，无需复制）："
+        : "核对信息：";
+      const auditLines = [
+        auditHeader,
+        `提案 ID：${proposal.proposalId}`,
+        `基准文件：${proposal.baseSkillHash}`,
+        `完整摘要（SHA-256）：${proposal.digest}`,
+        `创建时间：${proposal.createdAt}`,
+        `过期时间：${proposal.expiresAt}`,
+      ];
+      if (actionable) auditLines.push(`手动批准：${commandPrefix} approve ${proposal.proposalId} ${proposal.digest}`);
+      sections.push(auditLines.join("\n"));
+    }
   } else {
-    sections.push(`Skill proposal · ${status}\nSkill: ${proposal.name}\nAction: ${action} (${proposal.action})`);
+    sections.push(compact
+      ? `Skill proposal · ${action}: ${proposal.name} (${status})`
+      : `Skill proposal · ${status}\nSkill: ${proposal.name}\nAction: ${action} (${proposal.action})`);
     sections.push(`Rationale:\n${escapeUnsafeDisplayText(proposal.rationale)}`);
     if (proposal.action === "create" && proposal.content !== undefined) {
       sections.push(`Proposed SKILL.md (${Buffer.byteLength(proposal.content, "utf8")} bytes):\n${escapeUnsafeDisplayText(proposal.content)}`);
@@ -170,19 +205,23 @@ export function formatSkillProposalDetails(
       sections.push(`Target to delete: .agents/skills/${proposal.name}/SKILL.md` +
         (proposal.previousPreview ? `\nComplete previous content:\n${escapeUnsafeDisplayText(proposal.previousPreview)}` : ""));
     }
-    const auditHeader = telegramHint
-      ? "Verification details (usually just tap a button below; no need to copy):"
-      : "Verification details:";
-    const auditLines = [
-      auditHeader,
-      `Proposal ID: ${proposal.proposalId}`,
-      `Base skill: ${proposal.baseSkillHash}`,
-      `Complete digest (SHA-256): ${proposal.digest}`,
-      `Created: ${proposal.createdAt}`,
-      `Expires: ${proposal.expiresAt}`,
-    ];
-    if (actionable) auditLines.push(`Manual approval: ${commandPrefix} approve ${proposal.proposalId} ${proposal.digest}`);
-    sections.push(auditLines.join("\n"));
+    if (compact) {
+      sections.push(`Proposal #${proposal.proposalId.slice(0, 8)} · expires ${formatLocalTimestamp(proposal.expiresAt)}`);
+    } else {
+      const auditHeader = telegramHint
+        ? "Verification details (usually just tap a button below; no need to copy):"
+        : "Verification details:";
+      const auditLines = [
+        auditHeader,
+        `Proposal ID: ${proposal.proposalId}`,
+        `Base skill: ${proposal.baseSkillHash}`,
+        `Complete digest (SHA-256): ${proposal.digest}`,
+        `Created: ${proposal.createdAt}`,
+        `Expires: ${proposal.expiresAt}`,
+      ];
+      if (actionable) auditLines.push(`Manual approval: ${commandPrefix} approve ${proposal.proposalId} ${proposal.digest}`);
+      sections.push(auditLines.join("\n"));
+    }
   }
 
   for (const f of proposal.files ?? []) {
@@ -235,23 +274,37 @@ function rollbackEffectText(entry: SkillLedgerEntryView, locale: Locale): string
     : `Restore .agents/skills/${entry.name}/SKILL.md to the previous version`;
 }
 
-export function formatSkillLedgerSummary(entry: SkillLedgerEntryView, index: number, locale: Locale): string {
+export function formatSkillLedgerSummary(
+  entry: SkillLedgerEntryView,
+  index: number,
+  locale: Locale,
+  options: { compact?: boolean } = {},
+): string {
   const badge = shortLedgerKindLabels[locale][entry.kind];
-  const shortId = entry.entryId.slice(0, 8);
   const rollbackTag = entry.canRollback === undefined
     ? ""
     : locale === "zh"
       ? ` · ${entry.canRollback ? "可回滚" : "不可回滚"}`
       : ` · ${entry.canRollback ? "rollbackable" : "not rollbackable"}`;
+  if (options.compact) {
+    const fileLines = (entry.files ?? []).map(f => {
+      const action = f.beforeHash === "missing" ? shortActionLabels[locale].create
+        : f.afterHash === "missing" ? shortActionLabels[locale].delete : shortActionLabels[locale].update;
+      return `\n- ${action} ${escapeUnsafeDisplayText(f.path)}${warningText(entry.fileWarnings?.find(w => w.path === f.path)?.warnings ?? [], locale)}`;
+    }).join("");
+    return `${index + 1}. [${badge}] ${entry.name} · ${formatLocalTimestamp(entry.recordedAt)}${rollbackTag}\n${compactLedgerText(entry.rationale, 100)}${fileLines}`;
+  }
+  const shortId = entry.entryId.slice(0, 8);
   return `${index + 1}. [${badge}] ${entry.name} · #${shortId} · ${entry.recordedAt}${rollbackTag}\n${compactLedgerText(entry.rationale)}` + (entry.files ?? []).map(f => "\n- " + escapeUnsafeDisplayText(f.path) + ": " + f.beforeHash + modeLabel(f.beforeExecutable, locale) + " → " + f.afterHash + modeLabel(f.afterExecutable, locale) + warningText(entry.fileWarnings?.find(w => w.path === f.path)?.warnings ?? [], locale)).join("");
 }
 
 export function formatSkillLedgerDetails(
   entry: SkillLedgerEntryView,
   locale: Locale,
-  options: { commandPrefix?: string; telegramHint?: boolean; actionable?: boolean } = {},
+  options: { commandPrefix?: string; telegramHint?: boolean; actionable?: boolean; compact?: boolean } = {},
 ): string {
   const commandPrefix = options.commandPrefix ?? "/skills";
+  const compact = options.compact === true;
   const unsafe = ledgerEntryHasUnsafe(entry);
   const actionable = (options.actionable ?? (entry.canRollback ?? false)) && !unsafe;
   const telegramHint = (options.telegramHint ?? commandPrefix === "/skills") && actionable;
@@ -268,12 +321,19 @@ export function formatSkillLedgerDetails(
   }
 
   if (locale === "zh") {
-    const rollbackStatus = entry.canRollback === undefined
-      ? ""
-      : `\n回滚状态：${entry.canRollback ? "可回滚（当前磁盘内容匹配）" : "不可回滚（磁盘已变更或处于只读状态）"}`;
-    sections.push(`技能变更记录\n技能：${entry.name}\n类型：${kindLabel}（${entry.kind}）\n记录时间：${entry.recordedAt}${rollbackStatus}`);
-    sections.push(`理由：\n${escapeUnsafeDisplayText(entry.rationale)}`);
-    sections.push(`回滚将执行：\n${rollbackEffect}`);
+    if (compact) {
+      const statusSuffix = entry.canRollback === undefined ? "" : `（${entry.canRollback ? "可回滚" : "不可回滚"}）`;
+      sections.push(`${kindLabel} · ${entry.name}${statusSuffix}\n时间：${formatLocalTimestamp(entry.recordedAt)}`);
+      sections.push(`原因：\n${escapeUnsafeDisplayText(entry.rationale)}`);
+      sections.push(`点回滚将执行：\n${rollbackEffect}`);
+    } else {
+      const rollbackStatus = entry.canRollback === undefined
+        ? ""
+        : `\n回滚状态：${entry.canRollback ? "可回滚（当前磁盘内容匹配）" : "不可回滚（磁盘已变更或处于只读状态）"}`;
+      sections.push(`技能变更记录\n技能：${entry.name}\n类型：${kindLabel}（${entry.kind}）\n记录时间：${entry.recordedAt}${rollbackStatus}`);
+      sections.push(`理由：\n${escapeUnsafeDisplayText(entry.rationale)}`);
+      sections.push(`回滚将执行：\n${rollbackEffect}`);
+    }
     if (entry.diffSummary) {
       sections.push(`变更对比：\n${escapeUnsafeDisplayText(entry.diffSummary)}`);
     } else if (entry.beforeHash === "missing" && entry.afterPreview !== undefined) {
@@ -281,27 +341,38 @@ export function formatSkillLedgerDetails(
     } else if (entry.afterHash === "missing" && entry.beforePreview !== undefined) {
       sections.push(`变更前 SKILL.md（${Buffer.byteLength(entry.beforePreview, "utf8")} 字节）：\n${escapeUnsafeDisplayText(entry.beforePreview)}`);
     }
-    const auditHeader = telegramHint
-      ? "核对信息（一般直接点下方按钮即可，无需复制）："
-      : "核对信息：";
-    const auditLines = [
-      auditHeader,
-      `记录 ID：${entry.entryId}`,
-      `来源 ID：${entry.sourceId}`,
-      `变更前哈希：${entry.beforeHash}`,
-      `变更后哈希：${entry.afterHash}`,
-      `完整摘要（SHA-256）：${entry.digest}`,
-      `记录时间：${entry.recordedAt}`,
-    ];
-    if (actionable) auditLines.push(`手动回滚：${commandPrefix} rollback ${entry.entryId} ${entry.digest}`);
-    sections.push(auditLines.join("\n"));
+    if (compact) {
+      sections.push(`记录编号：${entry.entryId.slice(0, 8)}（完整审计信息请用 wanda skills history 查看）`);
+    } else {
+      const auditHeader = telegramHint
+        ? "核对信息（一般直接点下方按钮即可，无需复制）："
+        : "核对信息：";
+      const auditLines = [
+        auditHeader,
+        `记录 ID：${entry.entryId}`,
+        `来源 ID：${entry.sourceId}`,
+        `变更前哈希：${entry.beforeHash}`,
+        `变更后哈希：${entry.afterHash}`,
+        `完整摘要（SHA-256）：${entry.digest}`,
+        `记录时间：${entry.recordedAt}`,
+      ];
+      if (actionable) auditLines.push(`手动回滚：${commandPrefix} rollback ${entry.entryId} ${entry.digest}`);
+      sections.push(auditLines.join("\n"));
+    }
   } else {
-    const rollbackStatus = entry.canRollback === undefined
-      ? ""
-      : `\nRollback status: ${entry.canRollback ? "Rollbackable (disk matches)" : "Not rollbackable (disk changed or read-only)"}`;
-    sections.push(`Skill change history\nSkill: ${entry.name}\nAction: ${kindLabel} (${entry.kind})\nRecorded: ${entry.recordedAt}${rollbackStatus}`);
-    sections.push(`Rationale:\n${escapeUnsafeDisplayText(entry.rationale)}`);
-    sections.push(`Rollback effect:\n${rollbackEffect}`);
+    if (compact) {
+      const statusSuffix = entry.canRollback === undefined ? "" : ` (${entry.canRollback ? "rollbackable" : "not rollbackable"})`;
+      sections.push(`${kindLabel} · ${entry.name}${statusSuffix}\nTime: ${formatLocalTimestamp(entry.recordedAt)}`);
+      sections.push(`Rationale:\n${escapeUnsafeDisplayText(entry.rationale)}`);
+      sections.push(`Rollback will:\n${rollbackEffect}`);
+    } else {
+      const rollbackStatus = entry.canRollback === undefined
+        ? ""
+        : `\nRollback status: ${entry.canRollback ? "Rollbackable (disk matches)" : "Not rollbackable (disk changed or read-only)"}`;
+      sections.push(`Skill change history\nSkill: ${entry.name}\nAction: ${kindLabel} (${entry.kind})\nRecorded: ${entry.recordedAt}${rollbackStatus}`);
+      sections.push(`Rationale:\n${escapeUnsafeDisplayText(entry.rationale)}`);
+      sections.push(`Rollback effect:\n${rollbackEffect}`);
+    }
     if (entry.diffSummary) {
       sections.push(`Diff preview:\n${escapeUnsafeDisplayText(entry.diffSummary)}`);
     } else if (entry.beforeHash === "missing" && entry.afterPreview !== undefined) {
@@ -309,27 +380,35 @@ export function formatSkillLedgerDetails(
     } else if (entry.afterHash === "missing" && entry.beforePreview !== undefined) {
       sections.push(`Before SKILL.md (${Buffer.byteLength(entry.beforePreview, "utf8")} bytes):\n${escapeUnsafeDisplayText(entry.beforePreview)}`);
     }
-    const auditHeader = telegramHint
-      ? "Verification details (usually just tap a button below; no need to copy):"
-      : "Verification details:";
-    const auditLines = [
-      auditHeader,
-      `Entry ID: ${entry.entryId}`,
-      `Source ID: ${entry.sourceId}`,
-      `Before hash: ${entry.beforeHash}`,
-      `After hash: ${entry.afterHash}`,
-      `Complete digest (SHA-256): ${entry.digest}`,
-      `Recorded: ${entry.recordedAt}`,
-    ];
-    if (actionable) auditLines.push(`Manual rollback: ${commandPrefix} rollback ${entry.entryId} ${entry.digest}`);
-    sections.push(auditLines.join("\n"));
+    if (compact) {
+      sections.push(`Entry #${entry.entryId.slice(0, 8)} (use wanda skills history for full audit hashes)`);
+    } else {
+      const auditHeader = telegramHint
+        ? "Verification details (usually just tap a button below; no need to copy):"
+        : "Verification details:";
+      const auditLines = [
+        auditHeader,
+        `Entry ID: ${entry.entryId}`,
+        `Source ID: ${entry.sourceId}`,
+        `Before hash: ${entry.beforeHash}`,
+        `After hash: ${entry.afterHash}`,
+        `Complete digest (SHA-256): ${entry.digest}`,
+        `Recorded: ${entry.recordedAt}`,
+      ];
+      if (actionable) auditLines.push(`Manual rollback: ${commandPrefix} rollback ${entry.entryId} ${entry.digest}`);
+      sections.push(auditLines.join("\n"));
+    }
   }
 
   for (const f of entry.filePreviews ?? []) {
     const warnings = f.path.startsWith("scripts/") && f.afterPreview !== undefined ? scanSkillScriptWarnings(f.afterPreview) : [];
-    sections.push((locale === "zh" ? "配套文件: " : "Supporting file: ") + escapeUnsafeDisplayText(f.path) + "\n" +
-      f.beforeHash + modeLabel(f.beforeExecutable, locale) + " → " + f.afterHash + modeLabel(f.afterExecutable, locale) +
-      warningText(warnings, locale) + "\n" + escapeUnsafeDisplayText(f.diffSummary || f.afterPreview || f.beforePreview || ""));
+    const header = compact
+      ? (locale === "zh" ? "配套文件：" : "Supporting file: ") + escapeUnsafeDisplayText(f.path) +
+        modeLabel(f.afterHash === "missing" ? f.beforeExecutable : f.afterExecutable, locale)
+      : (locale === "zh" ? "配套文件: " : "Supporting file: ") + escapeUnsafeDisplayText(f.path) + "\n" +
+        f.beforeHash + modeLabel(f.beforeExecutable, locale) + " → " + f.afterHash + modeLabel(f.afterExecutable, locale);
+    sections.push(header + warningText(warnings, locale) + "\n" +
+      escapeUnsafeDisplayText(f.diffSummary || f.afterPreview || f.beforePreview || ""));
   }
   return sections.join("\n\n");
 }

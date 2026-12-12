@@ -36,8 +36,10 @@ const callbackWithKeyboard = (h: ReturnType<typeof mockTelegram>, data: string, 
 for (const locale of ["en", "zh"] as const) test("skill proposal local reads, strict command forms and full digest manual approval: " + locale, async t => {
   const f = fixture(t), p = f.propose(), h = mockTelegram(t, { skillProposals: f.service }, "normal", { locale, languageCode: locale, messageBatchMs: 60000 });
   const store = readFileSync(resolve(dirname(f.stateFile), "skill-proposals.json"));
-  await h.message("/skills proposals"); await h.message("/skills show #1");
-  assert.ok(last(h).includes(p.digest)); assert.ok(last(h).includes(p.content!));
+  await h.message("/skills proposals");
+  assert.ok(buttons(h)[0]!.text.includes(p.name));
+  await h.message("/skills show #1");
+  assert.ok(last(h).includes(p.proposalId.slice(0, 8))); assert.ok(!last(h).includes(p.digest)); assert.ok(last(h).includes(p.content!));
   assert.equal(buttons(h)[0]!.text, text(locale, "skillProposalApproveButton"));
   assert.equal(h.launches(), 0); assert.equal(existsSync(h.stateFile), false); assert.equal(existsSync(f.path()), false);
   assert.deepEqual(readFileSync(resolve(dirname(f.stateFile), "skill-proposals.json")), store);
@@ -80,9 +82,9 @@ test("skill list show tokens, topic-scoped #index, no mutation during guarded re
   assert.match(show, /^sp:s:[a-f0-9]{16}$/);
   for (const [topic, message] of [[20, id], [10, id + 1]]) { const n = sends(h).length; await h.callback(show, message!, 1, undefined, topic); assert.equal(sends(h).length, n); }
   await h.message("/skills show #1", 1, "private", 20); assert.equal(last(h), text("en", "skillProposalMissing"));
-  await Promise.all([h.callback(show, id, 1, "first", 10), h.callback(show, id, 1, "replay", 10)]); assert.ok(last(h).includes(p.digest));
+  await Promise.all([h.callback(show, id, 1, "first", 10), h.callback(show, id, 1, "replay", 10)]); assert.ok(last(h).includes(p.proposalId.slice(0, 8)));
   const afterShow = sends(h).length; await h.callback(show, id, 1, undefined, 10); assert.equal(sends(h).length, afterShow);
-  await h.message("/skills show 1", 1, "private", 10); assert.ok(last(h).includes(p.digest));
+  await h.message("/skills show 1", 1, "private", 10); assert.ok(last(h).includes(p.proposalId.slice(0, 8)));
   assert.equal(entry.activity, activity); assert.equal(entry.recoverySuspended, false); assert.equal(h.manager.snapshot("1:10").turn, turn);
   assert.equal(h.sent.length, sent); assert.deepEqual(readFileSync(h.stateFile), state);
   await h.message("/skills reject " + p.proposalId, 1, "private", 10); assert.equal(last(h), text("en", "skillProposalRejected"));
@@ -135,7 +137,8 @@ test("skill cards preserve entire plain text, fences, emoji and disable tokens o
     if (method === "sendMessage" && fail && payload.reply_markup) { failedToken = (payload.reply_markup as { inline_keyboard: { callback_data: string }[][] }).inline_keyboard[0]![0]!.callback_data; throw new Error("offline failure"); }
   } });
   await h.message("/skills show " + p.proposalId); const output = sends(h);
-  assert.ok(output.length > 2); assert.equal(output.map(c => String(c.payload.text)).join(""), formatSkillProposalDetails(p, "en"));
+  assert.ok(output.length > 2); assert.equal(output.map(c => String(c.payload.text)).join(""), formatSkillProposalDetails(p, "en", { compact: true }));
+  assert.ok(!output.map(c => String(c.payload.text)).join("").includes(p.digest));
   assert.ok(output.every(c => c.payload.parse_mode === undefined && String(c.payload.text).length <= 4096 && String(c.payload.text).isWellFormed()));
   assert.ok(output.slice(0, -1).every(c => !c.payload.reply_markup)); assert.ok(output.at(-1)!.payload.reply_markup);
   fail = true; await h.message("/skills show " + p.proposalId); fail = false;
@@ -184,11 +187,11 @@ test("ordinary and asynchronous settlement auto-send exact protected proposal ca
   await h.message("silent-hold");
   await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Ready\n" + directive(p.proposalId) } });
   await h.client["request"]("test/finish", { sessionId: h.manager.snapshot("1").state.activeSessionId }).promise;
-  await until(() => sends(h).some(c => String(c.payload.text).includes(p.digest)));
+  await until(() => sends(h).some(c => String(c.payload.text).includes(p.proposalId.slice(0, 8))));
   const c = card(h); assert.match(c.approve, /^sp:a:/); assert.equal(existsSync(resolve(h.cwd, ".agents/skills/demo/SKILL.md")), false);
-  const count = sends(h).filter(c => String(c.payload.text).includes(p.digest)).length;
+  const count = sends(h).filter(c => String(c.payload.text).includes(p.proposalId.slice(0, 8))).length;
   await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Async ready\n" + directive(p.proposalId) } });
-  await until(() => sends(h).filter(c => String(c.payload.text).includes(p.digest)).length > count);
+  await until(() => sends(h).filter(c => String(c.payload.text).includes(p.proposalId.slice(0, 8))).length > count);
   assert.ok(h.calls.filter(c => c.method === "sendMessage" || c.method === "editMessageText").every(c => !String(c.payload.text).includes("[[skill-proposal:")));
   const history = readdirSync(resolve(h.cwd, "history")).filter(n => n.endsWith(".jsonl")).map(n => readFileSync(resolve(h.cwd, "history", n), "utf8")).join("");
   assert.ok(history.includes("Async ready")); assert.ok(history.includes("Ready")); assert.ok(!history.includes("skill-proposal"));
@@ -226,14 +229,14 @@ for (const outcome of ["ok", "digest", "state-error", "edit-failure"] as const) 
   assert.equal(edits().length, 1); assert.equal(edits()[0]!.payload.chat_id, "1"); assert.equal(edits()[0]!.payload.message_id, id);
   assert.deepEqual(edits()[0]!.payload.reply_markup, { inline_keyboard: [[secondButton]] });
   assert.equal(show.mock.callCount(), 1);
-  if (outcome === "ok" || outcome === "edit-failure") assert.ok(last(h).includes(p.digest));
+  if (outcome === "ok" || outcome === "edit-failure") assert.ok(last(h).includes(p.proposalId.slice(0, 8)));
   else if (outcome === "state-error") assert.equal(last(h), text("en", "skillProposalReadOnly"));
   else assert.ok(h.calls.some(c => c.method === "answerCallbackQuery" && c.payload.text === text("en", "skillProposalFingerprint")));
   await callbackWithKeyboard(h, firstButton!.callback_data, id, keyboard); assert.equal(show.mock.callCount(), 1); assert.equal(edits().length, 1);
   // Telegram may deliver an older keyboard; consumed siblings must not reappear.
   await callbackWithKeyboard(h, secondButton!.callback_data, id, keyboard);
   assert.deepEqual(edits().at(-1)!.payload.reply_markup, { inline_keyboard: [] }); assert.equal(show.mock.callCount(), 2);
-  assert.ok(last(h).includes(second.digest)); assert.equal(existsSync(h.stateFile), false); assert.equal(h.launches(), 0);
+  assert.ok(last(h).includes(second.proposalId.slice(0, 8))); assert.equal(existsSync(h.stateFile), false); assert.equal(h.launches(), 0);
 });
 
 test("concurrent show clicks serialize button cleanup and never restore consumed siblings", async t => {
@@ -250,7 +253,7 @@ test("concurrent show clicks serialize button cleanup and never restore consumed
   release(); await Promise.all([first, other]);
   const edits = h.calls.filter(c => c.method === "editMessageReplyMarkup");
   assert.equal(edits.length, 2); assert.deepEqual(edits.at(-1)!.payload.reply_markup, { inline_keyboard: [] });
-  assert.equal(sends(h).filter(c => String(c.payload.text).includes(p.digest) || String(c.payload.text).includes(second.digest)).length, 2);
+  assert.equal(sends(h).filter(c => String(c.payload.text).includes(p.proposalId.slice(0, 8)) || String(c.payload.text).includes(second.proposalId.slice(0, 8))).length, 2);
 });
 
 test("skill list and show caches are bounded, list omission is explicit", async t => {
@@ -264,7 +267,11 @@ test("skill list and show caches are bounded, list omission is explicit", async 
   for (let i = 2; i <= 129; i++) await h.message("/skills proposals", 1, "private", i);
   const count = sends(h).length; await h.callback(first, firstId, 1, undefined, 1); assert.equal(sends(h).length, count);
   await h.message("/skills show #1", 1, "private", 1); assert.equal(last(h), text("en", "skillProposalMissing"));
-  await h.message("/skills show #1", 1, "private", 129); assert.ok(last(h).includes(many[0]!.digest));
+  await h.message("/skills show #1", 1, "private", 129);
+  assert.ok(last(h).includes(many[0]!.proposalId.slice(0, 8)));
+  assert.ok(last(h).includes(many[0]!.name));
+  assert.ok(!last(h).includes(many[0]!.digest));
+  assert.ok(!last(h).includes("/skills approve"));
 });
 
 for (const locale of ["en", "zh"] as const) for (const action of ["update", "delete"] as const) test(`skill ${action} card contains complete change material and one-tap writes: ${locale}`, async t => {
@@ -275,7 +282,9 @@ for (const locale of ["en", "zh"] as const) for (const action of ["update", "del
   const h = mockTelegram(t, { skillProposals: f.service }, "normal", { locale });
   await h.message("/skills show " + p.proposalId);
   const rendered = sends(h).map(c => String(c.payload.text)).join("");
-  assert.equal(rendered, formatSkillProposalDetails(p, locale)); assert.ok(rendered.includes("old step 349"));
+  assert.equal(rendered, formatSkillProposalDetails(p, locale, { compact: true })); assert.ok(rendered.includes("old step 349"));
+  assert.ok(!rendered.includes(p.digest));
+  assert.ok(!rendered.includes("/skills approve"));
   if (action === "update") assert.ok(rendered.includes("new step 349")); else assert.ok(rendered.includes(original));
   await h.callback(card(h).approve, h.lastId()); assert.equal(last(h), text(locale, "skillProposalApproved"));
   if (action === "update") assert.equal(readFileSync(f.path(), "utf8"), content); else assert.equal(existsSync(f.path()), false);
@@ -311,7 +320,7 @@ test("pure directive final and async output never sends empty text; dedup and au
   const turn = new TurnTracker(() => {}, () => {}).register("s", 1);
   turn.currentSegmentText = directive(proposals[0]!.proposalId);
   h.manager["emit"]({ kind: "turn-start", chatKey: "1:10", turn }); h.manager["emit"]({ kind: "turn-end", chatKey: "1:10", turn, outcome: "completed" });
-  await until(() => sends(h).some(c => String(c.payload.text).includes(proposals[0]!.digest)));
+  await until(() => sends(h).some(c => String(c.payload.text).includes(proposals[0]!.proposalId.slice(0, 8))));
   const before = sends(h).length;
   h.manager["emit"]({ kind: "async-output", chatKey: "1:20", text: proposals.map(p => directive(p.proposalId)).join("\n") + "\n" + directive(proposals[0]!.proposalId) });
   await until(() => sends(h).some(c => c.payload.text === text("en", "skillProposalsTruncated", { count: 2 })));

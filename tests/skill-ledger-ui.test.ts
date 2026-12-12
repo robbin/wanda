@@ -37,9 +37,13 @@ for (const locale of ["en", "zh"] as const) test("skill ledger local bilingual h
   const h = mockTelegram(t, { skillProposals: f.service }, "normal", { locale, languageCode: locale, messageBatchMs: 60000 });
   const ledger = readFileSync(f.ledger);
   await h.message("/skills history"); assert.equal(buttons(h).length, 3); assert.ok(last(h).includes(text(locale, "skillHistoryTitle")));
+  assert.ok(buttons(h)[0]!.text.includes("other"));
   await h.message("/skills history demo"); assert.equal(buttons(h).length, 2); assert.ok(!last(h).includes("other"));
+  assert.ok(buttons(h)[0]!.text.includes("demo"));
   await h.callback(buttons(h)[0]!.callback_data, h.lastId());
-  assert.equal(last(h), formatSkillLedgerDetails(ok(f.service.showHistory(entry.entryId)).entry!, locale, { telegramHint: true, actionable: true }));
+  assert.equal(last(h), formatSkillLedgerDetails(ok(f.service.showHistory(entry.entryId)).entry!, locale, { telegramHint: true, actionable: true, compact: true }));
+  assert.ok(!last(h).includes(entry.digest));
+  assert.ok(!last(h).includes("/skills rollback"));
   assert.equal(buttons(h)[0]!.text, text(locale, "skillRollbackButton"));
   assert.equal(h.launches(), 0); assert.equal(existsSync(h.stateFile), false); assert.deepEqual(readFileSync(f.ledger), ledger);
   await h.message("queued input"); const state = readFileSync(h.stateFile);
@@ -82,6 +86,7 @@ for (const locale of ["en", "zh"] as const) test("skill ledger callback bindings
   const edit = h.calls.find(c => c.method === "editMessageText")!;
   assert.equal(edit.payload.message_id, messageId); assert.ok(String(edit.payload.text).endsWith(text(locale, "skillRollbackDone")));
   assert.deepEqual(edit.payload.reply_markup, { inline_keyboard: [] });
+  assert.equal(last(h), text(locale, "skillRollbackDone"));
   assert.equal(h.launches(), 0); assert.equal(h.sent.length, 0); assert.deepEqual(readFileSync(h.stateFile), state);
 });
 
