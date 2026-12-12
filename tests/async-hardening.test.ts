@@ -34,6 +34,7 @@ class Wire implements OwnedTransport {
     if (this.hang.has(frame.method!)) return;
     if (frame.method === "initialize") this.reply(frame, { protocolVersion: 1 });
     if (frame.method === "session/new") this.reply(frame, this.session());
+    if (frame.method === "session/resume") this.reply(frame, { configOptions: [] });
     if (frame.method === "session/close") this.reply(frame, {});
     if (frame.method === "session/set_config_option") this.reply(frame, { configOptions: this.session().configOptions });
   }
@@ -106,6 +107,36 @@ for (const completion of ["timeout", "ok"] as const) test("hanging isolated clos
   await sleep(150); assert.equal(reset.mock.callCount(), 0); assert.equal(h.manager.snapshot("1").turn, normal);
   h.wire.emit({ jsonrpc: "2.0", id: [...normal.inFlightPrompts][0]!, result: { stopReason: "end_turn" } });
   await until(() => !h.manager.snapshot("1").turn); assert.equal(h.client["pending"].size, 0);
+});
+for (const command of ["new", "resume"]) test(`/${command} with a hanging session/close preserves another topic's live prompt`, async t => {
+  const h = offline(t);
+  await h.manager.ensureSession("1:10");
+  const oldId = h.manager.snapshot("1:10").state.activeSessionId;
+  await h.manager.prompt("1:20", "keep working");
+  const sibling = h.manager.snapshot("1:20").turn!;
+  const prompt = h.wire.sent.find(f => f.method === "session/prompt")!;
+  h.wire.hang.add("session/close");
+  const disconnects: string[] = [];
+  h.client.onDisconnect(reason => disconnects.push(reason));
+  try {
+    if (command === "new") await h.manager.newSession("1:10");
+    else await h.manager.resumeSession("1:10", { sessionId: "saved", cwd: h.cwd });
+  } finally {
+    assert.deepEqual(disconnects, []);
+  }
+  const current = h.manager.snapshot("1:10");
+  assert.ok(current.loaded);
+  assert.notEqual(current.state.activeSessionId, oldId);
+  if (command === "resume") assert.equal(current.state.activeSessionId, "saved");
+  const close = h.wire.sent.find(f => f.method === "session/close")!;
+  assert.deepEqual(close.params, { sessionId: oldId });
+  await until(() => !h.client["pending"].has(close.id!));
+  h.wire.reply(close, {}); // A late close acknowledgement cannot settle a different RPC.
+  assert.equal(h.manager.snapshot("1:20").turn, sibling);
+  assert.ok(h.client["pending"].has(prompt.id!));
+  h.wire.reply(prompt, { stopReason: "end_turn" });
+  await until(() => !h.manager.snapshot("1:20").turn);
+  assert.equal(h.client["pending"].size, 0);
 });
 test("external isolated cancellation unregisters pending prompt immediately", async t => {
   const h = offline(t), controller = new AbortController();
