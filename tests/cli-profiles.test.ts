@@ -829,3 +829,56 @@ test("blank WANDA_PROFILE does not shadow WANDA_BOT; bot list reads custom DEFAU
   assert.match(res.text, /shared\/USER\.md exceeds 8 KiB/);
   assert.doesNotMatch(res.text, /outside ALLOWED_CWD_ROOTS/);
 });
+
+test("doctor --all shares a single Telegram API probe across all profiles and preserves --quiet-if-clean aggregation", async t => {
+  const h = fixture(t);
+  for (const name of ["default", "writing", "research"]) {
+    h.configure(name);
+    h.install(name, true);
+  }
+
+  let probeCount = 0;
+  const withProbe = (fn: () => Promise<"reachable" | "http_error" | "unreachable">) => ({
+    serviceDependencies: {
+      ...h.ctx.serviceDependencies,
+      checkTelegramReachable: async () => { probeCount++; return fn(); },
+    },
+  });
+
+  // Reachable: single probe across 3 profiles, clean sentinel returned.
+  probeCount = 0;
+  let res = await h.cli(["doctor", "--all", "--quiet-if-clean"], withProbe(async () => "reachable"));
+  assert.deepEqual(res, { code: 0, text: "[[NO_NOTIFY]]" });
+  assert.equal(probeCount, 1);
+
+  // Unreachable: single probe shared, sentinel suppressed, every profile reports WARN.
+  probeCount = 0;
+  res = await h.cli(["doctor", "--all", "--quiet-if-clean"], withProbe(async () => "unreachable"));
+  assert.equal(res.code, 0);
+  assert.notEqual(res.text, "[[NO_NOTIFY]]");
+  assert.equal(probeCount, 1);
+  assert.equal((res.text.match(/\[WARN\] Telegram API \(api\.telegram\.org\) unreachable/g) ?? []).length, 3);
+
+  // Unexpected HTTP status: single probe shared, distinct HTTP warning surfaced.
+  probeCount = 0;
+  res = await h.cli(["doctor", "--all", "--quiet-if-clean"], withProbe(async () => "http_error"));
+  assert.equal(res.code, 0);
+  assert.notEqual(res.text, "[[NO_NOTIFY]]");
+  assert.equal(probeCount, 1);
+  assert.equal((res.text.match(/\[WARN\] Telegram API \(api\.telegram\.org\) returned an unexpected HTTP status/g) ?? []).length, 3);
+
+  // Probe throws: absorbed once, no secret leaked, shared unreachable WARN across all profiles.
+  probeCount = 0;
+  res = await h.cli(["doctor", "--all", "--quiet-if-clean"], withProbe(async () => { throw new Error(`boom ${token}`); }));
+  assert.equal(res.code, 0);
+  assert.notEqual(res.text, "[[NO_NOTIFY]]");
+  assert.equal(probeCount, 1);
+  assert.equal((res.text.match(/\[WARN\] Telegram API \(api\.telegram\.org\) unreachable/g) ?? []).length, 3);
+
+  // --dry-run: never invokes probe.
+  probeCount = 0;
+  res = await h.cli(["doctor", "--all", "--dry-run"], withProbe(async () => "unreachable"));
+  assert.equal(res.code, 0);
+  assert.equal(probeCount, 0);
+  assert.equal((res.text.match(/Check: Telegram API \(api\.telegram\.org\) connectivity \(deferred in doctor dry-run\)/g) ?? []).length, 3);
+});

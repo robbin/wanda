@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { request as httpsRequest } from "node:https";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -75,6 +76,7 @@ export function isTransient(path: string): boolean {
 }
 export interface CommandResult { code: number; stdout: string }
 export type Runner = (binary: string, args: string[], env: NodeJS.ProcessEnv) => CommandResult;
+export type TelegramProbeOutcome = "reachable" | "http_error" | "unreachable";
 export interface Dependencies {
   platform: string; home: string; repoRoot: string; cwd: string; execPath: string; uid: number;
   env: NodeJS.ProcessEnv;
@@ -86,6 +88,7 @@ export interface Dependencies {
   collectSkillDependencies?: (options: SkillOptions) => SkillDependencyInventory;
   commandPaths?: readonly string[];
   rgStandardPaths?: readonly string[];
+  checkTelegramReachable?: () => Promise<TelegramProbeOutcome>;
 }
 function isExecutableFile(path: string, io: Pick<typeof fs, "statSync"> & Partial<Pick<typeof fs, "accessSync">>): boolean {
   if (!isAbsolute(path)) return false;
@@ -196,6 +199,34 @@ function atomicServiceWrite(io: Dependencies["fs"], target: string, content: str
     for (const descriptor of [fd, dir]) if (descriptor !== undefined) { try { io.closeSync(descriptor); } catch { /* Suppress native paths. */ } }
     if (created) { try { verify(); io.unlinkSync(temp); } catch { /* Never clean through changed parents. */ } }
   }
+}
+export function probeTelegramApi(timeoutMs = 5000, requestFn: typeof httpsRequest = httpsRequest): Promise<TelegramProbeOutcome> {
+  return new Promise<TelegramProbeOutcome>(resolve => {
+    let settled = false;
+    let req: ReturnType<typeof httpsRequest> | undefined;
+    const done = (outcome: TelegramProbeOutcome) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { req?.destroy(); } catch { /* Ignore socket teardown errors. */ }
+      resolve(outcome);
+    };
+    const timer = setTimeout(() => done("unreachable"), timeoutMs);
+    timer.unref();
+    try {
+      req = requestFn("https://api.telegram.org/", { method: "HEAD", agent: false, timeout: timeoutMs }, res => {
+        res.resume();
+        const status = res.statusCode ?? 0;
+        done(status >= 200 && status < 400 ? "reachable" : "http_error");
+      });
+      req.once("timeout", () => done("unreachable"));
+      // Keep listening for errors so any late/secondary socket error after teardown stays handled.
+      req.on("error", () => done("unreachable"));
+      req.end();
+    } catch {
+      done("unreachable");
+    }
+  });
 }
 const execute: Runner = (binary, args, env) => {
   try {
@@ -623,6 +654,23 @@ export async function runService(args: string[], deps = createDependencies()): P
           });
           report("OK", `${engine} executable/version >= ${minimum}`);
         } catch { report("FAIL", `${engine} unavailable or version < ${minimum}`); }
+      }
+      if (o.dryRun) {
+        output.push("Check: Telegram API (api.telegram.org) connectivity (deferred in doctor dry-run)");
+      } else {
+        const checkTelegram = deps.checkTelegramReachable ?? (deps.run === execute ? () => probeTelegramApi() : undefined);
+        if (checkTelegram) {
+          let outcome: TelegramProbeOutcome = "unreachable";
+          try { outcome = await checkTelegram(); } catch { outcome = "unreachable"; }
+          report(
+            outcome === "reachable" ? "OK" : "WARN",
+            outcome === "reachable"
+              ? "Telegram API (api.telegram.org) reachable"
+              : outcome === "http_error"
+                ? "Telegram API (api.telegram.org) returned an unexpected HTTP status; check your network environment"
+                : "Telegram API (api.telegram.org) unreachable; check your network environment",
+          );
+        }
       }
       report(isFile(target) ? "OK" : "WARN", "User service configuration " + (isFile(target) ? "exists" : "not installed"));
       if (o.dryRun) plan(...statusCommand);
