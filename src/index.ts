@@ -5,6 +5,7 @@ import { createGeminiApiTransport } from "./backend/agy/gemini-profile.js";
 import { seedSkillManager } from "./bridge/skills/skills.js";
 import { StdioTransport } from "./backend/agy/transport.js";
 import { RpcAcpClient } from "./backend/agy/client.js";
+import { CodexAppServerClient } from "./backend/codex/client.js";
 import { PiRpcClient } from "./backend/pi/rpc-client.js";
 import { backendCli } from "./backend/registry.js";
 import { DEFAULT_BACKEND, type AgentBackend, type AgentBackendKind } from "./backend/types.js";
@@ -25,6 +26,10 @@ const createClient: Record<AgentBackendKind, (config: Config) => AgentBackend> =
     args: ["acp", "--disable-telemetry", ...(config.processPerSession ? ["--process-per-session"] : [])],
     cwd: config.defaultCwd,
   }), config.startupTimeoutMs),
+  codex: config => new CodexAppServerClient({
+    binary: config.codexBinary, model: config.codexModel, effort: config.codexEffort, approvalMode: config.codexApprovalMode,
+    permissionPolicy: config.permissionPolicy, startupTimeoutMs: config.startupTimeoutMs,
+  }),
   pi: config => new PiRpcClient({
     binary: config.piBinary, stateFile: config.stateFile, model: config.piModel, thinking: config.piThinking,
     approvalMode: config.piApprovalMode, permissionPolicy: config.permissionPolicy, startupTimeoutMs: config.startupTimeoutMs,
@@ -163,6 +168,7 @@ async function runBot(hooks: RuntimeHooks): Promise<void> {
   const review = new ReviewService({
     ...manager.memoryOptions(),
     agyBinary: config.agyBinary,
+    codexBinary: config.codexBinary, codexModel: config.codexModel, codexEffort: config.codexEffort,
     agentBackend: config.agentBackend, piBinary: config.piBinary, piModel: config.piModel, piThinking: config.piThinking,
     historyArchiveEnabled: config.historyArchiveEnabled,
   });

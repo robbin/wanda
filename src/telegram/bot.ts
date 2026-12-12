@@ -60,6 +60,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   const bot = new Bot(config.token);
   let scheduler = services.cron;
   const review = services.review ?? new ReviewService({ ...manager.memoryOptions(), agentBackend: manager.backendKind(),
+    codexBinary: config.codexBinary, codexModel: config.codexModel, codexEffort: config.codexEffort,
     agyBinary: config.agyBinary, piBinary: config.piBinary, piModel: config.piModel, piThinking: config.piThinking,
     historyArchiveEnabled: config.historyArchiveEnabled });
   const skillProposals = services.skillProposals ?? new SkillProposalService(manager.memoryOptions(), { onLedgerError: () => log("skill_ledger_state_invalid") });

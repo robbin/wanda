@@ -12,6 +12,7 @@ export interface ChatState {
   sessionInstructionsPending?: boolean;
   activeSessionId?: string; activeSessionCwd?: string; activeSessionProvider?: FrontendProvider; defaultCwd: string;
   apiPreferredModel?: string; apiPreferredEffort?: string;
+  preferredModeBackend?: AgentBackendKind;
   preferredModel?: string; preferredEffort?: string; preferredMode?: string; updatedAt: string;
 }
 /** Untagged v1 sessions belong to agy, regardless of the configured default. Never rewrite them on read. */
@@ -26,6 +27,7 @@ const chatSchema = z.object({
   activeSessionProvider: providerSchema.optional(),
   apiPreferredModel: z.string().optional(), apiPreferredEffort: z.string().optional(),
   activeSessionId: z.string().optional(), activeSessionCwd: z.string().optional(), defaultCwd: z.string(),
+  preferredModeBackend: z.enum(AGENT_BACKENDS).optional(),
   preferredModel: z.string().optional(), preferredEffort: z.string().optional(), preferredMode: z.string().optional(),
   updatedAt: z.string(),
 });

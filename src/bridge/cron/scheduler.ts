@@ -63,7 +63,7 @@ const jobSchema = z.object({
 const schedulesSchema = z.object({ version: z.literal(1), jobs: z.array(jobSchema).max(MAX_CRON_JOBS) }).strict()
   .refine(c => new Set(c.jobs.map(j => j.id.toLowerCase())).size === c.jobs.length)
   .refine(c => c.jobs.every(j => !j.contextFrom || j.contextFrom.every(id => c.jobs.some(upstream => upstream.id === id))));
-export type CronJob = z.infer<typeof jobSchema> & { name: string; chatId: number; cwd: string; prompt: string };
+export type CronJob = z.infer<typeof jobSchema> & { name: string; chatId: number; cwd: string; prompt: string; approvalScope?: string };
 // Fixed field order and normalized schema defaults; enabled deliberately does not revoke approval.
 export function jobDigest(job: CronJob): string {
   const fields = ["id", "name", "cron", "everyMinutes", "at", "timezone", "prompt", "chatId", "threadId", "cwd", "mode", "model", "effort", "timeoutSeconds", "heartbeat"] as const;
@@ -75,6 +75,8 @@ export function jobDigest(job: CronJob): string {
   };
   if (job.contextFrom?.length) payload.contextFrom = job.contextFrom;
   if (job.mirrorToSession === true) payload.mirrorToSession = true;
+  // Do not transfer a legacy implicit-full approval across a backend switch.
+  if (job.approvalScope) payload.approvalScope = job.approvalScope;
   return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
 function cronHash(cron: string): string { return createHash("sha256").update(cron).digest("hex").slice(0, 8); }
@@ -102,7 +104,7 @@ function checkSchedulePath(options: CronOptions, path: string): void {
 }
 export class SchedulesStore {
   private signature = "";
-  constructor(readonly options: CronOptions) {}
+  constructor(readonly options: CronOptions, private fullApprovalScope?: string) {}
   private readCurrent(): { result: Extract<SchedulesResult, { kind: "ok" }>; raw?: { version: 1; jobs: Array<Record<string, unknown>> }; stat?: Stats } {
     const path = resolve(this.options.defaultCwd, SCHEDULES_FILENAME);
     checkSchedulePath(this.options, path);
@@ -115,10 +117,11 @@ export class SchedulesStore {
     const signature = createHash("sha256").update(data).digest("hex");
     try {
       const raw = JSON.parse(data.toString("utf8")), parsed = schedulesSchema.parse(raw);
-      const jobs = parsed.jobs.map(job => {
+      const jobs = parsed.jobs.map((job, index) => {
+        if (this.fullApprovalScope && !Object.hasOwn(raw.jobs[index], "mode")) job.mode = "plan";
         const chatId = job.chatId ?? this.options.allowedIds.values().next().value;
         if (!chatId || !this.options.allowedIds.has(chatId)) fail();
-        return { ...job, prompt: job.prompt ?? "", name: job.name ?? job.id, chatId,
+        return { ...job, ...(this.fullApprovalScope && job.mode === "full" ? { approvalScope: this.fullApprovalScope } : {}), prompt: job.prompt ?? "", name: job.name ?? job.id, chatId,
           cwd: validateCwd(job.cwd ?? this.options.defaultCwd, this.options.allowedRoots, this.options.stateFile) };
       });
       this.signature = "ok:" + signature;
@@ -304,10 +307,12 @@ export class CronScheduler {
   private unapproved = new Map<string, string>();
   private running = new Map<string, { run: PendingRun; done: Promise<void>; runId: string; startedAt: string }>();
   constructor(private config: Pick<Config, "knowledgeRoot" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "allowedIds" | "cronEnabled" | "cronMaxConcurrency">,
-    private manager: { runIsolatedTask(options: IsolatedTaskOptions): Promise<IsolatedTaskResult> }, private deliver: CronDelivery,
+    private manager: { backendCapabilities?(): { requiresApprovedFull: boolean; kind: string }; runIsolatedTask(options: IsolatedTaskOptions): Promise<IsolatedTaskResult> }, private deliver: CronDelivery,
     private options: { now?: () => Date; tickIntervalMs?: number } = {}) {
     this.now = options.now ?? (() => new Date()); this.startedAt = this.now().getTime();
-    this.schedules = new SchedulesStore({ ...config, allowedRoots: config.allowedCwdRoots }); this.state = new CronStateStore(config.stateFile);
+    const caps = manager.backendCapabilities?.();
+    this.schedules = new SchedulesStore({ ...config, allowedRoots: config.allowedCwdRoots }, caps?.requiresApprovedFull ? caps.kind : undefined);
+    this.state = new CronStateStore(config.stateFile);
     this.deliveries = new CronDeliveryStore(config.stateFile, () => this.now().getTime());
     this.kv = new CronKvStore(config.stateFile);
     this.outputs = new CronOutputStore(config.stateFile);
@@ -503,7 +508,9 @@ export class CronScheduler {
       if (completed) result = completed;
       else {
         agentRan = true; agentQuotaGeneration = this.quotaGeneration;
-        result = await this.manager.runIsolatedTask({ ...job, source: run.source, now: this.now(),
+        const approvedFull = this.manager.backendCapabilities?.().requiresApprovedFull && job.mode === "full" &&
+          this.state.isWritable() && this.state.get(job.id).approvedDigest === jobDigest(job);
+        result = await this.manager.runIsolatedTask({ ...job, ...(approvedFull ? { approvedFull } : {}), source: run.source, now: this.now(),
           signal: controller.signal, kv: agentKv, preflightContext, upstreamContexts });
       }
     } catch {

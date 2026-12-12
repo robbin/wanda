@@ -523,10 +523,15 @@ export class SessionManager {
         state = { defaultCwd: this.config.defaultCwd, updatedAt: new Date().toISOString() };
         const parentKey = parentChatKey(chatKey);
         const parent = parentKey ? this.runtimes.get(parentKey)?.state ?? this.store.get(parentKey) : undefined;
-        if (parent) for (const field of ["locale", "preferredModel", "preferredEffort", "preferredMode", "apiPreferredModel", "apiPreferredEffort"] as const) {
+        if (parent) for (const field of ["locale", "preferredModel", "preferredEffort", "preferredMode", "preferredModeBackend", "apiPreferredModel", "apiPreferredEffort"] as const) {
           // Copy only initial preferences, never session ownership or cwd.
           Object.assign(state, parent[field] !== undefined ? { [field]: parent[field] } : {});
         }
+      }
+      // A legacy auto preference is not permission to grant a different backend full access.
+      const caps = this.backendCapabilities();
+      if ((caps.scopedApprovalMode || state.preferredModeBackend) && state.preferredModeBackend !== caps.kind) {
+        delete state.preferredMode; delete state.preferredModeBackend;
       }
       r = { state, taskQueue: [], queuePaused: false, guard: new ToolLoopGuard(), archiveTurn: true, idleMs: 0, inputRevision: ++this.nextInputRevision, loaded: false, options: [], version: 0, sessionEpoch: 0, archiveOrigin: "interactive", contextWarnTier: 0, availableCommands: new Map(), commandsReady: false, commandsWaiters: new Set(), sessionAllowedPermissions: new Set(), consecutivePermissionDenies: 0, modeRevision: 0, tracker: new TurnTracker((turn, start) => {
         if (start) {
@@ -723,6 +728,14 @@ export class SessionManager {
       contextUsage: r.contextUsage ? { ...r.contextUsage } : undefined, lastTurnUsage: r.lastTurnUsage,
       availableCommands: new Set([...r.availableCommands.values()].map(command => command.name)),
       availableCommandList: [...r.availableCommands.values()].map(command => ({ ...command })) };
+  }
+  async getRateLimits(options?: { signal?: AbortSignal }) {
+    const client = this.subscriptionClient;
+    if (this.stopping || options?.signal?.aborted || this.backendCapabilities().usageQuery !== "rate_limits" || !client.getRateLimits)
+      throw new UiError(UiErrorCode.UnsupportedOption);
+    this.readOnlyInFlight++;
+    try { return await client.getRateLimits(options); }
+    finally { this.readOnlyInFlight--; }
   }
   async getSessionStats(chatKey: string, options?: { signal?: AbortSignal }): Promise<SessionUsageStats | undefined> {
     // Protect client ownership across awaits without occupying the control queue or resetting idle timers.

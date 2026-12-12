@@ -157,6 +157,38 @@ test("wanda paseo sync --all uses BPA plugin mode when enabled, wanda-<bot> for 
   );
 });
 
+test("Codex sync uses exact native extends, never copies static models and preserves manual overrides", async t => {
+  const { home, wandaHome, paseoHome, appRoot } = setupSandbox(t, {
+    pluginsEnabled: true, plugins: { "paseo-wanda-brain": { enabled: true } },
+    agents: { providers: { codex: { models: [{ id: "base" }] }, pi: { models: [{ id: "pi" }] } } },
+  });
+  const env = join(wandaHome, "bots", "karen", ".env"), path = join(paseoHome, "config.json");
+  const read = () => JSON.parse(readFileSync(path, "utf8"));
+  const run = async (action: string, code = 0) => {
+    const out: string[] = [];
+    assert.equal(await runCli(["-p", "karen", "paseo", action, "--json"], {
+      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome }, wandaBinary: "/usr/local/bin/wanda",
+      stdout: line => out.push(line), stderr: line => out.push(line),
+    }), code);
+    return code ? { error: out.join("\n") } : JSON.parse(out.join("\n"));
+  };
+  writeFileSync(env, "AGENT_BACKEND=codex\nCODEX_MODEL=custom\n");
+  assert.equal((await run("sync")).changes[0].mode, "codex");
+  const config = read(), provider = config.agents.providers["wanda-karen"];
+  assert.equal(provider.extends, "codex"); assert.ok(!("models" in provider));
+  assert.equal((await run("status")).bots[0].brainMapped, true);
+  provider.models = [{ id: "manual" }]; writeFileSync(path, JSON.stringify(config));
+  assert.equal((await run("sync")).changes[0].action, "unchanged");
+  assert.deepEqual(read().agents.providers["wanda-karen"].models, provider.models);
+  writeFileSync(env, "AGENT_BACKEND=pi\n");
+  assert.equal((await run("status")).bots[0].status, "backend_mismatch");
+  assert.match((await run("sync", 1)).error, /differently bound/);
+  writeFileSync(env, "AGENT_BACKEND=codex\n");
+  assert.equal((await run("unlink")).changes[0].action, "remove");
+  assert.deepEqual(read().agents.providers.codex, { models: [{ id: "base" }] });
+  assert.ok(!read().agents.providers["wanda-karen"]);
+});
+
 test("Paseo status distinguishes backend drift from alternate proxy modes and requires exact hook ownership", async t => {
   const command = ["/usr/local/bin/wanda", "-p", "karen", "acp-proxy", "acp", "--disable-telemetry", "--process-per-session"];
   const { home, wandaHome, paseoHome, appRoot } = setupSandbox(t, {

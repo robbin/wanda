@@ -191,6 +191,28 @@ export function registerBotCommands(deps: BotCommandsDeps) {
 
   bot.command("usage", safe(async ctx => {
     const { usageQuery } = manager.backendCapabilities();
+    if (usageQuery === "rate_limits") {
+      let limits;
+      try { limits = await manager.getRateLimits({ signal: shutdownSignal }); }
+      catch { if (!shutdownSignal.aborted) await reply(ctx, ct(ctx, "codexUsageFailed")); return; }
+      if (shutdownSignal.aborted) return;
+      const lines = [ct(ctx, "codexUsage")];
+      for (const w of [limits.primary, limits.secondary]) {
+        if (!w) continue;
+        const minutes = w.windowDurationMins;
+        const window = minutes === 300 ? ct(ctx, "codexFiveHours") : minutes === 10080 ? ct(ctx, "codexWeekly")
+          : minutes ? ct(ctx, "codexMinutes", { minutes }) : ct(ctx, "notProvided");
+        lines.push(ct(ctx, "codexWindow", { window, used: Number(w.usedPercent.toFixed(1)),
+          reset: w.resetsAt == null ? ct(ctx, "notProvided") : new Date(w.resetsAt * 1000).toISOString().replace("T", " ").slice(0, 16) + " UTC" }));
+      }
+      const credits = limits.credits;
+      if (credits) lines.push(ct(ctx, "codexCredits", {
+        balance: credits.unlimited ? ct(ctx, "codexUnlimited") : credits.balance ?? (credits.hasCredits ? ct(ctx, "notProvided") : "0"),
+      }));
+      if (lines.length === 1) lines.push(ct(ctx, "notProvided"));
+      await reply(ctx, lines.join("\n"));
+      return;
+    }
     if (usageQuery === "session_stats") {
       let stats;
       try { stats = await manager.getSessionStats(key(ctx), { signal: shutdownSignal }); }

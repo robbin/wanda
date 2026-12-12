@@ -122,7 +122,10 @@ export class SessionLifecycle {
     if (r.state.activeSessionId) this.host.deleteBackgroundTasks(r.state.activeSessionId);
     r.loaded = false; this.host.adjustOpeningSessions(1);
     try {
-      const session = sessionId ? await client.resumeSession(sessionId, cwd) : await client.newSession(cwd);
+      // Scoped modes must be in effect at thread creation, before preference replay.
+      const initial = this.host.backendCapabilities().scopedApprovalMode && r.state.preferredMode
+        ? { approvalMode: r.state.preferredMode } : undefined;
+      const session = sessionId ? await client.resumeSession(sessionId, cwd, initial) : await client.newSession(cwd, initial);
       try {
         this.host.checkGeneration(chatKey, gen);
         if (this.isSessionInUse(chatKey, session.sessionId)) throw new UiError(UiErrorCode.SessionInUse);
@@ -313,6 +316,9 @@ export class SessionLifecycle {
         if (provider === "gemini_api") r.state.apiPreferredEffort = value; else r.state.preferredEffort = value;
       } else if (id === "mode") {
         r.state.preferredMode = value;
+        const caps = this.host.backendCapabilities();
+        if (caps.scopedApprovalMode) r.state.preferredModeBackend = caps.kind;
+        else delete r.state.preferredModeBackend;
         r.modeRevision++;
         r.sessionAllowedPermissions.clear();
         r.consecutivePermissionDenies = 0;
