@@ -8,14 +8,14 @@ import { CLAUDE_CAPABILITIES, BackendRpcError, backendErrorKind, type AcpCallOpt
   type CompactResult, type ElicitationRequest, type ElicitationResult, type PermissionOutcome, type PermissionRequest,
   type PromptContentBlock, type PromptResult, type RpcId, type SessionOpenOptions, type SessionUpdate } from "../types.js";
 import { availableTools, classify, modes, nativeMode, Questions, type Input, type Mode } from "./approvals.js";
-import { claudeEnvironment } from "./environment.js";
+import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
 import { boundarySchema, configOptions, identifier, initialize, initSchema, invalid, Output, parseStats, userMessage,
   type Frame, type Settings } from "./protocol.js";
 import { ClaudeSessions } from "./sessions.js";
 import { ClaudeProcess } from "./transport.js";
 
 interface Options {
-  binary?: string; env?: NodeJS.ProcessEnv; spawn?: typeof spawn; startupTimeoutMs?: number; maxSessions?: number;
+  binary?: string; env?: NodeJS.ProcessEnv; runtimeRouting?: RuntimeBotRouting; spawn?: typeof spawn; startupTimeoutMs?: number; maxSessions?: number;
   model?: string; effort?: string; approvalMode?: Mode; permissionPolicy?: PermissionPolicy;
 }
 interface Session extends Settings {
@@ -49,7 +49,7 @@ export class ClaudeCodeClient implements AgentBackend {
   private withdrawals = new Set<(id: string, rpcId: RpcId) => void>();
   private disconnects = new Set<(reason: string, id?: string) => void>();
   constructor(private options: Options = {}) {
-    this.env = claudeEnvironment(options.env ?? process.env);
+    this.env = buildBackendChildEnv(options.env, options.runtimeRouting, "claude");
     this.store = new ClaudeSessions(this.env);
     if (!Number.isSafeInteger(options.maxSessions ?? 8) || (options.maxSessions ?? 8) < 1) throw invalid();
   }

@@ -1,10 +1,12 @@
 import { spawn } from "node:child_process";
 import { executorFailure, isRelayedToolUpdate } from "./quirks.js";
 import { attachBrainMcp, buildBrainMcp, type StdioMcpServer } from "../brain-mcp.js";
-import { readFileSync } from "node:fs";
-import { parseEnv } from "node:util";
-import { dirname, resolve } from "node:path";
-import { readProfileEnv } from "../../profiles.js";
+import { homedir } from "node:os";
+import { dirname } from "node:path";
+import { readProfileEnv, resolveProfileLayout } from "../../profiles.js";
+import { launchPath, mergeEnv, mergeLaunchEnv, readEnvFileSafe, resolveWandaHome } from "../../env-file.js";
+import { decodeRuntimeRouting, loadRuntimeLaunch, resolveRuntimeBotRouting, type LaunchContext } from "../../runtime-routing.js";
+import { buildBackendChildEnv } from "../child-environment.js";
 import { StringDecoder } from "node:string_decoder";
 import type { Readable, Writable } from "node:stream";
 import { loadBrainConfig, sanitizeChildEnv, type BrainConfig } from "../../config.js";
@@ -227,42 +229,62 @@ export class AcpProxy {
   };
 }
 
-export function parseProxyArgs(args: string[], env: NodeJS.ProcessEnv = process.env): { forwardArgs: string[]; mergedEnv: NodeJS.ProcessEnv } {
-  let envFile = env.WANDA_ENV_FILE ?? env.AGY_BOT_ENV_FILE;
+function resolveProxyInvocation(args: string[], env: NodeJS.ProcessEnv, runtimeLaunch?: LaunchContext) {
+  let envFile = env.WANDA_ENV_FILE?.trim() || env.AGY_BOT_ENV_FILE?.trim();
+  const profile = env.WANDA_PROFILE?.trim() || env.WANDA_BOT?.trim() || undefined;
   const forwardArgs: string[] = [];
+  let acp = false;
   for (let i = 0; i < args.length; i++) {
     // End of Wanda options: preserve the delimiter and all following literal agy arguments.
     if (args[i] === "--") { forwardArgs.push(...args.slice(i)); break; }
-    if (args[i] !== "--env-file") { forwardArgs.push(args[i]!); continue; }
-    const path = args[++i];
+    const arg = args[i]!;
+    if (arg === "acp") acp = true;
+    if (arg !== "--env-file" && !arg.startsWith("--env-file=")) { forwardArgs.push(arg); continue; }
+    const path = arg === "--env-file" ? args[++i] : arg.slice("--env-file=".length);
     if (!path || path.startsWith("--")) throw new Error("Missing --env-file path");
     envFile = path;
   }
-  const mergedEnv = { ...env };
-  if (envFile) {
-    const fileEnv = (env.WANDA_PROFILE?.trim() || env.WANDA_BOT?.trim())
-      ? readProfileEnv({ profileDir: dirname(resolve(envFile)), envFile: resolve(envFile) })
-      : parseEnv(readFileSync(envFile, "utf8"));
-    for (const [key, value] of Object.entries(fileEnv)) if (mergedEnv[key] === undefined) mergedEnv[key] = value;
+  const baseDir = process.cwd(), home = homedir();
+  if (acp && runtimeLaunch) return { acp, forwardArgs, launch: runtimeLaunch };
+  if (acp && !profile && !envFile) {
+    const route = decodeRuntimeRouting(env.WANDA_RUNTIME_ROUTE);
+    if (route?.kind === "unresolved") throw new Error("Runtime Bot unbound; specify -p <name> or --env-file <path>.");
+    if (route) return { acp, forwardArgs, launch: loadRuntimeLaunch(route, env, home) };
   }
-  return { forwardArgs, mergedEnv };
+  if (acp && profile && !envFile) envFile = resolveProfileLayout(resolveWandaHome(env), profile).envFile;
+  const resolvedEnvFile = envFile ? launchPath(envFile, baseDir, home) : undefined;
+  const fileEnv = resolvedEnvFile && (profile
+    ? readProfileEnv({ profileDir: dirname(resolvedEnvFile), envFile: resolvedEnvFile })
+    : readEnvFileSafe(resolvedEnvFile, false));
+  const launch: LaunchContext = {
+    env: acp ? mergeLaunchEnv(env, fileEnv || {}, baseDir, home) : mergeEnv(env, fileEnv || {}),
+    baseDir, home, proxy: true,
+    source: resolvedEnvFile && fileEnv ? { profile, envFile: resolvedEnvFile, fileEnv } : undefined,
+  };
+  return { acp, forwardArgs, launch };
+}
+
+export function parseProxyArgs(args: string[], env: NodeJS.ProcessEnv = process.env): { forwardArgs: string[]; mergedEnv: NodeJS.ProcessEnv } {
+  const { forwardArgs, launch } = resolveProxyInvocation(args, env);
+  return { forwardArgs, mergedEnv: launch.env };
 }
 export interface ProxyExit { code: number | null; signal: NodeJS.Signals | null }
 
 /** CLI lifecycle kept injectable through args/env; all protocol logic is above. */
-export async function runProxy(args: string[], env: NodeJS.ProcessEnv = process.env): Promise<ProxyExit> {
+export async function runProxy(args: string[], env: NodeJS.ProcessEnv = process.env, runtimeLaunch?: LaunchContext): Promise<ProxyExit> {
   // Before config loading, seeding or any operation capable of logging.
   setLogStream("stderr");
-  const { forwardArgs, mergedEnv } = parseProxyArgs(args, env);
-  const acp = forwardArgs.includes("acp");
-  const config = acp ? loadBrainConfig(mergedEnv) : undefined;
+  const { forwardArgs, acp, launch } = resolveProxyInvocation(args, env, runtimeLaunch);
+  const mergedEnv = launch.env;
+  const config = acp ? loadBrainConfig(mergedEnv, launch.home) : undefined;
   const binary = config?.agyBinary ?? mergedEnv.AGY_BINARY ?? "agy";
   if (!binary) throw new Error("Invalid AGY_BINARY");
   if (config?.autoSeedSkillManager) {
     try { seedSkillManager({ ...config, allowedRoots: config.allowedCwdRoots }); }
     catch { log("skill_seed_failed"); }
   }
-  const child = spawn(binary, forwardArgs, { detached: acp, stdio: acp ? ["pipe", "pipe", "pipe"] : "inherit", env: sanitizeChildEnv(mergedEnv) });
+  const childEnv = config ? buildBackendChildEnv(mergedEnv, resolveRuntimeBotRouting(config, launch)) : sanitizeChildEnv(mergedEnv);
+  const child = spawn(binary, forwardArgs, { detached: acp, stdio: acp ? ["pipe", "pipe", "pipe"] : "inherit", env: childEnv });
   const expectedStartTime = captureProcessFingerprint(child.pid)?.startTime;
   let stopping = false, failed = false, requestedSignal: NodeJS.Signals | null = null;
   let cleanup: Promise<void> | undefined;

@@ -81,6 +81,24 @@ for await (const raw of createInterface({ input: process.stdin })) {
     if (args.includes("--mcp-config")) tools.push("mcp__wanda-brain__memory_read");
     event({ type: "system", subtype: "init", cwd, permissionMode: mode, tools,
       mcp_servers: args.includes("--mcp-config") ? [{ name: scenario === "wrong" ? "wanda_brain" : "wanda-brain", status: "connected" }] : [] });
+    if (scenario === "runtime") {
+      if (current.startsWith("foreign:")) { message("[[skill-proposal: " + current.slice(8) + "]]"); continue; }
+      if (current === "inside" || current === "outside") {
+        if (process.env.TELEGRAM_BOT_TOKEN || process.env.DEFAULT_CWD || process.env.WANDA_PROFILE ||
+            process.env.WANDA_ENV_FILE || !process.env.WANDA_RUNTIME_ROUTE) throw new Error("unexpected child environment");
+        const { spawnSync } = await import("node:child_process");
+        const { fileURLToPath } = await import("node:url");
+        const proposal = { name: current, action: "create", rationale: "verify routing",
+          content: "---\nname: " + current + "\ndescription: Runtime test\n---\nCheck the route.\n" };
+        const cli = spawnSync(process.execPath, ["--import", import.meta.resolve("tsx"),
+          fileURLToPath(new URL("../src/cli.ts", import.meta.url)), "skills", "propose", "--stdin", "--json"], {
+          cwd: current === "outside" ? resolve(process.env.HOME, "external") : cwd,
+          input: JSON.stringify(proposal), encoding: "utf8", timeout: 15000,
+        });
+        if (cli.status !== 0) throw new Error("nested cli failed");
+        message("[[skill-proposal: " + JSON.parse(cli.stdout).proposal.proposalId + "]]"); continue;
+      }
+    }
     if (current === "hold") continue;
     if (current === "error") { result({ is_error: true, result: "429 rate limit" }); continue; }
     if (current.startsWith("/compact")) { boundary(); ask("Read", { file_path: "README" }); continue; }

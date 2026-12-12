@@ -21,7 +21,8 @@ import {
   SHARED_USER_FILENAME, readBotSummary, renderBotTemplate, renderSharedUserTemplate, resolveBotWorkspace,
 } from "./bridge/shared-context.js";
 import { log, registerSecret, setLogStream } from "./logger.js";
-import { readSafeUtf8Snapshot, snapshotDirChain, verifyDirChain } from "./bridge/safe-io.js";
+import { launchPath, mergeLaunchEnv, readEnvFileSafe, resolveWandaHome } from "./env-file.js";
+import { decodeRuntimeRouting, loadRuntimeLaunch, type LaunchContext, type RuntimeBotRouting } from "./runtime-routing.js";
 import { RestartGuard } from "./ops/restart-guard.js";
 import { acquireInstanceLock, inspectInstanceLock, type InstanceLock } from "./ops/instance-lock.js";
 import { readWandaVersion } from "./version.js";
@@ -47,27 +48,26 @@ export interface CliContext {
   prompt?: (question: string) => Promise<string>;
   stdinText?: string;
   profile?: ProfileLayout;
+  runtimeLaunch?: LaunchContext;
+  unbound?: boolean;
   secrets?: Set<string>;
   jsonOutput?: (text: string) => void;
   serviceDependencies?: Partial<Dependencies>;
   executeInstaller?: (installer: string, args: string[], env: NodeJS.ProcessEnv) => number;
   runForeground?: (env: NodeJS.ProcessEnv) => Promise<void>;
-  runProxy?: (args: string[], env: NodeJS.ProcessEnv) => Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+  runProxy?: (args: string[], env: NodeJS.ProcessEnv, launch?: LaunchContext) => Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
   startMcp?: (env: NodeJS.ProcessEnv) => Promise<unknown>;
   execPaseo?: (binary: string, args: string[]) => { status: number; stdout: string; stderr: string };
   wandaBinary?: string;
 }
 
-export function resolveWandaHome(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
-  const raw = env.WANDA_HOME?.trim();
-  return raw ? expandPath(raw, home) : resolve(home, ".wanda");
-}
+export { resolveWandaHome };
 
 export function resolveEnvFile(explicit: string | undefined, appRoot: string, env: NodeJS.ProcessEnv, home: string, cwd: string): string {
-  const expand = (p: string) => resolve(cwd, expandPath(p, home));
+  const expand = (p: string) => launchPath(p, cwd, home);
   if (explicit) return expand(explicit);
   if (env.WANDA_ENV_FILE?.trim()) return expand(env.WANDA_ENV_FILE.trim());
-  const wandaHome = resolveWandaHome(env, home);
+  const wandaHome = resolveWandaHome(env, home, cwd);
   const homeEnv = resolve(wandaHome, ".env");
   const repoEnv = resolve(appRoot, ".env");
   if (canonicalPath(appRoot) === canonicalPath(resolve(wandaHome, "app"))) return homeEnv;
@@ -135,36 +135,20 @@ function normalizeLogFlags(args: string[]): string[] {
   return out;
 }
 
-const MAX_ENV_FILE_BYTES = 128 * 1024;
-
-function readEnvFileSafe(envFile: string, allowMissing = true): Record<string, string> {
-  const fail = (): never => { throw new ProfileError("Unsafe .env file (symlinks, special files, or oversized files are rejected)."); };
-  const dirs = snapshotDirChain(dirname(envFile), fail);
-  const snap = readSafeUtf8Snapshot(envFile, MAX_ENV_FILE_BYTES, () => verifyDirChain(dirs, fail), fail, {
-    allowMissing,
-  });
-  if (!snap) return {};
-  const parsed = parseEnv(snap.text);
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(parsed)) {
-    if (typeof value === "string") out[key] = value;
-  }
-  return out;
-}
-
-function loadEnvIntoProcess(envFile: string, target: NodeJS.ProcessEnv, profile?: ProfileLayout, requireFile = false): void {
-  if (!profile && !requireFile && !fs.existsSync(envFile)) return;
-  const parsed = profile ? readProfileEnv(profile) : readEnvFileSafe(envFile, !requireFile);
-  for (const [key, value] of Object.entries(parsed)) {
-    if (target[key] === undefined) target[key] = value;
-  }
+function loadCliLaunch(ctx: CliContext, explicitEnvFile?: string): LaunchContext {
+  if (ctx.runtimeLaunch) return ctx.runtimeLaunch;
+  const { cwd: baseDir, home, profile } = ctx;
+  const envFile = resolveEnvFile(explicitEnvFile, ctx.appRoot, ctx.env, home, baseDir);
+  const required = Boolean(explicitEnvFile || ctx.env.WANDA_ENV_FILE?.trim());
+  const fileEnv = profile ? readProfileEnv(profile) : required || fs.existsSync(envFile) ? readEnvFileSafe(envFile, false) : undefined;
+  return {
+    env: mergeLaunchEnv(ctx.env, fileEnv ?? {}, baseDir, home), baseDir, home,
+    source: fileEnv ? { envFile, profile: profile?.name, fileEnv } : undefined,
+  };
 }
 
 function loadCliBrainConfig(ctx: CliContext, explicitEnvFile?: string) {
-  const env = { ...ctx.env };
-  const file = resolveEnvFile(explicitEnvFile, ctx.appRoot, env, ctx.home, ctx.cwd);
-  if (explicitEnvFile && !fs.existsSync(file)) throw new Error();
-  loadEnvIntoProcess(file, env, ctx.profile, Boolean(explicitEnvFile)); // CLI only; never mutate the caller environment.
+  const { env } = loadCliLaunch(ctx, explicitEnvFile);
   rememberSensitive(env, ctx.secrets!);
   for (const secret of ctx.secrets!) registerSecret(secret);
   const config = loadBrainConfig(env, ctx.home, { readOnly: true });
@@ -241,7 +225,8 @@ async function runInit(args: string[], ctx: CliContext): Promise<number> {
   const wandaHome = resolveWandaHome(ctx.env, ctx.home);
   const workspace = ctx.profile?.workspace ?? resolve(wandaHome, "workspace");
   const stateDir = ctx.profile ? dirname(ctx.profile.stateFile) : resolve(wandaHome, "state");
-  const envFile = ctx.profile?.envFile ?? (explicitEnv ? resolve(ctx.cwd, expandPath(explicitEnv, ctx.home)) : resolve(wandaHome, ".env"));
+  const selectedEnv = explicitEnv ?? ctx.env.WANDA_ENV_FILE?.trim();
+  const envFile = ctx.profile?.envFile ?? (selectedEnv ? launchPath(selectedEnv, ctx.cwd, ctx.home) : resolve(wandaHome, ".env"));
   if (ctx.profile) {
     guardProfileDirectory(ctx.profile.profileDir, fs, true);
     guardProfileDirectory(workspace, fs, true);
@@ -644,6 +629,51 @@ async function runUpdate(args: string[], ctx: CliContext): Promise<number> {
   return failed.length ? 1 : 0;
 }
 
+const versionCommands = new Set(["version", "-v", "--version"]);
+const brainCommands = new Set(["skills", "memory", "history", "review", "brain-context", "run", "acp-proxy"]);
+const allCommands = new Set(["status", "doctor", "start", "stop", "restart", "paseo"]);
+
+function helpRequested(options: string[]): boolean {
+  return options.includes("--help") || options.includes("-h");
+}
+
+function applyRuntimeDefault(ctx: CliContext, route: RuntimeBotRouting | undefined, command: string, options: string[]): void {
+  if (command !== "acp-proxy" && helpRequested(options)) return;
+  const version = versionCommands.has(command);
+  const service = SERVICE_COMMANDS.has(command) || command === "paseo" || command === "init";
+  if (!version && !service && !brainCommands.has(command)) return;
+  if (allCommands.has(command) && options.includes("--all")) return;
+  if (command === "acp-proxy" && (!options.includes("acp") || ctx.env.AGY_BOT_ENV_FILE?.trim())) return;
+  const selector = options.find(arg => arg === "--env-file" || arg.startsWith("--env-file="));
+  if (selector) {
+    if (!version) return;
+    const file = selector === "--env-file" ? options[options.indexOf(selector) + 1] : selector.slice("--env-file=".length);
+    if (!file || file.startsWith("--")) throw new ProfileError("Missing --env-file path.");
+    ctx.env.WANDA_ENV_FILE = file;
+  }
+  if (ctx.env.WANDA_ENV_FILE?.trim()) {
+    const file = resolveEnvFile(undefined, ctx.appRoot, ctx.env, ctx.home, ctx.cwd);
+    // init may create this file; service recovery and inspection must work after its deletion.
+    if (brainCommands.has(command) && !fs.existsSync(file)) throw new ProfileError("Selected WANDA_ENV_FILE is missing.");
+    ctx.env.WANDA_ENV_FILE = file;
+    return;
+  }
+  delete ctx.env.WANDA_ENV_FILE;
+  if (!route) return;
+  if (route.kind === "unresolved") {
+    if (version) { ctx.unbound = true; return; }
+    throw new ProfileError("Runtime Bot is unbound. Specify -p <name> or --env-file <path> explicitly.");
+  }
+  if (service && route.kind !== "profile")
+    throw new ProfileError("No service is bound to this env file. Specify -p <name> explicitly.");
+  const launch = loadRuntimeLaunch(route, ctx.env, ctx.home);
+  rememberSensitive(launch.env, ctx.secrets!);
+  ctx.runtimeLaunch = launch;
+  if (route.wandaHome) ctx.env.WANDA_HOME = route.wandaHome;
+  if (route.kind === "profile")
+    ctx.profile = resolveProfileLayout(route.wandaHome, route.profile, profileDeps(ctx).platform, ctx.home);
+}
+
 export async function runCli(argv: string[], overrides: Partial<CliContext> = {}): Promise<number> {
   const appRoot = overrides.appRoot ?? fileURLToPath(new URL("..", import.meta.url));
   const ctx: CliContext = {
@@ -657,6 +687,9 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
     ...overrides,
   };
   ctx.env = { ...ctx.env };
+  const route = decodeRuntimeRouting(ctx.env.WANDA_RUNTIME_ROUTE);
+  delete ctx.env.WANDA_RUNTIME_ROUTE;
+  if (ctx.env.WANDA_HOME?.trim()) ctx.env.WANDA_HOME = resolveWandaHome(ctx.env, ctx.home, ctx.cwd);
   ctx.secrets = new Set<string>();
   rememberSensitive(ctx.env, ctx.secrets);
   const stdout = ctx.stdout, stderr = ctx.stderr;
@@ -689,24 +722,24 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
       delete ctx.env.WANDA_BOT;
     } else {
       const selected = explicit || ctx.env.WANDA_PROFILE?.trim() || ctx.env.WANDA_BOT?.trim();
+      const endOfOptions = argv.indexOf("--");
+      const options = endOfOptions < 0 ? argv : argv.slice(0, endOfOptions);
+      const command = (argv[0] === "gateway" || argv[0] === "service" ? argv[1] : argv[0]) ?? "";
       if (selected) {
-        const endOfOptions = argv.indexOf("--");
-        const options = endOfOptions < 0 ? argv : argv.slice(0, endOfOptions);
-        const command = argv[0] === "gateway" || argv[0] === "service" ? argv[1] : argv[0];
         if (options.some(arg => arg === "--env-file" || arg.startsWith("--env-file=")))
           throw new ProfileError("Profile selection cannot be combined with --env-file.");
-        if (SERVICE_COMMANDS.has(command ?? "") && argv.includes("--all"))
+        if (SERVICE_COMMANDS.has(command) && options.includes("--all"))
           throw new ProfileError("Profile selection cannot be combined with service --all.");
-        if (command === "paseo" && argv.includes("--all"))
+        if (command === "paseo" && options.includes("--all"))
           throw new ProfileError("Profile selection cannot be combined with paseo --all.");
         ctx.profile = resolveProfileLayout(resolveWandaHome(ctx.env, ctx.home), selected, profileDeps(ctx).platform, ctx.home);
         if (selected !== "default") requireProfile(ctx.profile);
         else if (fs.existsSync(ctx.profile.profileDir)) guardProfileDirectory(ctx.profile.profileDir);
-        try { readProfileEnv(ctx.profile, { secrets: ctx.secrets }); }
+        try { if (command !== "run") readProfileEnv(ctx.profile, { secrets: ctx.secrets }); }
         catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
         ctx.env.WANDA_ENV_FILE = ctx.profile.envFile;
         ctx.env.WANDA_PROFILE = selected;
-      }
+      } else applyRuntimeDefault(ctx, route, command, options);
     }
     return await executeCli(argv, ctx);
   } catch (error) {
@@ -726,17 +759,20 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
   if (rawCommand !== "acp-proxy" && options.includes("--quiet-if-clean") && actualCommand !== "doctor" && !(rawCommand === "skills" && rest[0] === "audit")) {
     ctx.stderr("[FAIL] --quiet-if-clean is only supported for doctor or skills audit."); return 1;
   }
-  if (!rawCommand || rawCommand === "help" || rawCommand === "-h" || rawCommand === "--help") {
+  const help = rawCommand !== "acp-proxy" && helpRequested(options);
+  if (!rawCommand || rawCommand === "help" || rawCommand === "-h" || rawCommand === "--help" ||
+    (help && (SERVICE_COMMANDS.has(actualCommand ?? "") || rawCommand === "run" || rawCommand === "init" || versionCommands.has(rawCommand)))) {
     ctx.stdout(helpText(version));
     return 0;
   }
-  if (rawCommand === "version" || rawCommand === "-v" || rawCommand === "--version") {
+  if (versionCommands.has(rawCommand)) {
     const wandaHome = resolveWandaHome(ctx.env, ctx.home);
     ctx.stdout(`wanda ${version}`);
     ctx.stdout(`app: ${resolve(ctx.appRoot)}`);
-    ctx.stdout(`home: ${wandaHome}`);
+    if (ctx.unbound) { ctx.stdout("runtime: unbound (unresolved)"); return 0; }
+    if (!ctx.runtimeLaunch || ctx.profile) ctx.stdout(`home: ${wandaHome}`);
     if (ctx.profile) ctx.stdout(`profile: ${ctx.profile.name}`);
-    ctx.stdout(`env: ${resolveEnvFile(undefined, ctx.appRoot, ctx.env, ctx.home, ctx.cwd)}`);
+    ctx.stdout(`env: ${ctx.runtimeLaunch?.source?.envFile ?? resolveEnvFile(undefined, ctx.appRoot, ctx.env, ctx.home, ctx.cwd)}`);
     return 0;
   }
 
@@ -753,7 +789,7 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
   if (command === "profile" || command === "bot") return runProfiles(args, ctx);
 
   if (SERVICE_COMMANDS.has(command)) {
-    if (args.includes("--all")) return runAll(command, args, ctx);
+    if (options.includes("--all")) return runAll(command, args, ctx);
     const normalized = command === "logs" ? normalizeLogFlags(args) : args;
     const result = await runService([command, ...normalized], serviceDeps(ctx));
     // A fixed protocol marker is not user data and must stay byte-exact after redaction.
@@ -773,7 +809,7 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
 
   if (command === "paseo") {
     const { parsePaseoArgs, runPaseoCommand, formatPaseoResult, PASEO_USAGE } = await import("./ops/paseo.js");
-    if (!args.length || args.includes("--help") || args.includes("-h")) {
+    if (!args.length || help) {
       ctx.stdout(PASEO_USAGE);
       return 0;
     }
@@ -807,7 +843,7 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
   if (command === "brain-context") {
     setLogStream("stderr");
     const usage = "Usage: wanda [-p <name>] brain-context [--cwd <path>] [--env-file <path>] [--json]";
-    if (args.includes("--help") || args.includes("-h")) { ctx.stdout(usage); return 0; }
+    if (help) { ctx.stdout(usage); return 0; }
     let json = false, envFile: string | undefined, sessionCwd: string | undefined;
     const seen = new Set<string>();
     for (let i = 0; i < args.length; i++) {
@@ -868,7 +904,7 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
       parseHistoryArgs, parseHistoryAppendArgs, parseHistoryAppendPayload,
       formatHistoryResult, HISTORY_USAGE,
     } = await import("./bridge/memory/history-cli.js");
-    if (args.includes("--help")) { ctx.stdout(HISTORY_USAGE); return 0; }
+    if (help) { ctx.stdout(HISTORY_USAGE); return 0; }
     if (args[0] === "index") {
       try {
         const rest = args.slice(1), force = rest.includes("--rebuild");
@@ -927,7 +963,7 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
 
   if (command === "memory") {
     const { parseMemoryArgs, formatMemoryResult, MEMORY_USAGE } = await import("./bridge/memory/cli.js");
-    if (args.includes("--help")) { ctx.stdout(MEMORY_USAGE); return 0; }
+    if (help) { ctx.stdout(MEMORY_USAGE); return 0; }
     let parsed;
     try { parsed = parseMemoryArgs(args); }
     catch { ctx.stderr(MEMORY_USAGE); return 1; }
@@ -954,7 +990,7 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
 
   if (command === "review") {
     const { parseReviewArgs, executeReviewArgs, formatReviewResult, REVIEW_USAGE } = await import("./bridge/review/cli.js");
-    if (args.includes("--help")) { ctx.stdout(REVIEW_USAGE); return 0; }
+    if (help) { ctx.stdout(REVIEW_USAGE); return 0; }
     let parsed;
     try { parsed = parseReviewArgs(args); } catch { ctx.stderr(REVIEW_USAGE); return 1; }
     try {
@@ -969,7 +1005,7 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
 
   if (command === "skills") {
     const { parseSkillsArgs, executeSkillsArgs, formatSkillsCliResult, SKILLS_USAGE } = await import("./bridge/skills/cli.js");
-    if (args.includes("--help") || args.includes("-h")) { ctx.stdout(SKILLS_USAGE); return 0; }
+    if (help) { ctx.stdout(SKILLS_USAGE); return 0; }
     let parsed;
     try { parsed = parseSkillsArgs(args); } catch { ctx.stderr(SKILLS_USAGE); return 1; }
     try {
@@ -1008,10 +1044,9 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
         return 1;
       }
     }
-    const envFile = resolveEnvFile(explicitEnv, ctx.appRoot, ctx.env, ctx.home, ctx.cwd);
-    if (explicitEnv && !fs.existsSync(envFile)) { ctx.stderr(`[FAIL] .env not found: ${envFile}`); return 1; }
-    const env = { ...ctx.env };
-    loadEnvIntoProcess(envFile, env, ctx.profile);
+    const launch = loadCliLaunch(ctx, explicitEnv);
+    rememberSensitive(launch.env, ctx.secrets!);
+    const { env } = launch;
     // Explicit foreground invocation is a human recovery action, unlike the daemon entry.
     const stateFile = expandPath(env.STATE_FILE ?? "~/.wanda/state/state.json", ctx.home);
     const status = inspectInstanceLock(stateFile);
@@ -1024,24 +1059,24 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
     try {
       new RestartGuard(stateFile).reset();
       if (ctx.runForeground) { await ctx.runForeground(env); return 0; }
-      loadEnvIntoProcess(envFile, process.env, ctx.profile);
       const { main } = await import("./index.js");
-      return await main(lock);
+      return await main(lock, launch);
     } finally { lock.release(); }
   }
 
   if (command === "acp-proxy") {
     setLogStream("stderr");
     const endOfOptions = args.indexOf("--");
-    const hasEnvArg = (endOfOptions < 0 ? args : args.slice(0, endOfOptions)).includes("--env-file");
+    const hasEnvArg = (endOfOptions < 0 ? args : args.slice(0, endOfOptions)).some(arg => arg === "--env-file" || arg.startsWith("--env-file="));
     const proxyEnv: NodeJS.ProcessEnv = { ...ctx.env };
-    if (!hasEnvArg && !proxyEnv.WANDA_ENV_FILE && !proxyEnv.AGY_BOT_ENV_FILE) {
+    if (ctx.runtimeLaunch) proxyEnv.WANDA_ENV_FILE = ctx.runtimeLaunch.source!.envFile;
+    else if (!hasEnvArg && !proxyEnv.WANDA_ENV_FILE?.trim() && !proxyEnv.AGY_BOT_ENV_FILE?.trim()) {
       const candidate = resolveEnvFile(undefined, ctx.appRoot, ctx.env, ctx.home, ctx.cwd);
       if (fs.existsSync(candidate)) proxyEnv.WANDA_ENV_FILE = candidate;
     }
     const runProxy = ctx.runProxy ?? (await import("./backend/agy/proxy.js")).runProxy;
     try {
-      const result = await runProxy(args, proxyEnv);
+      const result = await runProxy(args, proxyEnv, ctx.runtimeLaunch);
       if (result.signal) { process.kill(process.pid, result.signal); return 1; }
       return result.code ?? 1;
     } catch {
