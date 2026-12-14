@@ -7,6 +7,12 @@ function systemdQuote(value: string, exec = false): string {
   if (exec) escaped = escaped.replace(/\$/g, "$$$$");
   return '"' + escaped + '"';
 }
+
+function systemdPath(value: string): string {
+  const escaped = clean(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%");
+  return /[\s"\\]/.test(value) ? '"' + escaped + '"' : escaped;
+}
+
 export function renderSystemdUnit(o: RenderOptions): string {
   validateRender(o);
   return `[Unit]
@@ -18,7 +24,7 @@ StartLimitBurst=3
 
 [Service]
 Type=simple
-WorkingDirectory=${systemdQuote(o.repoRoot)}
+WorkingDirectory=${systemdPath(o.repoRoot)}
 ExecStart=${[o.nodePath, "--env-file=" + o.envFile, o.distEntry].map(s => systemdQuote(s, true)).join(" ")}
 Environment=${systemdQuote("PATH=" + persistentPath(o.path))}
 Restart=on-failure

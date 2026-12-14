@@ -137,6 +137,7 @@ for (const platform of ["darwin", "linux"]) {
 
 test("systemd optional profile description preserves default, escapes specifiers and rejects directive injection", () => {
   assert.match(renderSystemdUnit(renderOptions), /^Description=Wanda$/m);
+  assert.match(renderSystemdUnit(renderOptions), /^WorkingDirectory=\/repo$/m);
   assert.match(renderSystemdUnit({ ...renderOptions, description: "Wanda (writing)" }), /^Description=Wanda \(writing\)$/m);
   assert.match(renderSystemdUnit({ ...renderOptions, description: "Wanda %h" }), /^Description=Wanda %%h$/m);
   assert.throws(() => renderSystemdUnit({ ...renderOptions, description: "Wanda\nExecStart=unsafe" }), /control characters/);
