@@ -127,12 +127,31 @@
       <div class="container">
         <div class="cl-list">
 
+          <article class="cl-entry" id="v3.1.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v3.1.0"><span class="cl-hash">#</span>v3.1.0</a>
+                <span class="cl-badge cl-badge-latest">最新</span>
+              </div>
+              <time class="cl-date" datetime="2026-12-20">2026 年 12 月 20 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v3.1.0" target="_blank" rel="noopener">GitHub Releases ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>輕量訊息反應與貼圖理解</h2>
+              <p class="cl-summary">日常輕鬆回應或接梗時，Wanda 現在可以直接在 Telegram 原訊息上貼一個表情符號，不必每次都回一段文字。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">Telegram 原生訊息反應：</span>在正常完成的單則輕互動回合中，Wanda 可用精選安全表情直接貼在你的訊息上並清除等待提示；原生反應失敗時平滑退回單一表情文字。</li>
+                <li><span class="cl-item-title">接收貼圖表情：</span>Telegram 貼圖會自動擷取關聯的 Emoji 送入對話（不下載貼圖檔案），日常傳貼圖也能自然接話。</li>
+                <li><span class="cl-item-title">統一的 <code>wanda/core</code> 反應介面：</span>透過 <code>wanda/core</code> 正式匯出 <code>parseAgentOutput</code>、<code>turnReactionContext</code> 與 <code>resolveTurnReaction</code>，純反應以規範 Emoji 歸檔，並嚴格排除權限拒絕、異常中斷、工具呼叫與中途插話回合。</li>
+              </ul>
+            </div>
+          </article>
+
           <article class="cl-entry" id="v3.0.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
                 <a class="cl-ver" href="#v3.0.0"><span class="cl-hash">#</span>v3.0.0 – v3.0.2</a>
                 <span class="cl-badge">重大更新</span>
-                <span class="cl-badge cl-badge-latest">最新</span>
               </div>
               <time class="cl-date" datetime="2026-12-19">2026 年 12 月 19 日</time>
               <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v3.0.2" target="_blank" rel="noopener">GitHub Releases ↗</a>
