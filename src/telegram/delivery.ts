@@ -1,4 +1,5 @@
 import type { Bot, Context, InlineKeyboard } from "grammy";
+import { DEFAULT_REACTION_EMOJIS } from "../bridge/agent-output.js";
 import type { SessionManager } from "../bridge/session/manager.js";
 import { backendMessageKeys, t, resolveLocale, UiError, UiErrorCode, formatUiError, type Locale, type MessageKey } from "../i18n.js";
 import { log, logTelegramError, redactSecrets } from "../logger.js";
@@ -54,6 +55,16 @@ export function createDelivery(bot: Bot, config: TelegramBotConfig, manager: Ses
       return false;
     }
   });
+  const setMessageReaction = async (chatKey: string, messageId: number, emoji: string, extraSignal: AbortSignal): Promise<boolean> => {
+    const allowed = DEFAULT_REACTION_EMOJIS.find(value => value === emoji);
+    if (!allowed || !Number.isSafeInteger(messageId) || messageId <= 0 || isTopicDeleted(chatKey) || shutdownSignal.aborted || extraSignal.aborted) return false;
+    // One bounded attempt: a 429 or unsupported reaction must never hold up the text fallback.
+    const signal = AbortSignal.any([shutdownSignal, extraSignal, AbortSignal.timeout(2000)]);
+    try {
+      return await abortable(bot.api.setMessageReaction(parseChatKey(chatKey).chatId, messageId, [{ type: "emoji", emoji: allowed }],
+        {}, signal as unknown as Parameters<typeof bot.api.setMessageReaction>[4]), signal);
+    } catch { return false; }
+  };
   const typingInFlight = new Set<string>();
   const lastTypingAt = new Map<string, number>();
   const typing = (chatKey: string, extraSignal?: AbortSignal, options?: { bypassThrottle?: boolean }): Promise<void> => {
@@ -123,7 +134,7 @@ export function createDelivery(bot: Bot, config: TelegramBotConfig, manager: Ses
   };
 
   return {
-    key, tr, ct, argument, safe, reply, send, sendText, editText, deleteMessage, sendPlainChunks, sendFormatted,
+    key, tr, ct, argument, safe, reply, send, sendText, editText, deleteMessage, setMessageReaction, sendPlainChunks, sendFormatted,
     removeProviderButtons, typing, telegramRetry, noticeKey, errorText,
   };
 }

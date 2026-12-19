@@ -57,7 +57,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       return false;
     },
   });
-  const { enqueue, flushInbound, hasPendingInbound, claimPendingAck } = inbound;
+  const { enqueue, flushInbound, hasPendingInbound, claimInbound } = inbound;
   const sendFiles = createFileSender({ bot, manager, tr, send }, output);
   let uiPruneTimer: NodeJS.Timeout | undefined;
   function ensureUiPrune() {
@@ -95,9 +95,9 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   };
   const unsubscribe = manager.onEvent(createBotEventHandler({
     host: uiHost, registry, output, quotaProbe, retryUi,
-    renderers, claimPendingAck, clearRenderers, batcher: inbound, getScheduler,
+    renderers, claimInbound, clearRenderers, batcher: inbound, getScheduler,
     busyUi, cwdUi, cronUi, reviewUi, skillsUi, telegramRetry, typing, deleteMessage, noticeKey,
-    editMessage: editText,
+    editMessage: editText, setMessageReaction: delivery.setMessageReaction,
   }), () => log("telegram_error"));
 
   bot.use(async (ctx, next) => {
@@ -157,6 +157,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
 
   bot.on("message:text", safe(receiveText));
   bot.on(["message:photo", "message:document"], safe(inbound.enqueueAttachment));
+  bot.on("message:sticker", safe(inbound.enqueueSticker));
   bot.on("message", safe(ctx => reply(ctx, ct(ctx, "unsupportedMessage"))));
   bot.catch(logTelegramError);
 

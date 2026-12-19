@@ -236,6 +236,7 @@ export class PromptDelivery {
       if (r.tracker.activeTurn !== turn) return;
       // Do not let a late response from a reset/closed turn repopulate usage.
       if (result.usage !== undefined && r.session) r.session.lastTurnUsage = result.usage;
+      if (result.interrupted || result.stopReason !== "end_turn") turn.abnormalStop = true;
       if (result.interrupted) turn.cancelSource ??= "lifecycle";
       r.tracker.settle(rpcId, false, result.stopReason === "cancelled");
     }, error => {
@@ -273,6 +274,8 @@ export class PromptDelivery {
     const sessionId = r.state.activeSessionId!;
     let started: ActiveTurn | undefined;
     this.env.checkedClient(client);
+    // The original turn can settle before the steer acknowledgement reaches this continuation.
+    previous.steerAttempted = true;
     const result = await client.steer(sessionId, content, { onPermissionAbort: () => {
       if (started && r.tracker.activeTurn === started && r.sessionEpoch === epoch) this.permissionAbort(chatKey, r, sessionId);
     } });

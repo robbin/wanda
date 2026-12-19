@@ -522,6 +522,7 @@ test("core-runtime exports expected headless runtime surface", () => {
     "StateStore", "SessionManager", "MEMORY_FLUSH_PROMPT", "turnText", "rawTurnText", "encodeChatKey", "parseChatKey",
     "seedSkillManager", "loadLongTermMemory", "MAX_MEMORY_BYTES", "queryHistory", "knowledgeCapture",
     "extractOutboundFiles", "prepareOutboundFile", "OutboundFileError",
+    "parseAgentOutput", "extractReactionDirectives", "normalizeReactionEmoji", "DEFAULT_REACTION_EMOJIS", "resolveTurnReaction", "turnReactionContext", "turnToolCount",
     "extractSkillProposalDirectives", "saveUpload", "UPLOAD_FAILED", "DEFAULT_UPLOAD_DIR_NAME",
     "CORE_UPLOAD_DIR_NAME", "ALLOWED_UPLOAD_DIR_NAMES",
     "UiError", "UiErrorCode", "t", "resolveLocale", "documentPrompt", "formatUiError",

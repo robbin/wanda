@@ -7,6 +7,7 @@ import { dirname, resolve } from "node:path";
 import type { Message } from "grammy/types";
 import { BOT_INSTRUCTIONS_FILENAME, MAX_BOT_INSTRUCTIONS_BYTES, BUILTIN_SESSION_INSTRUCTIONS, BUILTIN_CORE_SESSION_INSTRUCTIONS,
   securityBaselineInstructions, loadCustomBotInstructions, buildSessionInstructions, applySessionInstructions, memoryInstructions, skillInstructions, cronInstructions } from "../src/bridge/session/instructions.js";
+import { DEFAULT_REACTION_EMOJIS } from "../src/bridge/agent-output.js";
 import { SessionManager } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { AgyBackend } from "../src/backend/agy/client.js";
@@ -60,6 +61,16 @@ test("Telegram and generic bridge instructions reserve file directives for reque
   for (const phrase of ["50 MB/file, 10 files/turn", "PNG/JPEG/WebP up to 10 MB", "2–10 consecutive photos", "MP3/M4A/OGG/WAV/FLAC/AAC"])
     assert.ok(BUILTIN_SESSION_INSTRUCTIONS.includes(phrase), phrase);
 });
+test("only the default Telegram intro suggests optional reactions for casual chat", t => {
+  const h = files(t);
+  const { text } = buildSessionInstructions(h.options);
+  for (const phrase of ["Casual chat (BOT.md style)", "optional last or sole line [[react: <emoji>]]", DEFAULT_REACTION_EMOJIS.join(" "),
+    "Never for serious Q&A, tools, files, errors or refusals"]) assert.ok(text.includes(phrase), phrase);
+  for (const options of [{ channel: "acp" }, { channel: "other" }, { channelInstructions: { intro: "custom" } }, { contextOnly: true }]) {
+    assert.doesNotMatch(buildSessionInstructions({ ...h.options, ...options }).text, /\[\[react:/);
+  }
+});
+
 test("all channel intros and context-only sessions keep the same baseline before personal content", t => {
   const h = files(t), baseline = securityBaselineInstructions();
   writeFileSync(h.path, "Custom instructions");

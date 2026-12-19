@@ -5,7 +5,7 @@ import { redactDiagnostics, reportLocalDiagnostic } from "../../core/diagnostics
 import { log } from "../../logger.js";
 import { encodeChatKey } from "../chat-key.js";
 import { appendHistory, redactHistory } from "../memory/history.js";
-import { extractOutboundFiles } from "../agent-output.js";
+import { parseNonInteractiveOutput } from "../agent-output.js";
 import type { IsolatedTaskOptions, IsolatedTaskResult } from "../session/isolated-runner.js";
 import { jobHash, ScheduleError, schedules, schedulesStat, toCronExecutionMode, type CronJob } from "./definition.js";
 import { cronSlots } from "./expr.js";
@@ -300,7 +300,9 @@ export class CronScheduler {
         if (previousBackoff !== this.backoff) this.reschedule();
       }
     } catch { result = { ...base, status: "error" }; }
-    const visible = extractOutboundFiles(result.text).text.replace(/(?![\n\t\u200d])[\p{Cc}\p{Cf}]/gu, "");
+    const { outbound, deliveryText } = parseNonInteractiveOutput(result.text);
+    if (deliveryText !== result.text) result = { ...result, text: deliveryText };
+    const visible = outbound.text.replace(/(?![\n\t\u200d])[\p{Cc}\p{Cf}]/gu, "");
     const summary = redactHistory(redactDiagnostics(visible)).trim();
     const failed = result.status === "error" || result.status === "timeout";
     const muted = failed && source === "scheduled" && last.lastErrorNotifiedAt && +now - Date.parse(last.lastErrorNotifiedAt) < 360 * minute;

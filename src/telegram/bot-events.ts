@@ -43,7 +43,7 @@ export interface BotEventsDeps {
   retryUi: ReturnType<typeof createRetryUi>;
   quotaProbe: QuotaProbe;
   renderers: Map<string, { chatKey: string; renderer: ProgressRenderer; skillFlight: SkillFlight; startedAt: number }>;
-  claimPendingAck(chatKey: string): InitialAckHandle | undefined;
+  claimInbound(chatKey: string): { initialAck?: InitialAckHandle; reactionMessageId?: number } | undefined;
   clearRenderers(chatKey: string): void;
   batcher: { clearChat(chatKey: string): void };
   getScheduler: () => CronScheduler | undefined;
@@ -54,6 +54,7 @@ export interface BotEventsDeps {
   skillsUi: ReturnType<typeof createSkillsUi>;
   telegramRetry: typeof retryFn;
   typing: Delivery["typing"];
+  setMessageReaction: Delivery["setMessageReaction"];
   deleteMessage: (chatKey: string, messageId: number, extraSignal?: AbortSignal) => Promise<boolean>;
   noticeKey: (code: MessageKey) => MessageKey;
   editMessage: (chatKey: string, messageId: number, text: string, options?: Parameters<TelegramUiHost["bot"]["api"]["editMessageText"]>[3], extraSignal?: AbortSignal) => Promise<unknown>;
@@ -281,7 +282,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
     if (e.kind === "turn-start") {
       const baseCwd = manager.outboundBaseCwd(e.chatKey);
       const skillFlight = skillsUi.createFlight(e.chatKey), queueNotice = busyUi.beforeTurnOutput(e.chatKey);
-      const initialAck = deps.claimPendingAck(e.chatKey);
+      const { initialAck, reactionMessageId } = deps.claimInbound(e.chatKey) ?? {};
       const startedAt = Math.min(initialAck?.startedAt ?? e.turn.startedAt, e.turn.startedAt);
       let anchorSeq = 0;
       let inOutputLock = false;
@@ -304,6 +305,8 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
             if (signal?.aborted || shutdownSignal.aborted || error instanceof DeletedTopicError || isThreadNotFoundError(error)) throw error;
             return false;
           }),
+        react: reactionMessageId === undefined ? undefined : (emoji, signal) =>
+          runOrdered(() => deps.setMessageReaction(e.chatKey, reactionMessageId, emoji, signal), { signal, priority: "best-effort" }),
         isDisplaced: () => output.activity(e.chatKey) > anchorSeq,
         withOutputLock: (action, signal) => queueNotice.then(() => ordered(e.chatKey, async () => {
           inOutputLock = true;
@@ -321,7 +324,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
         // Freeze both the preference and metadata before any queued Telegram work.
         const footer = e.outcome === "completed" && (e.origin ?? "interactive") === "interactive" && manager.footerEnabled(e.chatKey)
           ? replyFooter(e.chatKey, entry.startedAt) : undefined;
-        const final = entry.renderer.finish(e.turn, e.outcome, footer).finally(() => { renderers.delete(id); skillsUi.releaseFlight(entry.skillFlight); });
+        const final = entry.renderer.finish(e.turn, e.outcome, footer, e.origin).finally(() => { renderers.delete(id); skillsUi.releaseFlight(entry.skillFlight); });
         output.trackFinal(e.chatKey, final);
       }
       if (e.retryOffer && !e.rateLimitPending) deliverRecovery(e.chatKey, e.retryOffer);

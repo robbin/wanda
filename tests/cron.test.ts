@@ -426,9 +426,32 @@ test("full prefers allow_once, falls back allow_always, never guesses; non-full 
   assert.ok(h.calls.some(c => c.kind === "mode" && c.value === "auto"));
   assert.equal(h.manager["runtimes"].size, 0); assert.equal(h.manager["events"]["earlyMetadata"].size, 0); assert.equal(fs.existsSync(h.stateFile), false);
 });
+test("isolated results never substitute a reaction for text or hide file requests", async t => {
+  const h = isolated(t);
+  for (const [index, body] of ["", "answer", "[[send-file:report.txt]]", "[[NO_NOTIFY]]", "[[NO_NOTIFY]]\n[[skill-proposal:12345678]]"].entries()) {
+    const run = h.manager.runIsolatedTask({ ...h.options, heartbeat: true });
+    await until(() => h.calls.filter(c => c.kind === "prompt").length === index + 1);
+    h.update("[[react:👍]]\n" + body); h.finish();
+    const result = await run;
+    assert.equal(result.status, body === "[[NO_NOTIFY]]" ? "silent" : "ok");
+    assert.equal(result.text, body);
+  }
+});
+
+test("cron strips reactions before delivery even for results outside the isolated runner", async t => {
+  const h = scheduling(t);
+  h.put([basic]); h.approveAll();
+  h.manager.runIsolatedTask = async o => ({ status: "ok", text: "[[react:👍]]", cwd: o.cwd, durationMs: 1 });
+  h.scheduler.tick();
+  await until(() => h.deliveries.length === 1);
+  assert.equal(h.deliveries[0]!.text, "");
+  assert.equal(fs.existsSync(resolve(h.cwd, "history")), false);
+});
+
 test("heartbeat silence is exact, heartbeat-only, and requires no outbound requests", async t => {
   const h = isolated(t); let count = 0;
-  for (const [text, heartbeat, status] of [[" [[no_notify]] \n", true, "silent"], ["[[NO_NOTIFY]]", false, "ok"], ["extra [[NO_NOTIFY]]", true, "ok"], ["[[NO_NOTIFY]]\n[[send-file: report.txt]]", true, "ok"]] as const) {
+  for (const [text, heartbeat, status] of [[" [[no_notify]] \n", true, "silent"], ["[[NO_NOTIFY]]", false, "ok"], ["extra [[NO_NOTIFY]]", true, "ok"], ["[[NO_NOTIFY]]\n[[send-file: report.txt]]", true, "ok"],
+    ["[[NO_NOTIFY]]\n[[skill-proposal:12345678]]", true, "ok"]] as const) {
     const run = h.manager.runIsolatedTask({ ...h.options, heartbeat }); await until(() => h.calls.filter(c => c.kind === "prompt").length === count + 1);
     h.update(text); h.finish(); assert.equal((await run).status, status); count++;
   }

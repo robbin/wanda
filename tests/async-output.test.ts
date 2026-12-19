@@ -107,6 +107,18 @@ test("session change flushes old text; reset/dispose drop timers and reject furt
   h.observe(message("stopped")); h.b.recordTurnUpdate("1", "s", message("x", "id")); h.b.flush("1");
   assert.equal(h.outputs.length, 1); assert.equal(h.b["pending"].size, 0); assert.equal(h.b["sessions"].size, 0);
 });
+test("async reactions are inert while file and proposal directives still reach delivery", async t => {
+  const h = setup(t, { asyncOutput: { textSettleMs: 60_000 }, historyArchiveEnabled: true });
+  await h.manager.ensureSession("1");
+  const delivery = "[[send-file:report.txt]]\n[[skill-proposal:12345678]]\nResult";
+  for (const value of ["[[react:👍]]", "[[react:invalid]]\n" + delivery]) {
+    await emitUpdate(h, message(value));
+    h.manager["asyncOutput"].flush("1");
+  }
+  assert.deepEqual(asyncEvents(h).map(e => e.text), [delivery]);
+  assert.deepEqual(scanHistory(h.manager.memoryOptions()).rows.map(row => row.text), ["Result"]);
+});
+
 test("settled async output and history preserve ordinary suffixes but redact complete keys", async t => {
   const h = setup(t, { asyncOutput: { textSettleMs: 60_000 }, historyArchiveEnabled: true });
   await h.manager.ensureSession("1");

@@ -1,6 +1,6 @@
 import { parseChatKey } from "../chat-key.js";
 import { appendHistory, type HistoryOrigin } from "../memory/history.js";
-import { parseAgentOutput } from "../agent-output.js";
+import { parseAgentOutput, resolveTurnReaction, turnReactionContext } from "../agent-output.js";
 import { recordSkillUsage } from "../skills/usage.js";
 import { RETRY_TTL, type FailedInputs } from "./failed-inputs.js";
 import type { InteractionCoordinator } from "./interactions.js";
@@ -27,8 +27,9 @@ export class TurnCompletion {
   complete(chatKey: string, r: Runtime, turn: ActiveTurn, outcome: TurnOutcome) {
     r.idleMs = 0;
     const origin = r.archiveOrigin;
-    const hadToolCalls = turn.hadToolCalls || !!turn.activeToolsOverflow || turn.launchedAgents > 0 ||
-      turn.completedTools + turn.failedTools + turn.cancelledTools + turn.activeTools.size > 0;
+    const reactionContext = turnReactionContext(turn, origin, outcome);
+    const hadToolCalls = reactionContext.toolCount > 0;
+    turn.hadToolCalls = hadToolCalls; // Preserve evidence before clearing active tools for turn-end listeners.
     const revision = r.inputRevision;
     const eligible = origin === "interactive" && r.interactiveInputRevision === revision && outcome !== "completed" &&
       !turn.cancelSource && !turn.loopAborted && turn.terminationReason !== "authentication_required" && !this.env.isStopping() &&
@@ -51,9 +52,11 @@ export class TurnCompletion {
     this.host.interactions.invalidateQuestions(chatKey, { code: "ended" });
 
     if (r.compactFlushPending?.turn === turn) r.compactFlushPending.outcome = outcome;
-    if (r.archiveTurn && turn.terminationReason !== "permission_denied")
-      this.archive(chatKey, "assistant", outcome === "completed" ? "message" : "partial",
-        parseAgentOutput(turnText(turn, outcome !== "completed")).outbound.text, turn.sessionId, origin);
+    if (r.archiveTurn && turn.terminationReason !== "permission_denied") {
+      const parsed = parseAgentOutput(turnText(turn, outcome !== "completed"));
+      const text = outcome === "completed" ? resolveTurnReaction(parsed, reactionContext).displayText : parsed.outbound.text;
+      this.archive(chatKey, "assistant", outcome === "completed" ? "message" : "partial", text, turn.sessionId, origin);
+    }
     this.env.emit({ kind: "turn-end", chatKey, turn, outcome, origin, retryOffer, rateLimitPending: fallback });
     if (fallback) this.env.emit({ kind: "rate-limit-detected", chatKey, hadToolCalls, revision, expiresAt, retryOffer });
     if (origin === "interactive") {

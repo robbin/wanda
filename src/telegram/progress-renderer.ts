@@ -1,4 +1,5 @@
 import { getSecretRegistryRevision } from "../core/secrets.js";
+import type { HistoryOrigin } from "../bridge/memory/history.js";
 import type { OutboundFileRequest } from "../bridge/agent-output.js";
 import { log, logTelegramError } from "../logger.js";
 import type { ActiveTurnView as ActiveTurn } from "../bridge/session/types.js";
@@ -29,6 +30,7 @@ export interface ProgressPort {
   send(text: string, parseMode?: "HTML", signal?: AbortSignal): Promise<number>;
   edit(messageId: number, text: string, parseMode?: "HTML", signal?: AbortSignal, bestEffort?: boolean): Promise<void>;
   delete?: (messageId: number, signal?: AbortSignal) => Promise<boolean>;
+  react?: (emoji: string, signal: AbortSignal) => Promise<boolean>;
   isDisplaced?: () => boolean;
   withOutputLock?: <T>(action: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
   typing?(signal?: AbortSignal): Promise<void>;
@@ -142,6 +144,14 @@ export class ProgressRenderer {
   }
   private runLocked<T>(action: () => Promise<T>): Promise<T> {
     return this.port.withOutputLock ? abortable(this.port.withOutputLock(action, this.signal), this.signal) : action();
+  }
+  private async tryReact(emoji: string): Promise<boolean> {
+    if (!this.port.react || this.terminated || this.signal.aborted) return false;
+    try { return await abortable(this.port.react(emoji, this.signal), this.signal); }
+    catch (error) {
+      if (this.isTerminalError(error)) throw error;
+      return false;
+    }
   }
   private async tryDelete(messageId: number): Promise<boolean> {
     if (!this.port.delete) return false;
@@ -288,13 +298,13 @@ export class ProgressRenderer {
     }
     if (!skipped) this.previous = plain;
   }
-  finish(turn: ActiveTurn, outcome: TurnOutcome, footer?: string): Promise<void> {
+  finish(turn: ActiveTurn, outcome: TurnOutcome, footer?: string, origin?: HistoryOrigin): Promise<void> {
     if (this.ended) return this.work;
     this.ended = true; this.turn = turn;
     this.stopTimers();
     this.work = this.work.then(async () => {
-      if (this.terminated) return;
-      const { proposals, outbound, chunks, single, summary } = formatFinalReply(turn, outcome, this.locale(), footer);
+      if (this.terminated || this.signal.aborted) return;
+      const { proposals, outbound, reaction, reactionOnly, chunks, single, summary } = formatFinalReply(turn, outcome, this.locale(), footer, origin);
       if (single && single.plain.length <= 3800 && (!footer || (single.html?.length ?? 0) <= 3800)) {
         const deliverAtBottom = async () => {
           await this.retirePlaceholder(summary(this.now() - this.startedAt));
@@ -302,7 +312,17 @@ export class ProgressRenderer {
           await sendFormatted(single, (body, mode) => this.port.send(body, mode, this.signal), undefined, this.signal);
         };
         await this.runLocked(async () => {
-          if (this.terminated) return;
+          if (this.terminated || this.signal.aborted) return;
+          if (reactionOnly && reaction) {
+            const reacted = await this.tryReact(reaction);
+            if (this.terminated || this.signal.aborted) return;
+            if (this.messageId !== undefined && (reacted || this.port.isDisplaced?.())) {
+              if (await this.tryDelete(this.messageId)) this.messageId = undefined;
+            }
+            // If deletion failed, replace the placeholder even when the native reaction succeeded.
+            if (!this.signal.aborted && (!reacted || this.messageId !== undefined)) await this.render(single);
+            return;
+          }
           if (this.messageId !== undefined && this.port.isDisplaced?.()) {
             await deliverAtBottom();
           } else {
@@ -321,6 +341,7 @@ export class ProgressRenderer {
           if (!index && !this.terminated) await this.retirePlaceholder(summary(this.now() - this.startedAt));
         }
       }
+      if (reaction && !reactionOnly) await this.tryReact(reaction);
       if (!this.terminated && outcome === "completed" && (proposals.proposalIds.length || proposals.truncated))
         await abortable(this.port.sendSkillProposals?.(proposals.proposalIds, this.signal, proposals.truncated) ?? Promise.resolve(), this.signal);
       if (!this.terminated && outbound && (outbound.requests.length || outbound.truncated)) await abortable(this.port.sendFiles?.(outbound.requests, outbound.truncated, this.signal) ?? Promise.resolve(), this.signal);

@@ -59,6 +59,8 @@ What the third-party channel owns:
 
 For channel output, use `turnText(turn, true)` during streaming or after an interrupted turn and `turnText(turn)` on completion. Do not forward raw backend data or serialize whole events. As a final safeguard, call `redactSecrets` on the assembled message before splitting, encoding, or sending it, including any channel-added text.
 
+Use `parseAgentOutput(text)` to remove standalone proposal, file and reaction directives outside code fences. On `turn-end`, use `resolveTurnReaction(parsed, turnReactionContext(turn, origin, outcome))` rather than assembling flags manually. Only a normally completed interactive turn without tools, files, proposals, permission denials, cancellation or attempted steering can carry a reaction. Use `text` for the body and `displayText` for a text-only channel. A pure reaction leaves `text` empty. Never use a reaction as a reply to a denied permission request.
+
 Contributing back: keep platform-specific adapters in separate repositories. If extending to another channel (such as Discord, Feishu, or WeChat) uncovers a genuine general-purpose gap in `wanda/core`, open an Issue or PR focused on the headless surface in [`src/core-runtime.ts`](../src/core-runtime.ts).
 
 ## 2. Agent Mode: Desktop Workbenches, IDEs & ACP Clients

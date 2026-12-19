@@ -113,6 +113,12 @@ Batches are bounded to 10 items and a 32000-character collection budget (an indi
 
 `/cancel` and `/new force` discard batches still waiting for debounce; already-started inbound jobs finish registration before cancellation/session changes. Other session/config changes, their menu buttons and native commands flush earlier input first (they can still refuse a switch while a turn is running). Read-only commands leave pending input intact. Shutdown drops unflushed batches, aborts downloads and drains started deliveries.
 
+## Telegram Reactions
+
+In casual chat, the agent may put `[[react: 👍]]` on its own last line, or use it alone for a quick acknowledgement. Wanda can react to a single incoming message, not an album or a batch of messages. If a reaction is unavailable, a reaction-only reply appears as one emoji without a footer. With a written reply, the text comes first and is the only part saved to history. A reaction-only reply is archived as the emoji.
+
+A sticker with a single short standard emoji passes just that emoji to the agent. Wanda does not download the sticker or include its pack name.
+
 ## Agent File Delivery
 
 Use `/send <path> [| caption]` to fetch a local file without interrupting a running turn or suspending guarded stall recovery. Relative paths use the loaded session's cwd, otherwise the default cwd; absolute paths and `~/...` are supported.

@@ -6,7 +6,7 @@ import { log, redactSecrets } from "../../logger.js";
 import { CONSECUTIVE_DENY_LIMIT, migrateApprovalMode } from "../../policy/permission-policy.js";
 import { parseChatKey } from "../chat-key.js";
 import { appendHistory } from "../memory/history.js";
-import { extractOutboundFiles } from "../agent-output.js";
+import { parseAgentOutput } from "../agent-output.js";
 import { buildSideContext } from "./handoff.js";
 import type { IsolatedRunner } from "./isolated-runner.js";
 import type { SessionEnvironment, SessionRuntimes } from "./runtime.js";
@@ -55,7 +55,8 @@ export class SideTasks {
     const mode = kind === "btw" || backend !== this.subscription.capabilities.kind
       ? "plan" : migrateApprovalMode(inherited)?.mode ?? "plan";
     const sideSessionId = this.runtimes.ownsSession(r) ? state.activeSessionId : undefined;
-    const activeAssistantText = r.tracker.activeTurn ? turnText(r.tracker.activeTurn, true) : undefined;
+    const activeAssistantText = kind === "btw" && r.tracker.activeTurn
+      ? parseAgentOutput(turnText(r.tracker.activeTurn, true)).outbound.text : undefined;
     const sideContext = kind === "btw" && (sideSessionId || activeAssistantText)
       ? buildSideContext({ ...this.runtimes.memoryOptions(), historyArchiveEnabled: cfg.historyArchiveEnabled }, {
         chatKey, sessionId: sideSessionId, activeAssistantText,
@@ -77,7 +78,7 @@ export class SideTasks {
         values: { id, count: CONSECUTIVE_DENY_LIMIT } }) : undefined,
     }).then(result => {
       if (!this.env.isStopping() && this.env.controls.generation(chatKey) === gen && kind === "bg") {
-        archive("assistant", `[bg #${id}] ${result.terminationReason ?? result.status}${result.errorKind ? " (" + result.errorKind + ")" : ""}\n` + extractOutboundFiles(result.text).text, result);
+        archive("assistant", `[bg #${id}] ${result.terminationReason ?? result.status}${result.errorKind ? " (" + result.errorKind + ")" : ""}\n` + parseAgentOutput(result.text).outbound.text, result);
         this.env.emit({ kind: "bg-done", chatKey, task: { ...info }, result });
       }
       return result;

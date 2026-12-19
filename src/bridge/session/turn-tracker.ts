@@ -32,6 +32,7 @@ export type CancelSource = "user" | "loop" | "permission" | "lifecycle";
 export interface ActiveTurn {
   cancelSource?: CancelSource; terminationReason?: "upstream_aborted" | "authentication_required" | "permission_denied";
   replayRisk: boolean; hadToolCalls: boolean;
+  hadPermissionDenial?: boolean; abnormalStop?: boolean; steerAttempted?: boolean;
   turnId: string; sessionId: string; inFlightPrompts: Set<RpcId>; steerCount: number; canceling: boolean;
   loopAborted?: boolean; loopToolName?: string;
   failureKind?: BackendErrorKind; substantiveProgress: boolean; cancelConfirmed?: boolean;
@@ -157,6 +158,7 @@ export class TurnTracker {
   permissionDenied(): void {
     const t = this.activeTurn;
     if (!t || t.canceling) return;
+    t.hadPermissionDenial = true;
     // Make the click a segment boundary even without an intervening usage update.
     // Keep both sides together until final redaction (a credential can straddle it).
     if (t.currentSegmentText) t.completedSegments.push(t.currentSegmentText);
