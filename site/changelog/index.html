@@ -130,12 +130,12 @@
           <article class="cl-entry" id="v3.0.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
-                <a class="cl-ver" href="#v3.0.0"><span class="cl-hash">#</span>v3.0.0</a>
+                <a class="cl-ver" href="#v3.0.0"><span class="cl-hash">#</span>v3.0.0 – v3.0.1</a>
                 <span class="cl-badge">Major</span>
                 <span class="cl-badge cl-badge-latest">Latest</span>
               </div>
-              <time class="cl-date" datetime="2026-12-18">December 18, 2026</time>
-              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v3.0.0" target="_blank" rel="noopener">GitHub Releases ↗</a>
+              <time class="cl-date" datetime="2026-12-19">December 19, 2026</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v3.0.1" target="_blank" rel="noopener">GitHub Releases ↗</a>
             </div>
             <div class="cl-body">
               <h2>Three Languages, Four-Layer Memory &amp; Pre-Write Snapshots</h2>
@@ -144,6 +144,7 @@
                 <li><span class="cl-item-title">Three languages throughout:</span> Choose English, Simplified Chinese, or Traditional Chinese for commands, approvals, notifications, and diagnostics.</li>
                 <li><span class="cl-item-title">Four-layer memory:</span> Put topics to sleep, wake them, or merge two under a single lock. MCP can list and read sleeping topics without waking them.</li>
                 <li><span class="cl-item-title">Safer edits:</span> With two-phase snapshots enabled, <code>wanda-fs</code> saves the original text before writing and prunes older copies only after success.</li>
+                <li><span class="cl-item-title">Clearer <code>[Knowledge Index]</code> scope &amp; skip logs (v3.0.1):</span> Clarified that the first-turn index is a bounded navigation sample with scanned-only directory counts, and logged <code>knowledge_index_skipped</code> on Telegram and ACP only for real read, safety, traversal, or timeout issues (#12).</li>
               </ul>
             </div>
           </article>

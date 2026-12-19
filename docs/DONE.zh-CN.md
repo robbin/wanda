@@ -254,3 +254,6 @@
   - [x] 在共享资料、核心记忆、主题记忆、知识库四层中补齐主题管理。`wanda/core` 导出 `memorySleepTopic`、`memoryWakeTopic` 和 `listDormantTopics`。移动前校验版本，休眠主题在 `memory/.dormant/` 保留原名，不参与自动加载或复盘。MCP 可通过 `memory_list({includeDormant:true})` 和 `memory_read({topic, dormant:true})` 显式列出和读取休眠主题。
   - [x] `memoryMergeTopics` 在同一把锁下校验两个活跃主题的版本，备份非空原文，写入已审核的目标内容后再删除或休眠源主题。两个文件并非原子事务，部分成功时返回恢复所需信息，遇到 `stopRetry` 禁止自动重试。
   - [x] `wanda-fs` 新增可选的 `preWriteSnapshot`。修改符合条件的文件时，先取写锁再取快照锁，将原有 UTF-8 字节及 SHA-256 元数据保存在沙箱不可访问的位置，写入成功后才清理旧快照。写入失败只回滚本次快照，持久化结果不确定时保留快照。默认原文件上限 1 MiB，每个路径保留 10 份，总内容预算 20 MiB，保护各路径最新一份及写入中的快照。
+- [x] 明确 `[Knowledge Index]` 有界采样口径并接入异常跳过日志（v3.0.1，#12）
+  - [x] 在 `walkVault`（`src/bridge/knowledge/fs.ts`：单调锁存 `expired()` 并新增独立 `walkError`，保留 `search`/`health`/`links`/`overview` 原有 `budgetReached` 契约）与 `buildKnowledgeIndexContext`（`src/bridge/knowledge/index-context.ts`）中解耦常规裁剪与异常跳过：深度 > 2、15 条、1.5 KiB、256 文件、1024 目录项上限及非候选不可读文件不再误报 `skipped`，并在返回前补齐尾段超时检测。
+  - [x] 通过 `buildSessionInstructions`（`src/bridge/session/instructions.ts`，`contextOnly` 固定返回 `false`）透传 `knowledgeIndexSkipped`，更新 `[Knowledge Index]` 标题明确有界样本与扫描计数范围；在 `src/logger.ts` 登记无附加细节的封闭事件 `knowledge_index_skipped` 并接入 Telegram（`src/bridge/session/prompt-delivery.ts`）与 ACP（`src/acp-proxy/proxy.ts`）首轮注入，同步双语 `docs/reference*.md` 与回归测试（3,862/3,862 主仓测试全绿）。
