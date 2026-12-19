@@ -49,14 +49,15 @@ export function createInbound({ bot, config, manager, output, delivery, fetch, h
   interface PendingAck extends InitialAckHandle {
     chatKey: string;
     startedSend: boolean;
-    readyForTurn: boolean;
   }
   const pendingAcks = new Map<string, PendingAck>();
-  const claimPendingAck = (chatKey: string): InitialAckHandle | undefined => {
-    const ack = pendingAcks.get(chatKey);
-    if (!ack?.readyForTurn) return;
-    pendingAcks.delete(chatKey);
-    return ack;
+  // A previous final delivery can suppress an early ack without making this batch ambiguous.
+  const submitting = new Map<string, { initialAck?: InitialAckHandle; reactionMessageId?: number }>();
+  const claimInbound = (chatKey: string) => {
+    const input = submitting.get(chatKey);
+    if (input?.initialAck) pendingAcks.delete(chatKey);
+    submitting.delete(chatKey);
+    return input;
   };
   const clearPendingAck = (chatKey: string) => {
     const ack = pendingAcks.get(chatKey);
@@ -69,7 +70,7 @@ export function createInbound({ bot, config, manager, output, delivery, fetch, h
     const controller = new AbortController(), { signal } = controller;
     const initialText = tr(chatKey, "processing");
     const ack: PendingAck = {
-      chatKey, startedAt: Date.now(), initialText, startedSend: false, readyForTurn: false,
+      chatKey, startedAt: Date.now(), initialText, startedSend: false,
       abort: () => controller.abort(),
       ready: ordered<AckResult>(chatKey, async () => {
         ack.startedSend = true;
@@ -154,11 +155,12 @@ export function createInbound({ bot, config, manager, output, delivery, fetch, h
       }
       if (cancelled() || (!batch.images.length && !batch.documents.length && !batch.text)) return;
       // No await between the second admission check and synchronous control-queue registration.
-      if (ack) {
-        if (manager.isChatIdleForTurn(chatKey)) ack.readyForTurn = true;
-        else void releasePendingAck(ack);
-      }
-      await manager.submitBatch(chatKey, batch);
+      if (manager.isChatIdleForTurn(chatKey)) {
+        const item = items.length === 1 ? items[0] : undefined;
+        submitting.set(chatKey, { initialAck: ack, reactionMessageId: item && !item.mediaGroupId ? item.messageId : undefined });
+      } else if (ack) void releasePendingAck(ack);
+      try { await manager.submitBatch(chatKey, batch); }
+      finally { submitting.delete(chatKey); }
     } catch (error) {
       if (cancelled()) return;
       if (!ack) throw error;
@@ -213,7 +215,7 @@ export function createInbound({ bot, config, manager, output, delivery, fetch, h
     assertTopicOpen(chatKey);
   };
 
-  const enqueue = (ctx: Context, source?: AttachmentSource) => {
+  const enqueue = (ctx: Context, source?: AttachmentSource, stickerEmoji?: string) => {
     if (stopping || isTopicDeleted(key(ctx))) return;
     const chatKey = key(ctx), message = ctx.message!;
     manager.userInput(chatKey);
@@ -223,11 +225,20 @@ export function createInbound({ bot, config, manager, output, delivery, fetch, h
       jobId: broadcast.jobId, jobName: broadcast.jobName,
       deliveredAt: broadcast.deliveredAt, summary: broadcast.summary,
     }, MAX_CRON_REPLY_CONTEXT_BYTES) : undefined;
-    const text = applyMessageContext(message.text ?? message.caption ?? "", [original, reference].filter(Boolean).join("\n\n") || undefined);
+    const text = applyMessageContext(stickerEmoji ?? message.text ?? message.caption ?? "", [original, reference].filter(Boolean).join("\n\n") || undefined);
     // enqueue registers any immediate flush synchronously. Commands await its FIFO
     // barrier via flushInbound; the Telegram update loop must not wait for downloads.
     void batcher.enqueue(chatKey, { messageId: message.message_id, mediaGroupId: message.media_group_id,
       textLength: text.length, text, source })?.catch(deliveryError);
+  };
+
+  const standardEmoji = /^\p{RGI_Emoji}$/v;
+  const enqueueSticker = async (ctx: Context) => {
+    const emoji = ctx.message?.sticker?.emoji;
+    // Accept one standard emoji, including text-default forms such as a bare heart.
+    if (typeof emoji === "string" && emoji.length <= 16 && (standardEmoji.test(emoji) || standardEmoji.test(emoji + "\uFE0F"))) {
+      enqueue(ctx, undefined, emoji);
+    } else await delivery.reply(ctx, delivery.ct(ctx, "unsupportedMessage"));
   };
 
   const enqueueAttachment = async (ctx: Context) => {
@@ -242,15 +253,15 @@ export function createInbound({ bot, config, manager, output, delivery, fetch, h
   };
 
   return {
-    enqueue, enqueueAttachment, flushInbound, claimPendingAck,
+    enqueue, enqueueAttachment, enqueueSticker, flushInbound, claimInbound,
     hasPendingInbound: (chatKey: string) => batcher.hasPending(chatKey) || inboundJobs.has(chatKey),
     drop: (chatKey: string) => batcher.drop(chatKey),
     clearChat: (chatKey: string) => {
-      batcher.clearChat(chatKey); clearPendingAck(chatKey);
+      batcher.clearChat(chatKey); submitting.delete(chatKey); clearPendingAck(chatKey);
       for (const flight of inboundFlights) if (flight.chatKey === chatKey) flight.invalidated = true;
     },
     stop: () => {
-      stopping = true; batcher.dispose(); output.abort();
+      stopping = true; batcher.dispose(); submitting.clear(); output.abort();
       for (const chatKey of pendingAcks.keys()) clearPendingAck(chatKey);
     },
     pendingJobs: () => inboundJobs.values(),

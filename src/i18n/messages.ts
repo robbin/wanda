@@ -423,7 +423,7 @@ const translations = {
   nativeCommandsEmpty: ["This session has not advertised any native commands.", "当前会话尚未公布原生命令。", "目前對話尚未公佈原生指令。"],
   setting: ["Updating…", "正在设置…", "正在設定…"],
   unknownCommand: ["Unknown command. Use /help to see available commands.", "未知命令，请用 /help 查看", "未知指令，請用 /help 檢視"],
-  unsupportedMessage: ["This message type is not supported. Send text, an image or a file up to 10MB.", "暂不支持该消息类型；请发送文本、图片或 10MB 内的文件。", "暫不支援該訊息型別；請傳送文字、圖片或 10MB 內的檔案。"],
+  unsupportedMessage: ["Unsupported message. Send text, a sticker with an emoji, or an image or file up to 10MB.", "暂不支持该消息。请发送文字、带表情的贴纸，或 10MB 以内的图片或文件。", "暫不支援該訊息。請傳送文字、帶表情的貼圖，或 10MB 以內的圖片或檔案。"],
   emptyValue: ["(empty value)", "（空值）", "（空值）"],
   submit: ["Submit", "确认提交", "確認提交"],
   cancel: ["Cancel", "取消", "取消"],

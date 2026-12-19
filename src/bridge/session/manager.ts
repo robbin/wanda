@@ -20,7 +20,7 @@ import { sessionBackend, StateStore, type ChatState, type FrontendProvider } fro
 import { FailedInputs, type FailedInput } from "./failed-inputs.js";
 import { eventTurn, type CancelSource } from "./turn-tracker.js";
 import { UiError, UiErrorCode, type Locale } from "../../i18n.js";
-import { parseAgentOutput } from "../agent-output.js";
+import { parseNonInteractiveOutput } from "../agent-output.js";
 import { prepareOutboundFile, type OutboundFile } from "../outbound-files.js";
 import type { MemoryOptions } from "../memory/memory.js";
 import { AsyncOutputBuffer } from "./async-output.js";
@@ -106,8 +106,9 @@ export class SessionManager {
     this.asyncOutput = new AsyncOutputBuffer({
       onOutput: (chatKey, sessionId, text) => {
         this.runtimes.resetIdle(chatKey);
-        this.completion.archive(chatKey, "assistant", "async", parseAgentOutput(text).outbound.text, sessionId);
-        this.emit({ kind: "async-output", chatKey, text });
+        const { outbound, deliveryText } = parseNonInteractiveOutput(text);
+        this.completion.archive(chatKey, "assistant", "async", outbound.text, sessionId);
+        if (deliveryText.trim()) this.emit({ kind: "async-output", chatKey, text: deliveryText });
       },
       onTyping: chatKey => this.emit({ kind: "async-typing", chatKey }),
     }, config.asyncOutput);

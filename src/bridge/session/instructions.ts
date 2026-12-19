@@ -1,6 +1,7 @@
 import { readBoundedFile, optionalStat } from "../../core/safe-fs.js";
 import { resolve } from "node:path";
 import type { PromptContentBlock } from "../../backend/types.js";
+import { DEFAULT_REACTION_EMOJIS } from "../agent-output.js";
 import type { InstructionsOptions } from "../instruction-options.js";
 import { buildKnowledgeIndexContext } from "../knowledge/index-context.js";
 import { loadLongTermMemory, MEMORY_FILENAME } from "../memory/memory.js";
@@ -18,7 +19,8 @@ Use absolute, ~/ or session-cwd-relative paths, never file:// URLs. Never send i
 
 export const BUILTIN_SESSION_INSTRUCTIONS = `Wanda Telegram private-chat bridge.
 ${FILE_DELIVERY}
-Directive lines are hidden. 50 MB/file, 10 files/turn. PNG/JPEG/WebP up to 10 MB preview as photos (2–10 consecutive photos grouped in albums when possible); MP3/M4A/OGG/WAV/FLAC/AAC as audio; others as documents.`;
+Directives hidden. 50 MB/file, 10 files/turn. PNG/JPEG/WebP up to 10 MB (2–10 consecutive photos/album); MP3/M4A/OGG/WAV/FLAC/AAC: audio; else documents.
+Casual chat (BOT.md style): optional last or sole line [[react: <emoji>]]: ${DEFAULT_REACTION_EMOJIS.join(" ")}. Never for serious Q&A, tools, files, errors or refusals.`;
 
 export const BUILTIN_ACP_SESSION_INSTRUCTIONS = `Wanda shared-brain ACP proxy: separate conversations share identity, memory, skills and history. Use native host interaction and delivery.`;
 

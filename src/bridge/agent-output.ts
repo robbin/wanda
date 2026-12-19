@@ -5,6 +5,16 @@ export const MAX_OUTBOUND_FILES_PER_TURN = 10;
 export const MAX_CAPTION_LENGTH = 1024;
 export interface OutboundFileRequest { rawPath: string; caption?: string }
 
+export const DEFAULT_REACTION_EMOJIS = ["👍", "❤", "🔥", "👏", "🎉", "😁", "🤣", "🥰", "🤗", "🙏", "👌", "💯", "🤝", "🫡", "🤔"] as const;
+const defaultReactions: ReadonlySet<string> = new Set(DEFAULT_REACTION_EMOJIS);
+
+export function normalizeReactionEmoji(raw: string, allowed: ReadonlySet<string> = defaultReactions): string | undefined {
+  if (allowed.has(raw)) return raw;
+  if (!raw.endsWith("\uFE0F")) return;
+  const base = raw.slice(0, -1);
+  return allowed.has(base) ? base : undefined;
+}
+
 /** Join raw segments before the consumer applies its own streaming or final redaction. */
 export function joinOutputSegments({ completedSegments, currentSegmentText }: {
   completedSegments: readonly string[]; currentSegmentText: string;
@@ -85,8 +95,89 @@ export function extractOutboundFiles(text: string): { text: string; requests: Ou
   return { text: clean, requests, truncated };
 }
 
-/** Keep proposal-first whitespace semantics. Extraction never authorizes delivery. */
-export function parseAgentOutput(text: string) {
-  const proposals = extractSkillProposalDirectives(text);
-  return { proposals, outbound: extractOutboundFiles(proposals.text) };
+export interface ReactionDirectiveOptions { allowed?: ReadonlySet<string> }
+export interface ParseAgentOutputOptions { allowedReactions?: ReadonlySet<string> }
+export interface ReactionDirectives {
+  text: string; emoji: string | undefined; truncated: number; invalid: number; hadDirective: boolean;
 }
+
+/** Strip every standalone reaction, keeping only the last valid intent. */
+export function extractReactionDirectives(text: string, options?: ReactionDirectiveOptions): ReactionDirectives {
+  const result: ReactionDirectives = { text, emoji: undefined, truncated: 0, invalid: 0, hadDirective: false };
+  if (!/\[\[react:/i.test(text)) return result;
+  result.text = stripDirectives(text, line => {
+    // Trim the payload separately so even an empty directive is removed as invalid.
+    const match = /^\[\[react:(.*)\]\]$/i.exec(line);
+    if (!match) return false;
+    result.hadDirective = true;
+    const emoji = normalizeReactionEmoji(match[1]!.trim(), options?.allowed);
+    if (!emoji) result.invalid++;
+    else {
+      if (result.emoji) result.truncated++;
+      result.emoji = emoji;
+    }
+    return true;
+  });
+  return result;
+}
+
+/** Keep proposal-first whitespace semantics. Extraction never authorizes delivery. */
+export function parseAgentOutput(text: string, options?: ParseAgentOutputOptions) {
+  const proposals = extractSkillProposalDirectives(text);
+  const outbound = extractOutboundFiles(proposals.text);
+  const reaction = extractReactionDirectives(outbound.text, { allowed: options?.allowedReactions });
+  outbound.text = reaction.text;
+  return { proposals, outbound, reaction };
+}
+export type ParsedAgentOutput = ReturnType<typeof parseAgentOutput>;
+
+/** Async and isolated transports still need the original file and proposal lines for delivery. */
+export function parseNonInteractiveOutput(text: string) {
+  const { proposals, outbound, reaction } = parseAgentOutput(text);
+  return { proposals, outbound, deliveryText: reaction.hadDirective ? extractReactionDirectives(text).text : text };
+}
+
+export interface TurnToolStats {
+  activeTools: { readonly size: number }; completedTools: number; failedTools: number; cancelledTools: number; launchedAgents: number;
+  hadToolCalls?: boolean; activeToolsOverflow?: boolean; brainWriteReceipts?: readonly unknown[]; brainWriteReceiptsOverflow?: boolean;
+}
+
+/** Count visible tools, retaining a nonzero lower bound after cleanup or incomplete tool events. */
+export function turnToolCount(turn: TurnToolStats): number {
+  const count = turn.activeTools.size + turn.completedTools + turn.failedTools + turn.cancelledTools + turn.launchedAgents;
+  return count || (turn.hadToolCalls || turn.activeToolsOverflow || turn.brainWriteReceipts?.length || turn.brainWriteReceiptsOverflow ? 1 : 0);
+}
+
+export interface TurnReactionContext {
+  origin: string | undefined; outcome: string; terminationReason?: string; cancelSource?: string;
+  hadPermissionDenial?: boolean; abnormalStop?: boolean; steerAttempted?: boolean;
+  loopAborted?: boolean; textTruncated?: boolean; toolCount: number; steerCount: number;
+}
+
+/** Project only eligibility metadata, never the live turn's text, tools or pending interactions. */
+export function turnReactionContext(
+  turn: TurnToolStats & Omit<TurnReactionContext, "origin" | "outcome" | "toolCount">,
+  origin: string | undefined, outcome: string,
+): TurnReactionContext {
+  const { terminationReason, cancelSource, hadPermissionDenial, abnormalStop, steerAttempted, loopAborted, textTruncated, steerCount } = turn;
+  return { origin, outcome, terminationReason, cancelSource, hadPermissionDenial, abnormalStop, steerAttempted,
+    loopAborted, textTruncated, steerCount, toolCount: turnToolCount(turn) };
+}
+
+export function resolveTurnReaction(parsed: ParsedAgentOutput, turn: TurnReactionContext) {
+  const { outbound, proposals } = parsed;
+  const { text } = outbound;
+  const eligible = turn.origin === "interactive" && turn.outcome === "completed" &&
+    !turn.terminationReason && !turn.cancelSource && !turn.hadPermissionDenial && !turn.abnormalStop &&
+    !turn.loopAborted && !turn.textTruncated && turn.toolCount === 0 && !turn.steerAttempted && turn.steerCount === 0 &&
+    outbound.requests.length === 0 && outbound.truncated === 0 &&
+    proposals.proposalIds.length === 0 && proposals.truncated === 0;
+  const reaction = eligible ? parsed.reaction.emoji : undefined;
+  const hasText = !!text.trim();
+  return {
+    text, reaction, reactionOnly: !!reaction && !hasText,
+    displayText: hasText ? text : reaction ?? "",
+    invalidReactionOnly: !hasText && !reaction && parsed.reaction.hadDirective,
+  };
+}
+export type ResolvedTurnReaction = ReturnType<typeof resolveTurnReaction>;

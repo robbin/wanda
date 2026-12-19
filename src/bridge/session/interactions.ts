@@ -276,6 +276,7 @@ export class InteractionCoordinator {
     if (r) r.tracker.activeTurn?.pendingApprovals.delete(token);
     approval.status = { code: "selected", value: approvalLabel(option.name, 100) };
     if (r && option.kind === "allow_once") r.tracker.approvedTool(request.toolCall);
+    if (r?.tracker.activeTurn && option.kind === "reject_once") r.tracker.activeTurn.hadPermissionDenial = true;
     this.env.emit({ kind: "approval-end", chatKey, approval });
     const sent = client.respondPermission(request.rpcId, { outcome: "selected", optionId: option.optionId });
     if (r) this.host.watch.activity(approval.sessionId, this.host.runtimes.busy(r));

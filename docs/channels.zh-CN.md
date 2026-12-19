@@ -59,6 +59,8 @@ import {
 
 渠道在流式输出或回合中断时使用 `turnText(turn, true)`，正常完成后使用 `turnText(turn)`。不要直接转发后端原始数据或序列化整个事件。最终发送前，对拼好的消息（包括渠道追加的文本）再调用一次 `redactSecrets` 兜底，然后再分块、编码和发送。
 
+用 `parseAgentOutput(text)` 剥离代码围栏外独占一行的提案、文件和反应指令。收到 `turn-end` 时调用 `resolveTurnReaction(parsed, turnReactionContext(turn, origin, outcome))`，不要手动拼装判断字段。只有正常完成且没有工具调用、文件请求、提案、权限拒绝、取消或追加输入尝试的交互回合才能带反应。正文取 `text`，纯文本渠道可展示 `displayText`。纯反应的 `text` 为空，权限被拒后不能把反应当作替代答复。
+
 关于提交 PR：各平台的专属渠道代码建议保持在独立仓库中维护；如果你在扩展 Discord、飞书、微信等新通道时，发现 `wanda/core`（[`src/core-runtime.ts`](../src/core-runtime.ts)）存在通用接口缺口或需要修改 Wanda 源代码，欢迎直接提交聚焦通用能力的 Issue 或 PR 参与评审。
 
 ## 2. Agent Mode：桌面工作台、IDE 与第三方 ACP 客户端

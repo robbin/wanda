@@ -11,7 +11,7 @@ import type { CardStatus } from "../../i18n.js";
 import { log, redactSecrets, redactStreamingSecrets } from "../../logger.js";
 import { buildSessionInstructions } from "./instructions.js";
 import type { SessionEnvironment, SessionRuntimes } from "./runtime.js";
-import { extractOutboundFiles } from "../agent-output.js";
+import { parseNonInteractiveOutput } from "../agent-output.js";
 import { ToolLoopGuard, toolLoopHint, type ToolLoopAction } from "./tool-loop-guard.js";
 import { MAX_TURN_TEXT_CHARS, replyAfterDenial } from "./turn-tracker.js";
 import type { BackgroundTaskInfo, IsolatedTaskResult } from "./types.js";
@@ -269,9 +269,11 @@ export class IsolatedRunner {
         text = reply?.text ?? "";
       }
       if (run.textTruncated) text += "\n\n[output truncated]";
-      const extracted = extractOutboundFiles(text);
-      if (!probing && !run.textTruncated && options.heartbeat && status === "ok" && !extracted.requests.length && !extracted.truncated && /^\[\[NO_NOTIFY\]\]$/i.test(extracted.text.trim())) status = "silent";
-      return { status, text, sessionId, cwd, durationMs: Date.now() - started, errorKind, errorCode };
+      const { proposals, outbound, deliveryText } = parseNonInteractiveOutput(text);
+      if (!probing && !run.textTruncated && options.heartbeat && status === "ok" &&
+          !outbound.requests.length && !outbound.truncated && !proposals.proposalIds.length && !proposals.truncated &&
+          /^\[\[NO_NOTIFY\]\]$/i.test(outbound.text.trim())) status = "silent";
+      return { status, text: deliveryText, sessionId, cwd, durationMs: Date.now() - started, errorKind, errorCode };
     })();
     const pending = { client, abort, done }; this.isolatedPending.add(pending);
     void done.finally(() => this.isolatedPending.delete(pending)).catch(() => {});

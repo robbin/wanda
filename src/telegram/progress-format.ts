@@ -1,5 +1,6 @@
 import { fenceScanner } from "../core/fences.js";
-import { extractSkillProposalDirectives, parseAgentOutput } from "../bridge/agent-output.js";
+import { extractReactionDirectives, parseAgentOutput, resolveTurnReaction, turnReactionContext } from "../bridge/agent-output.js";
+import type { HistoryOrigin } from "../bridge/memory/history.js";
 import type { ActiveTurnView as ActiveTurn } from "../bridge/session/types.js";
 import { viewTurnText as turnText, type ToolSummary, type TurnOutcome } from "../bridge/session/turn-tracker.js";
 import { t, type Locale } from "../i18n.js";
@@ -16,9 +17,10 @@ function hidePartialControlDirectives(text: string): string {
     const line = lines[i]!;
     if (fenced(line) || i !== lines.length - 1) continue;
     // A provisional credential marker may replace the last letter of a directive prefix.
-    const value = line.trim().toLowerCase().replace(/\[credential hidden\]$/, ""), prefix = "[[skill-proposal:";
-    if (value.length >= 2 && (prefix.startsWith(value) || "[[send-file:".startsWith(value) ||
-      (value.startsWith("[[send-file:") && !value.endsWith("]]")) || /^\[\[skill-proposal:\s*[a-f0-9]{0,8}\s*\]?$/.test(value)))
+    const value = line.trim().toLowerCase().replace(/\[credential hidden\]$/, "");
+    if (value.length >= 2 && ("[[skill-proposal:".startsWith(value) ||
+      ["[[send-file:", "[[react:"].some(prefix => prefix.startsWith(value) || (value.startsWith(prefix) && !value.endsWith("]]"))) ||
+      /^\[\[skill-proposal:\s*[a-f0-9]{0,8}\s*\]?$/.test(value)))
       lines[i] = "";
   }
   return lines.join("\n");
@@ -99,22 +101,24 @@ export function formatProgress(turn: ActiveTurn, locale: Locale, elapsedMs: numb
   return { status: status + steer, nextHeartbeatMs };
 }
 
-export function formatFinalReply(turn: ActiveTurn, outcome: TurnOutcome, locale: Locale, footer?: string) {
+export function formatFinalReply(turn: ActiveTurn, outcome: TurnOutcome, locale: Locale, footer?: string, origin: HistoryOrigin = "interactive") {
   const denied = turn.terminationReason === "permission_denied";
   const body = denied ? "" : turnText(turn, outcome !== "completed");
+  const parsed = parseAgentOutput(body);
+  const { proposals } = parsed;
+  const { reaction, reactionOnly, displayText } = resolveTurnReaction(parsed, turnReactionContext(turn, origin, outcome));
   // Failed replies keep file directives as inert text. Never offer files or proposal cards.
-  const { proposals, outbound } = outcome === "completed" ? parseAgentOutput(body)
-    : { proposals: extractSkillProposalDirectives(body), outbound: undefined };
-  const text = proposals.text;
+  const outbound = outcome === "completed" ? parsed.outbound : undefined;
+  const text = outbound ? displayText : extractReactionDirectives(proposals.text).text;
   const status = t(locale, denied ? "permissionDeniedStop" : turn.terminationReason === "upstream_aborted" ? "upstreamAborted" :
     outcome === "failed" && turn.failureKind === "overloaded" ? "failedOverloaded" :
     outcome === "failed" && turn.failureKind === "rate_limited" ? "failedRateLimited" : outcome);
-  const result = outbound ? (outbound.text.trim() ? outbound.text : outbound.requests.length
+  const result = outbound ? text || (outbound.requests.length
     ? t(locale, "outboundCompleted", { count: outbound.requests.length }) : status) : status + (text ? "\n\n" + text : "");
-  const chunks = replyChunks(result, outcome === "completed" ? footer : undefined);
+  const chunks = replyChunks(result, outcome === "completed" && !reactionOnly ? footer : undefined);
   const summary = (elapsedMs: number) => t(locale, "progressSummary", {
     status, seconds: Math.max(0, Math.round(elapsedMs / 1000)), chunks: chunks.length,
   });
   const single = chunks.length === 1 ? chunks[0] : undefined;
-  return { proposals, outbound, chunks, single, summary };
+  return { proposals, outbound, reaction, reactionOnly, chunks, single, summary };
 }

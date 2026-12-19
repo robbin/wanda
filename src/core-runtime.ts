@@ -89,7 +89,12 @@ export {
   prepareOutboundFile, OutboundFileError,
   type OutboundFile, type OutboundFileErrorCode,
 } from "./bridge/outbound-files.js";
-export { extractOutboundFiles, extractSkillProposalDirectives, type OutboundFileRequest } from "./bridge/agent-output.js";
+export {
+  extractOutboundFiles, extractSkillProposalDirectives, type OutboundFileRequest,
+  DEFAULT_REACTION_EMOJIS, normalizeReactionEmoji, extractReactionDirectives, parseAgentOutput, resolveTurnReaction, turnReactionContext, turnToolCount,
+  type ReactionDirectiveOptions, type ReactionDirectives, type ParseAgentOutputOptions, type ParsedAgentOutput,
+  type TurnToolStats, type TurnReactionContext, type ResolvedTurnReaction,
+} from "./bridge/agent-output.js";
 export {
   saveUpload, UPLOAD_FAILED, DEFAULT_UPLOAD_DIR_NAME, CORE_UPLOAD_DIR_NAME, ALLOWED_UPLOAD_DIR_NAMES,
   type UploadDirName,
