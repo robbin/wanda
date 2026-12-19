@@ -117,11 +117,13 @@ type WalkLimits = {
 };
 /** rg supplies candidates only. Both engines use the same root, budgets and final reader. */
 export function walkVault(ctx: KnowledgeContext, scope: string, limits: WalkLimits, filter?: { anyOf?: readonly string[]; links?: readonly string[] }) {
-  const end = limits.deadline ?? performance.now() + limits.milliseconds, expired = () => performance.now() >= end;
+  const end = limits.deadline ?? performance.now() + limits.milliseconds;
+  let timedOut = false;
+  const expired = () => (timedOut ||= performance.now() >= end);
   const verify = () => ctx.check(scope, true);
   verify();
   const files: string[] = [], dirs: string[] = [], stats = new Map<string, Stats>();
-  let entries = 0, budgetReached = false;
+  let entries = 0, budgetReached = false, walkError = false;
   const binary = limits.visibleOnly || limits.deferRootDirs ? undefined : rgExecutable(ctx.options.rgBinary);
   const rg = (flags: string[], globs = ctx.globs) => {
     if (!binary || expired()) return;
@@ -176,7 +178,7 @@ export function walkVault(ctx: KnowledgeContext, scope: string, limits: WalkLimi
       if (item.isFile()) { inspected++; add(relative(scope, path), depth); }
       else if (item.isDirectory() && !ctx.excludedDirectory(item.name) && !ctx.blocked(path)) {
         dirs.push(relative(ctx.root, path));
-        try { walk(path, depth + 1); } catch { budgetReached = true; }
+        try { walk(path, depth + 1); } catch { budgetReached = true; walkError = true; }
       }
     }
   }
@@ -187,7 +189,7 @@ export function walkVault(ctx: KnowledgeContext, scope: string, limits: WalkLimi
   verify();
   const read = (rel: string, maxBytes: number, remaining = Infinity, head = false) =>
     readNote(ctx, resolve(ctx.root, rel), maxBytes, remaining, head, stats.get(rel));
-  return { engine: names ? "rg" as const : "node" as const, files, dirs, stats, matching, expired, budgetReached, verify, read };
+  return { engine: names ? "rg" as const : "node" as const, files, dirs, stats, matching, expired, budgetReached, walkError, verify, read };
 }
 
 const overBudget = Symbol("overBudget");

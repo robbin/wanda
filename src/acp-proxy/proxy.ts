@@ -136,6 +136,7 @@ export class AcpProxy {
       if (instructions.memorySkipped) log("memory_skipped");
       if (instructions.memoryTruncated) log("memory_truncated");
       if (instructions.topicMemorySkipped) log("topic_memory_skipped");
+      if (instructions.knowledgeIndexSkipped) log("knowledge_index_skipped");
       instructionText = instructions.text;
     } else {
       currentSkills = snapshotBotSkills(this.brain);

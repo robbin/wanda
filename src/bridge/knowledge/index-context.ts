@@ -35,19 +35,20 @@ export function buildKnowledgeIndexContext(options: InstructionsOptions) {
     // Group case variants so the reserved footer has at most one entry per folded name.
     const counts = new Map<string, { name: string; count: number }>();
     const notes: { path: string; mtimeMs: number }[] = [];
-    let skipped = vault.budgetReached;
+    let skipped = vault.walkError;
     for (const path of vault.files) {
       const stat = vault.stats.get(path)!;
-      if (!(stat.mode & 0o444)) { skipped = true; continue; }
       const top = path.split("/", 1)[0]!, key = top.toLowerCase();
       // Never open a folded file, even to determine whether it is Markdown.
       if (top !== path && FOLDED.has(key)) {
+        if (!(stat.mode & 0o444)) { skipped = true; continue; }
         const group = counts.get(key);
         if (group) group.count++;
         else counts.set(key, { name: top, count: 1 });
         continue;
       }
       if (!/\.md$/i.test(path) || /^(?:agents|readme|claude)\.md$/i.test(basename(path))) continue;
+      if (!(stat.mode & 0o444)) { skipped = true; continue; }
       notes.push({ path, mtimeMs: stat.mtimeMs });
     }
     const dirs = counts.size ? "dirs: " + [...counts.values()].map(({ name, count }) => `${name}/ (${count})`).join(", ") : "";
@@ -75,6 +76,6 @@ export function buildKnowledgeIndexContext(options: InstructionsOptions) {
       remaining -= bytes;
     }
     if (dirs) lines.push(dirs);
-    return { index: lines.join("\n"), skipped };
+    return { index: lines.join("\n"), skipped: skipped || vault.expired() };
   } catch { return { index: "", skipped: true }; }
 }

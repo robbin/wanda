@@ -142,7 +142,7 @@ export class PromptDelivery {
       !command;
     let nextSkills;
     if (inject) {
-      const { text, customSkipped, sharedUserSkipped, sharedUserTruncated, memorySkipped, memoryTruncated, topicMemorySkipped, skillSnapshot } = buildSessionInstructions({
+      const { text, customSkipped, sharedUserSkipped, sharedUserTruncated, memorySkipped, memoryTruncated, topicMemorySkipped, knowledgeIndexSkipped, skillSnapshot } = buildSessionInstructions({
         ...this.host.runtimes.memoryOptions(), captureSkillSnapshot: true,
         indexLocalSkills: indexesLocalSkills(this.env.client().capabilities),
         sessionCwd: r.state.activeSessionCwd ?? r.state.defaultCwd,
@@ -156,6 +156,7 @@ export class PromptDelivery {
       if (memorySkipped) log("memory_skipped");
       if (memoryTruncated) log("memory_truncated");
       if (topicMemorySkipped) log("topic_memory_skipped");
+      if (knowledgeIndexSkipped) log("knowledge_index_skipped");
       nextSkills = skillSnapshot;
       content = applySessionInstructions(content, text);
     } else if (checkSkills) {

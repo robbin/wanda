@@ -216,7 +216,7 @@ Telegram `/review` 只有一条待审提案时直接展示详情，多条时展�
 
 `DEFAULT_CWD` 始终保留 Bot 私有的 `BOT.md`、`MEMORY.md`、`history/`、`schedules.json` 和技能，不迁入知识库。Telegram 与 ACP 首轮指令说明绑定关系：领域笔记、项目资料和正式产出优先放知识库，不重复复制到 `MEMORY.md`。
 
-首轮知识库索引仅供导航，按不可信参考数据处理，不含正文摘要。扫描范围为根目录及下两层目录，最多 256 个文件；在 1.5 KiB 内按 UTC 修改时间倒序列出最多 15 篇 Markdown 笔记，只从每篇开头 2 KiB 提取标题。顶层的 `inbox`、`bookmarks`、`assets`、`attachments`、`archive`、`clips` 和 `clippings`（不区分大小写）仅显示本次扫描的文件数。索引以外的笔记可用 `knowledge_search` 查找。
+首轮知识库索引仅供导航，按不可信参考数据处理，不含正文摘要。扫描范围为根目录及下两层目录，最多 256 个文件；在 1.5 KiB 内按 UTC 修改时间倒序列出最多 15 篇 Markdown 笔记，只从每篇开头 2 KiB 提取标题。顶层的 `inbox`、`bookmarks`、`assets`、`attachments`、`archive`、`clips` 和 `clippings`（不区分大小写）仅显示本次扫描的文件数。候选文件不可读、内容被安全过滤、子目录遍历失败或扫描超时时，会记录 `knowledge_index_skipped` 日志。常规的容量、数量和深度裁剪不会触发该日志。索引以外的笔记可用 `knowledge_search` 查找。
 
 技能只读发现同时扫描 `DEFAULT_CWD/.agents/skills/`（`bot`）及 `KNOWLEDGE_ROOT/.agents/skills/`（`knowledge`），沿用同等级白名单、状态隔离、符号链接／硬链接拒绝规则；跳过 `_shared` 等辅助目录，同名 Bot 优先。`/skills` 在存在知识库技能时显示来源，共享 50 条列表上限；`/skills <name>` 与 `/skills use <name> [任务]` 查看／调用实际来源文件。符合 Telegram 规则的 Bot 与知识库技能（排除 `skill-manager`、内置命令同名项及超过 32 字符的名称，短横线 `-` 映射为下划线 `_`）会自动注册到 Telegram `/` 补全菜单，支持直接发送 `/<技能名> [任务]` 调用（长按引用消息回复技能命令会自动附带引用上下文；优先级为内置命令 > 原生后端命令 > 技能命令）。跨目录索引排除当前工作目录原生发现的技能根，共享 30 条／4 KiB 预算。工具使用遥测、`/skills audit` 及 `wanda skills audit` 覆盖双层只读健康检查，配套文件引用按各自技能根目录解析。内置 skill-manager 版本检查、种子、提案、批准和回滚仍仅针对 Bot 私有技能，绝不写知识库技能。未配置时保持既有输出、提示及持久化格式。
 

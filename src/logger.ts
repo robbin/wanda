@@ -9,7 +9,7 @@ export const LOG_EVENTS = [
   "deprecated_permission_policy", "deprecated_permission_policy_strict", "deprecated_approval_mode",
   "cwd_bookmark_invalid", "cwd_bookmark_limit",
   "tool_loop_hint_skipped", "unauthorized_blocked", "outbound_file_blocked", "topic_not_found",
-  "bot_instructions_skipped", "shared_user_skipped", "shared_user_truncated", "memory_skipped", "memory_truncated", "topic_memory_skipped", "history_write_failed",
+  "bot_instructions_skipped", "shared_user_skipped", "shared_user_truncated", "memory_skipped", "memory_truncated", "topic_memory_skipped", "knowledge_index_skipped", "history_write_failed",
   "mcp_mount_conflict", "mcp_mount_unavailable", "skill_seed_failed", "backend_reset",
   "telegram_error", "session_listener_error", "background_task_failed", "startup_failed", "shutdown_failed", "started",
   "stopped", "state_invalid", "state_commit_uncertain", "stall_detected", "stall_recovery",

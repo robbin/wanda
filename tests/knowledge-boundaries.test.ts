@@ -379,6 +379,30 @@ test("8 KiB link clipping preserves both counts and complete UTF-8 snippets", t 
   assert.ok(r.truncated && !r.budgetReached && r.outlinks.length && r.backlinks.length);
   assert.ok(Buffer.byteLength(JSON.stringify(r)) <= 8192); assert.ok(r.backlinks.every(b => b.snippet.isWellFormed()));
 });
+test("links and overview still report depth clipping as a walk budget limit", t => {
+  const h = vault(t);
+  h.put("target.md");
+  h.put("deep/".repeat(13) + "note.md", "[[target]]");
+  const links = ok(knowledgeLinks(h.options, { path: "target.md" }));
+  assert.equal(links.budgetReached, true);
+  assert.deepEqual(links.backlinks, []);
+  const overview = ok(knowledgeOverview(h.options, {}));
+  assert.equal(overview.summary.budgetReached, true);
+  assert.equal(overview.summary.markdownFiles, 1);
+});
+
+test("vault expiry stays latched if the clock moves back", t => {
+  const h = vault(t);
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const scan = inventory(h);
+  assert.equal(scan.expired(), false);
+  now = KNOWLEDGE_HEALTH_LIMITS.milliseconds;
+  assert.equal(scan.expired(), true);
+  now = 0;
+  assert.equal(scan.expired(), true);
+});
+
 test("scoped overview distinguishes tree depth, no recent notes and a separate inbox", t => {
   const h = vault(t); h.put("docs/a/b/c/one.md"); h.put("docs/top.md"); h.put("Inbox/in.md"); h.put("outside.md");
   for (const depth of [1, 3]) {
