@@ -130,12 +130,12 @@
           <article class="cl-entry" id="v3.0.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
-                <a class="cl-ver" href="#v3.0.0"><span class="cl-hash">#</span>v3.0.0 – v3.0.1</a>
+                <a class="cl-ver" href="#v3.0.0"><span class="cl-hash">#</span>v3.0.0 – v3.0.2</a>
                 <span class="cl-badge">大版本</span>
                 <span class="cl-badge cl-badge-latest">最新</span>
               </div>
               <time class="cl-date" datetime="2026-12-19">2026 年 12 月 19 日</time>
-              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v3.0.1" target="_blank" rel="noopener">GitHub Releases ↗</a>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v3.0.2" target="_blank" rel="noopener">GitHub Releases ↗</a>
             </div>
             <div class="cl-body">
               <h2>三语支持、四层记忆与写前快照</h2>
@@ -145,6 +145,7 @@
                 <li><span class="cl-item-title">四层记忆：</span>主题记忆可休眠、唤醒，也可在同一把锁下合并。通过 MCP 就能列出和查阅休眠主题，无需唤醒。</li>
                 <li><span class="cl-item-title">写前保护：</span>启用两阶段快照后，<code>wanda-fs</code> 会在写入前保存原文，写入成功后才清理旧快照。</li>
                 <li><span class="cl-item-title">明确 <code>[Knowledge Index]</code> 范围与异常日志（v3.0.1）：</span>首轮索引标题明确标注有界导航样本及扫描计数口径，并在 Telegram 与 ACP 仅针对真实读取失败、安全过滤、子目录异常或超时记录 <code>knowledge_index_skipped</code>（#12）。</li>
+                <li><span class="cl-item-title">Pi 复盘遵循 Bot 专属配置目录（v3.0.2）：</span>后台复盘、<code>/review</code> 与 <code>wanda review run</code> 现会校验并遵循 Pi Bot 配置的 <code>PI_CODING_AGENT_DIR</code>（支持 <code>~/</code> 路径展开与显式空串隔离），不再静默回退到 <code>~/.pi/agent</code>（#13）。</li>
               </ul>
             </div>
           </article>
