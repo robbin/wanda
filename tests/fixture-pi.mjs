@@ -175,6 +175,7 @@ function reply(req) {
   response(req, { disposition: "started" });
   flushHeader();
   append({ type: "message", message: { role: "user", content: text } });
+  if (mode === "review") { delta('{"proposals":[]}'); return settled(); }
   if (text.endsWith("denies")) {
     // Keep working after the third denial until a real abort arrives.
     pendingUi.add("hold-open");

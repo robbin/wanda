@@ -12,6 +12,7 @@ import { knowledgeSearch } from "../src/bridge/knowledge/search.js";
 import { knowledgeOverview } from "../src/bridge/knowledge/overview.js";
 import { readSkillUsage, recordSkillUsage } from "../src/bridge/skills/usage.js";
 import { temp } from "./fixture-helpers.js";
+import { ok, piReviewProfileFixture } from "./review-helpers.js";
 import type { AgentBackend, UploadDirName } from "../src/core-runtime.js";
 import { AGY_CAPABILITIES, type SessionUpdate } from "../src/backend/types.js";
 
@@ -119,6 +120,17 @@ test("internal core assembly is neutral, cold and independent of Telegram servic
       assert.ok(!existsSync(config.stateFile));
     } finally { await runtime.dispose(); }
   }
+});
+
+test("assembled Pi reviews use the bot profile without forwarding unrelated secrets", async t => {
+  const f = piReviewProfileFixture(t);
+  f.archive([f.row("profile")]);
+  const env = { ...f.env, HOME: f.home, TELEGRAM_BOT_TOKEN: "fixture", OTHER_API_KEY: "fixture" };
+  const runtime = createCore(core.loadCoreRuntimeConfig(env, f.home), { kind: "unresolved" }, env);
+  try {
+    assert.equal(ok(await runtime.review.run()).consumed, 1);
+    assert.deepEqual(f.trace(), { dir: f.profile, leaked: [] });
+  } finally { await runtime.dispose(); }
 });
 
 test("frontend event views accept live events but cannot mutate their collections", () => {

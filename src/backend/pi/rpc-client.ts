@@ -162,7 +162,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       // project host files into the user's normal profile.
       if (this.piProfileFiles || controlled) {
         agentDir = mkdtempSync(join(this.sessionDir, ".policy-"));
-        copyPiProviderFiles(agentDir, this.options.env?.PI_CODING_AGENT_DIR);
+        copyPiProviderFiles(agentDir, this.options.env?.PI_CODING_AGENT_DIR, this.options.env?.HOME);
         if (this.piProfileFiles) copyPiProfileFiles(agentDir, this.piProfileFiles, this.options.stateFile, policy, extra.length > 0);
         env.PI_CODING_AGENT_DIR = agentDir;
         args.push("--agent-dir", agentDir);

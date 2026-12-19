@@ -10,7 +10,7 @@ import { StdioTransport } from "./agy/transport.js";
 import { ClaudeCodeClient } from "./claude/client.js";
 import { CLAUDE_AUTH_KEYS, claudeAuthEnvironment } from "./claude/environment.js";
 import { CodexAppServerClient } from "./codex/client.js";
-import { copyPiReviewModelsFile, isPiFileSource } from "./pi/resources.js";
+import { copyPiReviewModelsFile, isPiFileSource, resolvePiReviewAgentDir } from "./pi/resources.js";
 import { PiRpcClient } from "./pi/rpc-client.js";
 
 export interface ReviewPromptOptions {
@@ -51,6 +51,7 @@ function baseEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 // Provider-specific validation and private auth copies still happen per sandbox.
 export function reviewSourceEnvironment(kind: BrainConfig["agentBackend"], env: NodeJS.ProcessEnv) {
   const source = baseEnvironment(env);
+  if (kind === "pi" && env.PI_CODING_AGENT_DIR !== undefined) source.PI_CODING_AGENT_DIR = env.PI_CODING_AGENT_DIR;
   if (kind === "codex") source.CODEX_HOME = env.CODEX_HOME;
   if (kind === "claude") {
     for (const key of ["CLAUDE_CONFIG_DIR", ...CLAUDE_AUTH_KEYS]) if (env[key]) source[key] = env[key];
@@ -67,7 +68,11 @@ function client(config: Partial<BrainConfig>, source: NodeJS.ProcessEnv, root: s
   const env = { ...reviewChildEnvironment(source, root), ...options.extraEnv };
   switch (config.agentBackend) {
     case "pi": {
-      if (options.isolatedPiAgentDir ?? (options.extraEnv !== undefined || options.piModelsFile !== undefined || options.piDisableRetries === true)) {
+      const isolated = options.isolatedPiAgentDir === true || options.extraEnv !== undefined ||
+        options.piModelsFile !== undefined || options.piDisableRetries === true;
+      const agentDir = isolated ? undefined : source.PI_CODING_AGENT_DIR;
+      if (agentDir === "" && options.isolatedPiAgentDir === false) throw new Error("pi_unsafe_agent_dir");
+      if (isolated || agentDir === "") {
         env.HOME = root;
         env.PI_CODING_AGENT_DIR = resolve(root, "pi-agent");
         mkdirSync(env.PI_CODING_AGENT_DIR, { mode: 0o700 });
@@ -79,6 +84,8 @@ function client(config: Partial<BrainConfig>, source: NodeJS.ProcessEnv, root: s
           }), { mode: 0o600, createOnly: true });
           if (result.uncertain) throw new Error("directory_sync_failed");
         }
+      } else if (agentDir !== undefined) {
+        env.PI_CODING_AGENT_DIR = resolvePiReviewAgentDir(agentDir, source.HOME);
       }
       return new PiRpcClient({ env, binary: config.piBinary, stateFile: resolve(root, "state.json"),
         geminiApiKey: options.extraEnv?.GEMINI_API_KEY, model: config.piModel, thinking: options.thinking ?? config.piThinking, noTools: true });
@@ -127,6 +134,7 @@ apps = false
 
 export function reviewPrompt(config: Partial<BrainConfig>, env: NodeJS.ProcessEnv, options: ReviewPromptOptions = {}) {
   const { piModelsFile, piDisableRetries, isolatedPiAgentDir, extraEnv, thinking, effort } = options;
+  if (extraEnv !== undefined && isolatedPiAgentDir === false) throw new Error("invalid_review_env");
   if ((piDisableRetries !== undefined && typeof piDisableRetries !== "boolean") ||
       (piDisableRetries === true && isolatedPiAgentDir === false))
     throw new Error("invalid_review_pi_retries");

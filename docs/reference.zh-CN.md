@@ -44,7 +44,8 @@ Wanda 工具审批透传已有 Telegram 权限卡片；支持的 `extension_ui_r
 
 ### Pi 复盘、用量与前台控制
 
-- 手动及自动 `/review` 复用 Pi 客户端，但在临时目录中独立运行。使用 `--no-session`，禁用工具、扩展、MCP、技能、模板和项目上下文，不挂载 Wanda 扩展。提示词通过 stdin 发送，环境只保留登录所需的 `HOME` 等少量变量。
+- 手动及自动 `/review` 复用 Pi 客户端，但在临时目录中独立运行。使用 `--no-session`，禁用工具、扩展、MCP、技能、模板和项目上下文，不挂载 Wanda 扩展。提示词通过 stdin 发送。Pi 仍会读取所选配置目录中的设置和 provider 配置，请只使用可信目录。
+- 未设置 `PI_CODING_AGENT_DIR` 时，复盘沿用 Pi 默认目录 `~/.pi/agent`。可指定绝对路径、`~` 或以 `~/` 开头的路径（按 `HOME` 展开）。每次复盘前，Wanda 都会检查目录是否存在、是否属于当前用户，以及同组用户和其他用户是否均无写权限。目录本身及其各级父目录均不得是软链，只有父目录中的 macOS 固定别名 `/tmp`、`/var`、`/etc` 例外。校验通过后，Wanda 将解析后的路径传给 Pi；校验失败则停止复盘。`PI_CODING_AGENT_DIR=""` 使用空的临时配置目录，不回退到 `~/.pi/agent`。
 - Pi `/usage` 仅对当前聊天/话题已加载的活跃会话调用 `get_session_stats`：累计 input/output/cache-read/cache-write/total token 与估算费用，不是订阅配额、剩余余额或账单保证。无活跃会话只提示，不偷偷创建/恢复会话，也不启动 agy 配额探针；查询本身不调用模型。
 - 上下文占用独立取 `contextUsage` 或最后 assistant usage 与当前模型窗口，绝不以累计 `tokens.total` 计算百分比；未知保持未知，0 有效。`/compact [说明]` 仅空闲时使用原生 RPC，随后刷新上下文并显示可用的前后数字。
 - Pi `/provider` 说明认证/provider 由 Pi 管理，提示使用 `/model`，不提供 Gemini 回退。`/model <关键词>` 过滤模型，最多 20 个可见选项；无关键词的大列表优先当前 provider，并保留当前模型。`/status` 标明 agy/Pi 后端；Pi 进程池没有单一 PID。
@@ -200,7 +201,7 @@ Telegram `/review` 只有一条待审提案时直接展示详情，多条时展�
 
 自动复盘在调用模型前登记 UTC 当日配额和最近尝试时间，中止也计次，重启不重置。通信故障会退避重试。同一输入连续出现 3 次确定性错误后，自动复盘隔离该窗口，继续处理后续消息。可在 `review-state.json` 查看错误类型、时间和指纹；历史归档不变。在后续消息推进游标前，仍可手动重试。
 
-无头调用方可从 `wanda/core` 导入 `reviewPrompt`、`ReviewService` 和 `autoReview`。只通过 `reviewPrompt(config, env, { extraEnv })` 传入明确选择的模型凭据，此时 Pi 默认使用独立临时目录。可单独指定 `thinking`（Pi）或 `effort`（Claude/Codex）。服务选项可关闭主题、收紧提示与队列上限、添加受信任规则、过滤历史类型、设置提案有效期和清理旧版本。展示前用 `listValid()` 核对，用户明确确认具体改动后才调用 `approve(id)`。`autoReview` 的可选第 5 参数可设置事件数与用户消息数门槛、按最早有效用户消息计算的最长等待时间及随机延迟比例。`abortActive()` 只中止当前任务，`stop()` 还会停止定时器。
+无头调用方可从 `wanda/core` 导入 `reviewPrompt`、`ReviewService` 和 `autoReview`。只通过 `reviewPrompt(config, env, { extraEnv })` 传入明确选择的模型凭据，此时 Pi 必须使用独立临时目录。可单独指定 `thinking`（Pi）或 `effort`（Claude/Codex）。服务选项可关闭主题、收紧提示与队列上限、添加受信任规则、过滤历史类型、设置提案有效期和清理旧版本。展示前用 `listValid()` 核对，用户明确确认具体改动后才调用 `approve(id)`。`autoReview` 的可选第 5 参数可设置事件数与用户消息数门槛、按最早有效用户消息计算的最长等待时间及随机延迟比例。`abortActive()` 只中止当前任务，`stop()` 还会停止定时器。
 
 ### 空闲会话与上下文用量
 

@@ -5,7 +5,7 @@ import fs, { existsSync, readFileSync, readdirSync, statSync, writeFileSync, sym
 import { resolve } from "node:path";
 import { ReviewService } from "../src/bridge/review/review.js";
 import { runCli } from "../src/cli.js";
-import { reviewFixture, ok, err } from "./review-helpers.js";
+import { reviewFixture, piReviewProfileFixture, ok, err } from "./review-helpers.js";
 import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
 
 test("one private state, interactive only, no archive echo, short IDs and explicit approvals", async t => {
@@ -70,6 +70,21 @@ test("CLI defaults to list, rejects digests, approves or rejects by eight charac
   assert.equal(await cli("approve", p.proposalId), 0);
   assert.equal(await cli("reject-all"), 0);
   assert.equal(await cli("run"), 0);
+});
+
+test("CLI review run uses the bot env file's Pi profile unless the caller overrides it", async t => {
+  const f = piReviewProfileFixture(t), envFile = resolve(f.home, "bot.env"), override = resolve(f.home, "other-agent");
+  fs.mkdirSync(override, { mode: 0o700 });
+  writeFileSync(envFile, Object.entries(f.env).map(([key, value]) => key + "=" + value).join("\n") + "\n");
+  const output: string[] = [];
+  const run = (env: NodeJS.ProcessEnv) => runCli(["review", "run", "--env-file", envFile], {
+    cwd: f.home, home: f.home, env: { HOME: f.home, ...env }, stdout: m => output.push(m), stderr: m => output.push(m) });
+  f.archive([f.row("bot")]);
+  assert.equal(await run({}), 0, output.join("\n"));
+  assert.equal(f.trace().dir, f.profile);
+  f.archive([f.row("override", { ts: "2026-01-02T00:00:00.000Z" })], "2026-01", true);
+  assert.equal(await run({ PI_CODING_AGENT_DIR: override }), 0, output.join("\n"));
+  assert.equal(f.trace().dir, override);
 });
 
 test("a concurrent legal Memory write during the model call keeps cursor and queue unchanged", async t => {

@@ -20,10 +20,19 @@ export function approvedPiExtensions(paths: readonly string[] = []): readonly st
 
 export type PiProfileFiles = Readonly<Record<string, string>>;
 
+function isAbsolutePiPath(value: unknown): value is string {
+  return typeof value === "string" && value.isWellFormed() && isAbsolute(value) &&
+    !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value) && !value.split(/[\\/]/).includes("..");
+}
+
 export function isPiFileSource(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && value.isWellFormed() && isAbsolute(value) &&
-    !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value) && !value.split(/[\\/]/).includes("..") &&
-    !isSensitivePath(value) && !isSensitivePath(resolve(value));
+  return isAbsolutePiPath(value) && !isSensitivePath(value) && !isSensitivePath(resolve(value));
+}
+
+function piAgentDirPath(raw: string, home?: string): string | undefined {
+  // Validate before normalization so traversal segments cannot disappear.
+  const path = raw === "~" || raw.startsWith("~/") ? (home || os.homedir()) + raw.slice(1) : raw;
+  return isAbsolutePiPath(path) ? resolve(path) : undefined;
 }
 
 function invalidProfile(): never { throw new Error("invalid_pi_profile_file"); }
@@ -57,6 +66,7 @@ function profileTarget(source: string): string {
   const { root, dir, base } = parse(resolve(source));
   let parent = root;
   for (const part of dir.slice(root.length).split(sep)) {
+    if (!part) continue;
     parent = join(parent, part);
     const stat = lstatSync(parent);
     if (stat.isDirectory()) continue;
@@ -65,6 +75,18 @@ function profileTarget(source: string): string {
     else throw new FilePolicyError("notAllowed");
   }
   return join(parent, base);
+}
+
+export function resolvePiReviewAgentDir(raw: string, home?: string): string {
+  try {
+    const path = piAgentDirPath(raw, home);
+    if (!path) throw new FilePolicyError("notAllowed");
+    const target = profileTarget(path);
+    const stat = lstatSync(target);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o022) !== 0 ||
+        (process.getuid !== undefined && stat.uid !== process.getuid())) throw new FilePolicyError("notAllowed");
+    return target;
+  } catch { throw new Error("pi_unsafe_agent_dir"); }
 }
 
 const discoverySettings = new Set(["packages", "extensions", "mcpservers", "skills", "prompts", "themes"]);
@@ -146,14 +168,15 @@ export function copyPiReviewModelsFile(source: string, destination: string) {
 }
 
 /** Snapshot only provider configuration, never discovery settings or MCP overrides. */
-export function copyPiProviderFiles(destination: string, source = join(os.homedir(), ".pi", "agent")) {
-  if (!isAbsolute(source)) return; // An explicit empty value opts out of home fallback.
+export function copyPiProviderFiles(destination: string, source?: string, home?: string) {
+  const dir = piAgentDirPath(source === undefined ? join(home || os.homedir(), ".pi", "agent") : source, home);
+  if (!dir) return; // An explicit empty value opts out of home fallback.
   try {
-    if (!optionalStat(source)?.isDirectory()) return;
+    if (!optionalStat(dir)?.isDirectory()) return;
     for (const name of ["auth.json", "models.json"]) {
       let data: Buffer;
       try {
-        ({ data } = readBoundedFile(join(source, name), 4 * 1024 * 1024,
+        ({ data } = readBoundedFile(join(dir, name), 4 * 1024 * 1024,
           { noFollow: true, singleLink: true, rejectBinary: true }));
       } catch (error) {
         if (isMissing(error) || error instanceof FilePolicyError) continue;
