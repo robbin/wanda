@@ -130,11 +130,11 @@
           <article class="cl-entry" id="v3.1.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
-                <a class="cl-ver" href="#v3.1.0"><span class="cl-hash">#</span>v3.1.0</a>
+                <a class="cl-ver" href="#v3.1.0"><span class="cl-hash">#</span>v3.1.0 – v3.1.1</a>
                 <span class="cl-badge cl-badge-latest">Latest</span>
               </div>
-              <time class="cl-date" datetime="2026-12-20">December 20, 2026</time>
-              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v3.1.0" target="_blank" rel="noopener">GitHub Releases ↗</a>
+              <time class="cl-date" datetime="2026-12-21">December 21, 2026</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v3.1.1" target="_blank" rel="noopener">GitHub Releases ↗</a>
             </div>
             <div class="cl-body">
               <h2>Lightweight Message Reactions &amp; Sticker Support</h2>
@@ -143,6 +143,7 @@
                 <li><span class="cl-item-title">Native Telegram reactions:</span> On casual, completed single-message exchanges, Wanda can react directly to your message with a curated emoji and retire the placeholder bubble instead of sending filler text, with clean text fallback if the reaction fails.</li>
                 <li><span class="cl-item-title">Sticker awareness:</span> Incoming Telegram stickers now pass their associated emoji to the conversation without downloading sticker media, so Wanda can respond to casual sticker banter naturally.</li>
                 <li><span class="cl-item-title">Unified headless reaction API:</span> Exported <code>parseAgentOutput</code>, <code>turnReactionContext</code>, and <code>resolveTurnReaction</code> from <code>wanda/core</code> with safe reaction-only history archiving and strict guards against denied permissions, abnormal stops, tool runs, and mid-turn steering.</li>
+                <li><span class="cl-item-title">Payment-required (HTTP 402) error classification (v3.1.1):</span> Added generic <code>payment_required</code> classification to <code>BackendErrorKind</code> with safe trilingual Telegram notices suggesting a balance check or <code>/model</code> switch, without retaining remote error bodies or triggering automatic replays.</li>
               </ul>
             </div>
           </article>

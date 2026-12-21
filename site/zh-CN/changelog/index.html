@@ -130,11 +130,11 @@
           <article class="cl-entry" id="v3.1.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
-                <a class="cl-ver" href="#v3.1.0"><span class="cl-hash">#</span>v3.1.0</a>
+                <a class="cl-ver" href="#v3.1.0"><span class="cl-hash">#</span>v3.1.0 – v3.1.1</a>
                 <span class="cl-badge cl-badge-latest">最新</span>
               </div>
-              <time class="cl-date" datetime="2026-12-20">2026 年 12 月 20 日</time>
-              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v3.1.0" target="_blank" rel="noopener">GitHub Releases ↗</a>
+              <time class="cl-date" datetime="2026-12-21">2026 年 12 月 21 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v3.1.1" target="_blank" rel="noopener">GitHub Releases ↗</a>
             </div>
             <div class="cl-body">
               <h2>轻量消息反应与贴纸理解</h2>
@@ -143,6 +143,7 @@
                 <li><span class="cl-item-title">Telegram 原生消息反应：</span>在正常完成的单条轻交流回合中，Wanda 可以用精选安全表情直接贴在你的消息上并清理占位提示，避免客套废话；原生反应失败时平滑降级为单表情文本。</li>
                 <li><span class="cl-item-title">入站贴纸感知：</span>Telegram 贴纸会自动提取其关联 Emoji 传给会话（不下载贴纸文件），日常发表情贴纸也能自然接住。</li>
                 <li><span class="cl-item-title">统一的 <code>wanda/core</code> 反应底座：</span>通过 <code>wanda/core</code> 正式导出 <code>parseAgentOutput</code>、<code>turnReactionContext</code> 与 <code>resolveTurnReaction</code>，纯反应以规范 Emoji 写入历史，并严格排除权限拒绝、异常中断、工具调用与中途插话回合。</li>
+                <li><span class="cl-item-title">通用余额不足 / HTTP 402 错误分类（v3.1.1）：</span>在 <code>BackendErrorKind</code> 新增 <code>payment_required</code> 分类与三语 Telegram 提示，建议检查余额或用 <code>/model</code> 切换模型，继续不保留远端正文且不自动重放。</li>
               </ul>
             </div>
           </article>

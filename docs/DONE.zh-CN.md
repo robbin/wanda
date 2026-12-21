@@ -263,3 +263,6 @@
 - [x] 统一反应指令协议、纯反应安全归档与 Telegram 原生消息反应（v3.1.0）
   - [x] 在 `src/bridge/agent-output.ts` 新增精选 15 表情白名单 `DEFAULT_REACTION_EMOJIS`、`normalizeReactionEmoji`、`extractReactionDirectives`、`turnToolCount`、`turnReactionContext` 与 `resolveTurnReaction`，并连同 `parseAgentOutput` 经 `wanda/core`（`src/core-runtime.ts`）正式导出；保持真实正文与纯反应兼容回退分离，严防权限拒绝误判，排除权限拒绝（`hadPermissionDenial`）、异常中止（`abnormalStop`/`cancelSource`）、工具调用、附件、技能提案与异步追加输入（`steerAttempted`），纯反应以规范 Emoji 归档而不改动历史 v2 结构，并在异步、后台、隔离任务与 Cron 中剥离意外反应指令。
   - [x] 补齐 Telegram 流式预览隐藏（`src/telegram/progress-format.ts`）、单次 2 秒原生 `setMessageReaction` 与占位消息清理/降级（`src/telegram/delivery.ts`、`progress-renderer.ts`、`bot-events.ts`）、入站贴纸关联 Emoji 提取（`src/telegram/inbound.ts`、`bot.ts`）、默认通道说明、双语文档（`docs/channels*.md`、`docs/reference*.md`）与回归测试（3,910/3,910 项测试全绿）。
+- [x] 通用 `payment_required`（HTTP 402）后端错误分类（v3.1.1）
+  - [x] 为 `BackendErrorKind` 新增通用 `"payment_required"` 分类（`src/backend/types.ts`、`src/backend/agy/quirks.ts`、`src/bridge/session/types.ts`），精准识别 HTTP/1.1/2 402、Pi/SDK 行首状态格式及余额不足提示而不保留远端正文或误匹配普通计量数字，并确保 `agy` 显式 402 优先于限流关键词。
+  - [x] 补齐三语 `failedPaymentRequired` 提示（`src/telegram/progress-format.ts`、`src/i18n/messages.ts`），402 不触发自动重放或限流额度查询且保留部分输出与手动重试/切换模型入口，同步双语 `docs/reference*.md` 与完整回归测试（3,925/3,925 项测试全绿）。
