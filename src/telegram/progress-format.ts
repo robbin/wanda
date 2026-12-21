@@ -112,7 +112,8 @@ export function formatFinalReply(turn: ActiveTurn, outcome: TurnOutcome, locale:
   const text = outbound ? displayText : extractReactionDirectives(proposals.text).text;
   const status = t(locale, denied ? "permissionDeniedStop" : turn.terminationReason === "upstream_aborted" ? "upstreamAborted" :
     outcome === "failed" && turn.failureKind === "overloaded" ? "failedOverloaded" :
-    outcome === "failed" && turn.failureKind === "rate_limited" ? "failedRateLimited" : outcome);
+    outcome === "failed" && turn.failureKind === "rate_limited" ? "failedRateLimited" :
+    outcome === "failed" && turn.failureKind === "payment_required" ? "failedPaymentRequired" : outcome);
   const result = outbound ? text || (outbound.requests.length
     ? t(locale, "outboundCompleted", { count: outbound.requests.length }) : status) : status + (text ? "\n\n" + text : "");
   const chunks = replyChunks(result, outcome === "completed" && !reactionOnly ? footer : undefined);

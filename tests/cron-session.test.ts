@@ -70,7 +70,7 @@ test("preflight stdout is untrusted, bounded and separate from the task prompt",
   assert.match(prompt, /\[reference data truncated\]\s+TASK_PROMPT_END$/);
 });
 for (const stage of ["ensureConnected", "newSession", "setConfigOption", "prompt"] as const) {
-  for (const kind of ["overloaded", "rate_limited", "unknown"] as const) {
+  for (const kind of ["overloaded", "rate_limited", "payment_required", "unknown"] as const) {
     test(`isolated ${stage} preserves ACP ${kind} and numeric code without exception bodies`, async t => {
       const h = isolated(t), error = new BackendRpcError(-32603, kind);
       error.message = "DO_NOT_LEAK /private/file stdout=secret stderr=secret";

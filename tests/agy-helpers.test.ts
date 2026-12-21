@@ -13,6 +13,14 @@ for (const marker of ["429", "RESOURCE_EXHAUSTED", "quota exceeded", "quota reac
     assert.equal(executorFailure(text), "rate_limited");
   });
 }
+test("explicit executor HTTP 402 takes precedence over rate-limit wording", () => {
+  for (const detail of ["HTTP 402: quota exceeded", "HTTP 402: rate limit exceeded"]) {
+    const text = "⚠ agent executor error: " + detail;
+    assert.equal(isExecutorRateLimit(text), false);
+    assert.equal(executorFailure(text), "payment_required");
+    assert.equal(executorFailure("partial reply\n" + text), "payment_required");
+  }
+});
 test("standalone quota warnings keep their narrow historical boundary", () => {
   for (const text of ["⚠ Individual quota reached. Resets in 1h.", "⚠️ weekly limit exceeded", "⚠ rate limit reached"])
     assert.equal(executorFailure(text), "rate_limited");

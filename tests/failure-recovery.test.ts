@@ -39,10 +39,11 @@ function native(t: TestContext, kind: "codex" | "claude") {
 }
 
 for (const kind of AGENT_BACKENDS) {
-  test(`${kind} wire: 503, 429, generic RPC, authentication and unsolicited cancellation`, async t => {
+  test(`${kind} wire: 503, 429, 402, generic RPC, authentication and unsolicited cancellation`, async t => {
     const h = kind === "agy" ? setup(t) : kind === "pi" ? piSetup(t) : native(t, kind);
     const ids = new Set<string>();
-    for (const [text, reason] of [["error:503", "overloaded"], ["error:429", "rate_limited"], ["error:rpc", "unknown"],
+    for (const [text, reason] of [["error:503", "overloaded"], ["error:429", "rate_limited"],
+      ['error:402 "gateway_failed"', "payment_required"], ["error:rpc", "unknown"],
       ["error:401 unauthorized", undefined], ["silent-abort", "upstream_aborted"]] as const) {
       const before = ends(h).length;
       await h.manager.prompt("1", text); await until(() => ends(h).length === before + 1);
@@ -397,6 +398,22 @@ test("pending batch invalidates the old keyboard before dispatch; no stale retry
   assert.ok(h.calls.some(c => c.method === "editMessageReplyMarkup" && c.payload.message_id === card.id &&
     JSON.stringify(c.payload.reply_markup) === '{"inline_keyboard":[]}'));
   assert.equal(h.sent.filter(f => f.method === "session/prompt").length, 1);
+});
+
+test("Telegram: payment required allows manual resend without a quota probe or automatic replay", async t => {
+  const queryUsage = t.mock.fn(async () => ({ kind: "error", code: "timeout" } as const));
+  const h = mockTelegram(t, { queryUsage }, "phase2", { geminiFallbackApiKey: "offline", locale: "en" });
+  await h.manager.prompt("1", "error:402");
+  await until(() => cards(h).length); await flush();
+  assert.ok(texts(h).includes(text("en", "failedPaymentRequired")));
+  assert.equal(queryUsage.mock.callCount(), 0);
+  assert.equal(h.manager.canRetryLastFailed("1"), false);
+  assert.equal(h.sent.filter(f => f.method === "session/prompt").length, 1);
+  const card = cards(h)[0]!;
+  assert.deepEqual(card.buttons.map(b => b.text), [text("en", "retrySend"), text("en", "retryModel")]);
+  await h.callback(card.buttons[0]!.callback_data, card.id);
+  await until(() => ends(h).length === 2);
+  assert.equal(h.sent.filter(f => f.method === "session/prompt").length, 2);
 });
 
 for (const status of ["available", "exhausted", "unknown", "readonly", "write", "steered"]) test(`429 one merged recovery card: ${status}`, async t => {

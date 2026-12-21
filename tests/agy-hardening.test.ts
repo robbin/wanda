@@ -87,6 +87,7 @@ test("agy: a follow-up keeps the original permission card attached to both promp
 for (const [fault, kind] of [
   ["⚠ Individual quota reached. Resets in 1h.", "rate_limited"],
   ["⚠ agent executor error: 503 unavailable", "overloaded"],
+  ['⚠ agent executor error: 402 "gateway_failed"', "payment_required"],
 ] as const) {
   test(`agy: standalone ${kind} warning after rejection needs no preceding newline`, async t => {
     const h = busySetup(t);

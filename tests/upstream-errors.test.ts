@@ -22,10 +22,38 @@ test("stall configuration defaults, boundaries, booleans and strict integer vali
   })) for (const value of values) assert.throws(() => loadConfig({ ...env, [key]: value }, root), { message: text("en", "invalidEnvConfig") });
 });
 const categories: Array<[BackendErrorKind, string[]]> = [
-  ["overloaded", ["503", "UNAVAILABLE", "no capacity available", "Overloaded", "service unavailable", "503 429"]],
-  ["rate_limited", ["429", "RESOURCE_EXHAUSTED", "rate limit", "rate-limit", "ratelimit", "quota exceeded", "quota reached", "too many requests"]],
-  ["unknown", ["other failure", "15030", "14290", "UNAVAILABLE_EXTRA", "RESOURCE_EXHAUSTED_EXTRA"]],
+  ["overloaded", ["503", "UNAVAILABLE", "no capacity available", "Overloaded", "service unavailable", "503 429", "HTTP 503: insufficient credits"]],
+  ["rate_limited", ["429", "RESOURCE_EXHAUSTED", "rate limit", "rate-limit", "ratelimit", "quota exceeded", "quota reached", "too many requests", "HTTP 429: payment required"]],
+  ["payment_required", ["HTTP 402", "HTTP/1.1 402", "HTTP/2 402", "status: 402", "Status Code=402", "Payment Required", "payment_required", "payment-required",
+    "Insufficient credits", "insufficient_credit", "insufficient-balance", "insufficient funds"]],
+  ["unknown", ["other failure", "15030", "14290", "UNAVAILABLE_EXTRA", "RESOURCE_EXHAUSTED_EXTRA",
+    "HTTP/1.1 4020", "402:15",
+    "1402", "4020", "HTTP 4020", "port 402", "port 4020", "error at line 402", "12:34:56.402", "402.5 ms", "prepayment required", "insufficient funding"]],
 ];
+test("bare 402 requires a status or SDK response, including in serialized error details", () => {
+  for (const message of ["402", '402 {"error":"failed"}', "402: failed", "402 - failed", "402 error", "402 payment needed"]) {
+    assert.equal(BackendRpcError.from(-1, message).kind, "payment_required", message);
+    assert.equal(BackendRpcError.from(-1, "", { detail: message }).kind, "payment_required", message);
+  }
+  for (const message of ["402 ms elapsed", "402 bytes read", "402 seconds remaining"]) {
+    assert.equal(BackendRpcError.from(-1, message).kind, "unknown", message);
+    assert.equal(BackendRpcError.from(-1, "", { message }).kind, "unknown", message);
+  }
+});
+test("RPC payment errors recognize SDK messages and explicit statuses without retaining the response", () => {
+  for (const message of ['402 "gateway_failed"', "402 status code", "402 quota exceeded"]) {
+    const error = BackendRpcError.from(-32000, message + " secret=PRIVATE");
+    assert.equal(error.kind, "payment_required");
+    assert.equal(error.authenticationRequired, false);
+    assert.doesNotMatch(JSON.stringify(error) + error.stack, /gateway_failed|PRIVATE/);
+  }
+  assert.equal(BackendRpcError.from(402, "quota exceeded").kind, "payment_required");
+  assert.equal(BackendRpcError.from(429, "insufficient credits").kind, "rate_limited");
+  assert.equal(BackendRpcError.from(503, "payment required").kind, "overloaded");
+  assert.equal(BackendRpcError.from(-1, "", { status: 402 }).kind, "payment_required");
+  assert.equal(BackendRpcError.from(-1, "", { statusCode: "402" }).kind, "payment_required");
+  assert.equal(BackendRpcError.from(-1, "", { line: 402, port: 402 }).kind, "unknown");
+});
 test("RPC classification scans message and serialized data without retaining bodies, URLs or credentials", async t => {
   const h = setup(t); await h.client.ensureConnected();
   for (const [kind, hints] of categories) for (const hint of hints) for (const field of ["message", "data"]) {
@@ -40,8 +68,9 @@ test("RPC classification scans message and serialized data without retaining bod
     });
   }
 });
-for (const locale of ["en", "zh"] as Locale[]) for (const [hint, kind, key] of [
-  ["503", "overloaded", "failedOverloaded"], ["429", "rate_limited", "failedRateLimited"], ["unknown", "unknown", "failed"],
+for (const locale of ["en", "zh", "zh-TW"] as Locale[]) for (const [hint, kind, key] of [
+  ["503", "overloaded", "failedOverloaded"], ["429", "rate_limited", "failedRateLimited"],
+  ["402", "payment_required", "failedPaymentRequired"], ["unknown", "unknown", "failed"],
 ] as const) test(`failed prompt preserves partial output and renders safe ${locale} ${kind} notice without replay`, async t => {
   const logs: string[] = []; t.mock.method(console, "log", (...args: unknown[]) => logs.push(JSON.stringify(args)));
   const diagnostics: string[] = [];

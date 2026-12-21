@@ -1,4 +1,4 @@
-import { authenticationRequired } from "../types.js";
+import { authenticationRequired, backendErrorKind, hasPaymentStatus, type BackendErrorKind } from "../types.js";
 
 /** agy-specific wire quirks. Callers must gate these at the backend boundary. */
 export const relayedSubagentToolCallId =
@@ -10,7 +10,11 @@ export function isRelayedToolUpdate(update: Readonly<Record<string, unknown>>): 
 
 export function isExecutorRateLimit(text: string): boolean {
   const trimmed = text.trim();
-  if (/agent executor error[\s\S]*?(?:\b429\b|RESOURCE_EXHAUSTED|quota (?:exceeded|reached)|rate[ _-]?limit|weekly limit)/i.test(trimmed)) return true;
+  const executor = /agent executor error:?\s*/i.exec(trimmed);
+  if (executor) {
+    const detail = trimmed.slice(executor.index + executor[0].length);
+    return /\b429\b|RESOURCE_EXHAUSTED|quota (?:exceeded|reached)|rate[ _-]?limit|weekly limit/i.test(detail) && !hasPaymentStatus(detail);
+  }
   // agy also emits a standalone warning line on end_turn (e.g. "⚠ Individual quota reached. ... Resets in ...").
   return trimmed.length <= 400 && !trimmed.includes("\n") &&
     /^(?:⚠|⚠️)\s*(?:(?:individual|weekly|daily|usage|model|account|subscription)\s+)?(?:quota|weekly limit|rate[ _-]?limit)\s+(?:reached|exceeded)\b/i.test(trimmed);
@@ -20,7 +24,7 @@ export function isExecutorRateLimit(text: string): boolean {
  * Preserve the established rate-limit rules; other executor failures require a
  * standalone message or a terminal warning outside Markdown code fences.
  */
-export function executorFailure(text: string): "rate_limited" | "overloaded" | "authentication_required" | "unknown" | undefined {
+export function executorFailure(text: string): BackendErrorKind | "authentication_required" | undefined {
   if (isExecutorRateLimit(text)) return "rate_limited";
   const lines = text.replace(/\r\n/g, "\n").replace(/\n+$/, "").split("\n");
   let fence: string | undefined;
@@ -39,7 +43,8 @@ export function executorFailure(text: string): "rate_limited" | "overloaded" | "
       : /^⚠\ufe0f?[ \t]*(?:agent executor error|failed to construct executor): [^\r\n]+$/;
     if (pattern.test(line)) {
       if (authenticationRequired(line)) return "authentication_required";
-      return /\b503\b/.test(line) ? "overloaded" : "unknown";
+      if (/\b503\b/.test(line)) return "overloaded";
+      return backendErrorKind(line.slice(line.indexOf(":") + 1)) === "payment_required" ? "payment_required" : "unknown";
     }
   }
   return undefined;

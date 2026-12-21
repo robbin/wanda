@@ -1,5 +1,5 @@
 import type {
-  AcpConfigOption, ContextUsage, PermissionRequest,
+  AcpConfigOption, BackendErrorKind, ContextUsage, PermissionRequest,
 } from "../../backend/types.js";
 import type { RetryOffer } from "./failed-inputs.js";
 import type { NoticeCode } from "../../notice-code.js";
@@ -29,7 +29,7 @@ export interface IsolatedTaskResult {
   status: "ok" | "silent" | "timeout" | "cancelled" | "error"; text: string;
   sessionId?: string; cwd: string; durationMs: number;
   terminationReason?: "permission_denied";
-  errorKind?: "overloaded" | "rate_limited" | "timeout" | "preflight" | "unknown" | "tool_loop" | "authentication_required" | OptionErrorKind;
+  errorKind?: BackendErrorKind | "timeout" | "preflight" | "tool_loop" | "authentication_required" | OptionErrorKind;
   errorCode?: number;
 }
 
