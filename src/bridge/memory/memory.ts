@@ -11,7 +11,7 @@ import { MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES } from "../../core/memory-budge
 
 export { cleanMemoryText, scanMemory, type MemoryWarning, MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES };
 export const MEMORY_FILENAME = "MEMORY.md";
-export interface MemoryOptions { knowledgeRoot?: string; knowledgeSkills?: string[]; knowledgeInbox?: string; wandaHome?: string; sharedContextEnabled?: boolean; rosterEnabled?: boolean; defaultCwd: string; allowedRoots: string[]; stateFile: string }
+export interface MemoryOptions { knowledgeRoot?: string; knowledgeSkills?: string[]; knowledgeInbox?: string; rgBinary?: string | null; wandaHome?: string; sharedContextEnabled?: boolean; rosterEnabled?: boolean; defaultCwd: string; allowedRoots: string[]; stateFile: string }
 export type LongTermMemory = { kind: "missing" | "skipped" } | {
   kind: "ok"; text: string; bytes: number; limit: number; percent: number; truncated: boolean; warnings?: MemoryWarning[];
 };

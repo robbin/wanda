@@ -1,8 +1,9 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import fs, { accessSync, chmodSync, constants, linkSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
+import { rgExecutable } from "../src/bridge/knowledge/fs.js";
 import { knowledgeSearch, KNOWLEDGE_RG_PATHS, KNOWLEDGE_SEARCH_LIMITS, type KnowledgeSearchOptions, type KnowledgeSearchResult } from "../src/bridge/knowledge/search.js";
 import { McpSession, KNOWLEDGE_SEARCH_TOOL, type McpOptions } from "../src/mcp/server.js";
 import { knowledgeFixture, writeNote } from "./fixture-helpers.js";
@@ -22,6 +23,29 @@ function rgPath() { return KNOWLEDGE_RG_PATHS.find(path => { try { accessSync(pa
 function fakeRg(root: string, script: string) {
   const path = resolve(root, "rg-fixture.cjs"); writeFileSync(path, `#!${process.execPath}\n${script}\n`, { mode: 0o700 }); return path;
 }
+test("rg discovery uses absolute RG_BINARY, but explicit injection or disablement always wins", t => {
+  const h = fixture(t), custom = fakeRg(h.root, "process.exit(2)"), standard = rgPath();
+  const previous = process.env.RG_BINARY;
+  t.after(() => {
+    if (previous === undefined) delete process.env.RG_BINARY;
+    else process.env.RG_BINARY = previous;
+  });
+  process.env.RG_BINARY = " " + custom + " ";
+  assert.equal(rgExecutable(undefined), custom);
+  assert.equal(rgExecutable(null), undefined);
+  assert.equal(rgExecutable("rg"), undefined);
+  assert.equal(rgExecutable(process.execPath), process.execPath);
+  assert.equal(rgExecutable(resolve(h.root, "missing")), undefined);
+  process.env.RG_BINARY = relative(process.cwd(), custom);
+  assert.equal(rgExecutable(undefined), standard);
+  process.env.RG_BINARY = h.root;
+  assert.equal(rgExecutable(undefined), standard);
+  chmodSync(custom, 0o600);
+  process.env.RG_BINARY = custom;
+  assert.equal(rgExecutable(undefined), standard);
+  assert.equal(rgExecutable(custom), undefined);
+});
+
 function mcp(options?: McpOptions) {
   const session = new McpSession(options);
   const call = (method: string, params: object = {}) => session.handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method, params })) as Record<string, any>;

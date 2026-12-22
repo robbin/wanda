@@ -2,9 +2,9 @@
   "agents": {
     "providers": {
       "better-paseo-antigravity-wanda": {
-        "label": "Wanda · 共享大脑",
+        "label": "Wanda · Shared Brain",
         "command": [
-          "/Users/YOUR_USER/.local/bin/wanda",
+          "/path/to/.local/bin/wanda",
           "-p",
           "default",
           "acp-proxy",
@@ -14,9 +14,9 @@
         ]
       },
       "better-paseo-antigravity-loki": {
-        "label": "Loki · 共享大脑",
+        "label": "Loki · Shared Brain",
         "command": [
-          "/Users/YOUR_USER/.local/bin/wanda",
+          "/path/to/.local/bin/wanda",
           "-p",
           "loki",
           "acp-proxy",
@@ -26,9 +26,9 @@
         ]
       },
       "better-paseo-antigravity-pepper": {
-        "label": "Pepper · 共享大脑",
+        "label": "Pepper · Shared Brain",
         "command": [
-          "/Users/YOUR_USER/.local/bin/wanda",
+          "/path/to/.local/bin/wanda",
           "-p",
           "pepper",
           "acp-proxy",
@@ -39,7 +39,7 @@
       },
       "wanda-karen": {
         "extends": "pi",
-        "label": "Karen · 共享大脑",
+        "label": "Karen · Shared Brain",
         "models": [
           {
             "id": "ollama-cloud/deepseek-v4.1-flash",

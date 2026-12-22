@@ -17,6 +17,7 @@ export {
 
 export const SKILL_MANAGER_NAME = "skill-manager";
 export const LEGACY_BUILTIN_SKILL_MANAGER_HASHES = new Set([
+  "1a8151454a87d99a2f99802d5628c60a11c2817de8233c11b35afba51a6894ce", // v7
   "94d4ffd68815ddcbafd1f0598fdcb2e5b014298a93a7cf5d2dabcb9cb3136241", // v6
   // SHA-256 of normalized v1 BUILTIN_SKILL_MANAGER_MD (before in-place correction & dedup rules).
   "6ab2d95a1c692e0a0cddd8eb73329b1fb99224dc068e163c5c55fc1ba908a47d",
@@ -33,11 +34,11 @@ export const BUILTIN_SKILL_MANAGER_MD = `---
 name: skill-manager
 description: Guides creation, review and maintenance of Bot-specific reusable workflows when a complex multi-step task yields a verified method or the user asks to package a workflow.
 ---
-# Skill Manager v7
+# Skill Manager v8
 
 ## Scope
 - Propose changes only under <DEFAULT_CWD>/.agents/skills/<name>/, shared across Bot sessions, /cwd changes and topics. Resolve <DEFAULT_CWD> from bridge instructions, not session cwd.
-- Never modify ~/.agents/skills/, ~/Workspace/.agents/skills/ or repository skills without explicit authorization for each change.
+- Never modify ~/.agents/skills/, <KNOWLEDGE_ROOT>/.agents/skills/ or repository skills without explicit authorization for each change.
 - BOT.md controls identity, style and boundaries; MEMORY.md stores stable facts and preferences; skills store verified reusable procedures.
 
 ## Admission and editing

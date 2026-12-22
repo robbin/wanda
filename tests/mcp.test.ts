@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { McpSession, runMcp, MAX_MCP_FRAME_BYTES, MCP_VERSIONS } from "../src/mcp/server.js";
-import { BRAIN_ENV_KEYS } from "../src/mcp/entry.js";
+import { BRAIN_ENV_KEYS, brainEnvironment } from "../src/mcp/entry.js";
 import { buildBrainMcp } from "../src/backend/brain-mcp.js";
 import { KNOWLEDGE_RG_PATHS } from "../src/bridge/knowledge/search.js";
 
@@ -117,14 +117,20 @@ test("MCP enforces frame limits even across chunks and rejects failed output wit
   const broken = new Writable({ write(_c, _e, done) { done(new Error("closed")); } });
   await assert.rejects(runMcp(Readable.from([wire({ id: 1, method: "ping" })]), broken), /closed/);
 });
+test("mounted brain forwards RG_BINARY only when configured", t => {
+  const h = setup(t), rgBinary = resolve(h.root, "bin/rg");
+  const server = buildBrainMcp({ defaultCwd: h.cwd, allowedCwdRoots: [h.root], stateFile: h.options.stateFile, rgBinary })!;
+  const env = Object.fromEntries(server.env.map(e => [e.name, e.value]));
+  assert.equal(brainEnvironment(env).RG_BINARY, rgBinary);
+});
 for (const configured of [false, true]) test(`mounted entry cleans env, no PATH knowledge search, protocol-only EOF (knowledge=${configured})`, t => {
   const h = setup(t), knowledgeRoot = configured ? resolve(h.root, "knowledge") : undefined;
   if (knowledgeRoot) { mkdirSync(knowledgeRoot); writeFileSync(resolve(knowledgeRoot, "needle.md"), "# Offline note\nbody password=DO_NOT_RETAIN"); }
   const server = buildBrainMcp({ defaultCwd: h.cwd, allowedCwdRoots: [h.root], stateFile: h.options.stateFile, knowledgeRoot })!;
-  const expectedKeys = BRAIN_ENV_KEYS.filter(k => k !== "KNOWLEDGE_INBOX" && (configured || k !== "KNOWLEDGE_ROOT")).sort();
+  const expectedKeys = BRAIN_ENV_KEYS.filter(k => k !== "RG_BINARY" && k !== "KNOWLEDGE_INBOX" && (configured || k !== "KNOWLEDGE_ROOT")).sort();
   assert.equal(server.command, realpathSync(process.execPath)); assert.ok(server.args.at(-1)!.startsWith("/"));
   assert.deepEqual(server.env.map(e => e.name).sort(), expectedKeys);
-  const env = { ...process.env, KNOWLEDGE_ROOT: undefined, ...Object.fromEntries(server.env.map(e => [e.name, e.value])), HOME: h.root,
+  const env = { ...process.env, KNOWLEDGE_ROOT: undefined, KNOWLEDGE_INBOX: undefined, RG_BINARY: undefined, ...Object.fromEntries(server.env.map(e => [e.name, e.value])), HOME: h.root,
     TELEGRAM_BOT_TOKEN: "DO_NOT_RETAIN", UNRELATED_SECRET: "DO_NOT_RETAIN", WANDA_ENV_FILE: resolve(h.root, "missing.env") };
   const frames = [initialize(), initialized, { id: 2, method: "tools/call", params: { name: "session_search", arguments: { query: "needle" } } },
     { id: 3, method: "tools/list" }, { id: 4, method: "tools/call", params: { name: "knowledge_search", arguments: { query: "needle body" } } }];

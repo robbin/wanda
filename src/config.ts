@@ -4,7 +4,7 @@ import { basename } from "node:path";
 import { z } from "zod";
 import { reportLocalDiagnostic } from "./core/diagnostics.js";
 import { canonicalPath, expandPath, within } from "./core/paths.js";
-import { isValidInboxRelativePath } from "./bridge/knowledge/paths.js";
+import { isValidInboxRelativePath, rgBinaryPath } from "./bridge/knowledge/paths.js";
 import { SKILL_NAME_PATTERN } from "./bridge/skills/paths.js";
 import { validateBookmarkCwd, validateCwd, validateCwdStateIsolation, validateInboxPrefixChain, validateKnowledgeRoot } from "./workspace-paths.js";
 import { systemLocale, t } from "./i18n.js";
@@ -89,6 +89,7 @@ const coreRuntimeEnvSchema = z.object({
   KNOWLEDGE_ROOT: z.string().trim().default(""),
   KNOWLEDGE_SKILLS: z.string().trim().default(""),
   KNOWLEDGE_INBOX: z.string().trim().default(""),
+  RG_BINARY: z.string().trim().default(""),
   STATE_FILE: z.string().default("~/.wanda/state/state.json"),
   ALLOWED_CWD_ROOTS: z.string().default(""),
   AGENT_BACKEND: z.enum(AGENT_BACKENDS).default(DEFAULT_BACKEND),
@@ -131,7 +132,7 @@ const envSchema = coreRuntimeEnvSchema.extend({
   TELEGRAM_ALLOWED_USER_IDS: z.string().trim().regex(/^[1-9]\d*(\s*,\s*[1-9]\d*)*$/),
 });
 const brainEnvSchema = envSchema.pick({
-  DEFAULT_CWD: true, KNOWLEDGE_ROOT: true, KNOWLEDGE_SKILLS: true, KNOWLEDGE_INBOX: true, STATE_FILE: true, ALLOWED_CWD_ROOTS: true, AGY_BINARY: true,
+  DEFAULT_CWD: true, KNOWLEDGE_ROOT: true, KNOWLEDGE_SKILLS: true, KNOWLEDGE_INBOX: true, RG_BINARY: true, STATE_FILE: true, ALLOWED_CWD_ROOTS: true, AGY_BINARY: true,
   HISTORY_ARCHIVE_ENABLED: true, AUTO_SEED_SKILL_MANAGER: true, WANDA_MCP_ENABLED: true,
   SHARED_CONTEXT_ENABLED: true, ROSTER_ENABLED: true,
   CLAUDE_BINARY: true, CLAUDE_MODEL: true, CLAUDE_EFFORT: true, CLAUDE_APPROVAL_MODE: true,
@@ -165,6 +166,8 @@ function sharedConfig(e: Omit<BrainEnv, "ACP_PROXY_SOURCE">, env: NodeJS.Process
   }
   const stateFile = expandPath(e.STATE_FILE, home), defaultCwd = expandPath(e.DEFAULT_CWD, home);
   const wandaHome = inferWandaHome(stateFile, env.WANDA_HOME?.trim() ? expandPath(env.WANDA_HOME.trim(), home) : undefined, defaultCwd);
+  const rgBinary = rgBinaryPath(env.RG_BINARY, home);
+  if (e.RG_BINARY && !rgBinary) throw new Error("Invalid RG_BINARY (expected an absolute path; value omitted)");
   const knowledgeSkills = configuredKnowledgeSkills(e.KNOWLEDGE_SKILLS, e.KNOWLEDGE_ROOT);
   const roots = e.ALLOWED_CWD_ROOTS.trim()
     ? e.ALLOWED_CWD_ROOTS.split(",").map(p => canonicalPath(expandPath(p.trim(), home))) : [canonicalPath(home)];
@@ -177,6 +180,7 @@ function sharedConfig(e: Omit<BrainEnv, "ACP_PROXY_SOURCE">, env: NodeJS.Process
     ...(knowledgeRoot ? { knowledgeRoot } : {}),
     ...(knowledgeSkills !== undefined ? { knowledgeSkills } : {}),
     ...(knowledgeInbox ? { knowledgeInbox } : {}),
+    ...(rgBinary ? { rgBinary } : {}),
     ...(wandaHome ? { wandaHome } : {}),
     sharedContextEnabled: e.SHARED_CONTEXT_ENABLED === "true",
     rosterEnabled: e.ROSTER_ENABLED === "true",

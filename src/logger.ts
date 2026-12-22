@@ -106,8 +106,8 @@ export function redact(text: string, locale: Locale = "en"): string {
   return localizeRedactions(redactSecrets(text)
     .replace(/https?:\/\/[^\s<>"']+/gi, "[URL hidden]")
     .replace(/\b(?:bearer\s+)[\w.\-]+/gi, "[credential hidden]")
-    .replace(/["']?(?:[\w-]*(?:token|secret|password|api[_-]?key|authorization|credential)[\w-]*)["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/gi, "[sensitive field hidden]")
-    .replace(/--[\w-]*(?:token|secret|password|api[_-]?key|credential)[\w-]*\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\S+)/gi, "[sensitive argument hidden]")
+    .replace(/["']?(?:[\w-]*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization|credential)[\w-]*)["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/gi, "[sensitive field hidden]")
+    .replace(/--[\w-]*(?:token|secret|password|passwd|api[_-]?key|credential)[\w-]*\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\S+)/gi, "[sensitive argument hidden]")
     .replace(/\b\d{6,}:[A-Za-z0-9_-]{20,}\b/g, "[credential hidden]")
-    .replace(/\b(?:AIza[\w-]{20,}|sk-[\w-]{12,})\b/g, "[credential hidden]"), locale);
+    .replace(/\b(?:AIza[\w-]{20,}|sk-[\w-]{12,}|gh[pousr]_[\w]{12,}|github_pat_[\w]{12,}|xox[baprs]-[\w-]{10,}|AKIA[A-Z0-9]{16}|ASIA[A-Z0-9]{16})\b/g, "[credential hidden]"), locale);
 }

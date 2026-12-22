@@ -1,4 +1,5 @@
 import { writeFileAtomic, optionalStat, sameNode } from "../../core/safe-fs.js";
+import { constants } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { loadBrainConfig, loadConfig, type Config } from "../../config.js";
 import { readEnvFileSafe, resolveEnvFile, launchPath, normalizeLaunchEnv } from "../../env-file.js";
@@ -25,6 +26,47 @@ function atomicServiceWrite(io: Dependencies["fs"], target: string, content: str
   });
   if (result.uncertain) fail("Service configuration published; directory sync failed. Check before retrying.");
 }
+/** Read backwards from the opened size; never follow a replacement or read beyond the window. */
+export function readLogTail(logFile: string, lines: number, io: Dependencies["fs"], maxBytes = 512 * 1024): string | undefined {
+  if (lines <= 0 || maxBytes <= 0) return "";
+  const before = optionalStat(logFile, io);
+  if (!before) return;
+  if (!before.isFile()) fail("Refusing a symlink or non-regular log file.");
+  const fd = io.openSync(logFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = io.fstatSync(fd);
+    if (!stat.isFile() || !sameNode(before, stat)) fail("Log file changed before reading.");
+    const floor = Math.max(0, stat.size - maxBytes), chunks: Buffer[] = [];
+    let offset = stat.size, breaks = 0;
+    // One extra newline covers a trailing line terminator and the partial first line.
+    while (offset > floor && breaks <= lines) {
+      const size = Math.min(64 * 1024, offset - floor), chunk = Buffer.allocUnsafe(size);
+      offset -= size;
+      for (let filled = 0; filled < size;) {
+        const count = io.readSync(fd, chunk, filled, size - filled, offset + filled);
+        if (!count) fail("Log file was truncated while reading; retry.");
+        filled += count;
+      }
+      chunks.push(chunk);
+      for (let i = chunk.indexOf(10); i !== -1 && breaks <= lines; i = chunk.indexOf(10, i + 1)) breaks++;
+    }
+    const tail = Buffer.concat(chunks.reverse());
+    if (offset === 0) return tail.toString("utf8");
+    // A trailing LF is not a safe cut. The missing prefix could name a sensitive field.
+    const end = tail.at(-1) === 10 ? tail.length - 1 : tail.length;
+    const cut = tail.subarray(0, end).indexOf(10);
+    if (cut < 0) return "[truncated oversized log line omitted]";
+
+    // A PEM opener may precede the window. Leave subsequent complete blocks to safeLogs.
+    const text = tail.toString("utf8", cut + 1);
+    const pemBegin = /-----BEGIN [^-\n]*PRIVATE KEY-----/.exec(text);
+    const pemEnd = /-----END [^-\n]*PRIVATE KEY-----/.exec(text);
+    if (pemEnd && (!pemBegin || pemEnd.index < pemBegin.index))
+      return "[redacted]" + text.slice(pemEnd.index + pemEnd[0].length);
+    return text;
+  } finally { io.closeSync(fd); }
+}
+
 export function safeLogs(raw: string, lines: number): string {
   if (lines <= 0) return "";
   return redactDiagnostics(raw).replace(/\r?\n$/, "").split(/\r?\n/).slice(-lines).join("\n");
@@ -138,7 +180,7 @@ export async function runService(args: string[], deps = createDependencies()): P
     };
     if (o.command === "doctor") {
       const { runDoctor } = await import("./doctor.js");
-      await runDoctor({ o, deps, mac, parsed, envFile, distEntry, target, output, statusCommand,
+      await runDoctor({ o, deps, mac, parsed, envFile, logFile, distEntry, target, output, statusCommand,
         config, isFile, call, plan, report, inspectGuard });
     } else if (o.command === "install") {
       const node = resolvePersistentNode(o.node, deps);
@@ -255,8 +297,10 @@ export async function runService(args: string[], deps = createDependencies()): P
     } else {
       if (mac) {
         if (o.dryRun) output.push(`Read last ${o.lines} lines: ${logFile}`);
-        else if (!isFile(logFile)) output.push("[WARN] Log file does not exist yet; check service status.");
-        else output.push(safeLogs(deps.fs.readFileSync(logFile, "utf8"), o.lines));
+        else {
+          const tail = readLogTail(logFile, o.lines, deps.fs);
+          output.push(tail === undefined ? "[WARN] Log file does not exist yet; check service status." : safeLogs(tail, o.lines));
+        }
       } else {
         const argv = ["--user", "-u", unit, "-n", String(o.lines), "--no-pager"];
         if (o.dryRun) plan("journalctl", argv);

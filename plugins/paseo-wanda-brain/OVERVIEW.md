@@ -21,7 +21,7 @@ Requirements:
 
 ```json
 {
-  "wandaBinary": "/Users/YOUR_USER/.local/bin/wanda",
+  "wandaBinary": "/path/to/.local/bin/wanda",
   "providers": {
     "wanda-karen": {
       "profile": "karen",

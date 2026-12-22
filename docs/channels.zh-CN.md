@@ -102,7 +102,7 @@ wanda -p coding acp-proxy --exec codex-acp
 wanda acp-proxy --env-file /absolute/path/to/brain.env --exec /path/to/adapter --stdio
 
 # 直接通过 Node 运行时，把 -- 放在脚本前，避免 Node 24 提前扫描适配器参数里的 --env-file
-node -- /Users/YOUR_USER/.wanda/app/dist/acp-proxy.js --env-file /absolute/path/to/brain.env --exec /path/to/adapter
+node -- /path/to/.wanda/app/dist/acp-proxy.js --env-file /absolute/path/to/brain.env --exec /path/to/adapter
 ```
 
 通过 `wanda acp-proxy` 接入时的边界说明：

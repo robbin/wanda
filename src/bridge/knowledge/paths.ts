@@ -1,4 +1,12 @@
 import { isAbsolute, win32 } from "node:path";
+import { expandPath } from "../../core/paths.js";
+
+// Check before expandPath: resolving a relative executable against the working directory is unsafe.
+export function rgBinaryPath(value = "", home?: string): string | undefined {
+  const path = value.trim();
+  if (!path || /\p{Cc}/u.test(value) || !(isAbsolute(path) || path.startsWith("~/"))) return;
+  return expandPath(path, home);
+}
 
 export const KNOWLEDGE_BASE_EXCLUDED = [".git", ".obsidian", ".trash", ".stversions", "node_modules", ".telegram-uploads", ".wanda-uploads"] as const;
 export const KNOWLEDGE_TOOL_EXCLUDED = [...KNOWLEDGE_BASE_EXCLUDED, ".agents", ".claude", ".stfolder", ".wrangler"] as const;

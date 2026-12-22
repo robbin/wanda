@@ -1,5 +1,6 @@
 // Manual, opt-in live test. Requires an installed agy and existing OS-keychain authentication.
 // Run after pnpm build: node scripts/phase3-agy-smoke.mjs [--keychain-home] [--process-per-session]
+// WANDA_SMOKE_AGY selects the executable; WANDA_SMOKE_AGY_VERSION can pin a supported version.
 // --keychain-home preserves HOME for the OS keychain only; --gemini-dir still isolates all agy config/data.
 // Uses only synthetic archives/memory. Never reads/copies credentials or production brain/config.
 // Evidence records names, hashes and booleans only; not raw model/tool content.
@@ -13,14 +14,18 @@ const keychainHome = process.argv.includes("--keychain-home"), perSession = proc
 if (process.argv.slice(2).some(arg => !["--keychain-home", "--process-per-session"].includes(arg))) throw new Error("Unknown option");
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), ".."), entry = resolve(repo, "dist/mcp/entry.js");
 if (!existsSync(entry)) throw new Error("Build first");
-const agy = process.env.WANDA_SMOKE_AGY ?? execFileSync("/usr/bin/which", ["agy"], { encoding: "utf8" }).trim();
-if (execFileSync(agy, ["--version"], { encoding: "utf8" }).trim() !== "1.5.25") throw new Error("Expected agy 1.5.25");
+// Reuse the runtime's semver gate for versions.json requirements.backends.agy.
+const { backendCli } = await import("../dist/backend/registry.js");
+const agy = process.env.WANDA_SMOKE_AGY?.trim() || execFileSync("which", ["agy"], { encoding: "utf8" }).trim();
+const version = await backendCli.agy.checkVersion(agy);
+const pin = process.env.WANDA_SMOKE_AGY_VERSION?.trim();
+if (pin && version !== pin) throw new Error(`Expected agy ${pin}, found ${version}`);
 if (!perSession) throw new Error("This gate requires --process-per-session");
 const root = realpathSync(mkdtempSync(resolve(tmpdir(), "wanda-phase3-agy-")));
 const home = resolve(root, "home"), cwd = resolve(root, "work"), evidence = resolve(root, "evidence.jsonl"), probeFile = resolve(root, "probe.mjs"), probeLog = resolve(root, "mcp-events.jsonl");
 for (const dir of [home, cwd, resolve(home, ".gemini/config")]) mkdirSync(dir, { recursive: true, mode: 0o700 });
 const record = (event, data = {}) => { const line = JSON.stringify({ at: new Date().toISOString(), event, ...data }); appendFileSync(evidence, line + "\n", { mode: 0o600 }); console.log(line); };
-record("environment", { root, keychainHome, perSession, node: process.version, agy: execFileSync(agy, ["--version"], { encoding: "utf8" }).trim() });
+record("environment", { root, keychainHome, perSession, node: process.version, agy: version });
 writeFileSync(probeFile, `import {appendFileSync} from 'node:fs';
 const log=${JSON.stringify(probeLog)};
 const event=(event,extra={})=>appendFileSync(log,JSON.stringify({at:new Date().toISOString(),pid:process.pid,event,...extra})+'\\n',{mode:0o600});

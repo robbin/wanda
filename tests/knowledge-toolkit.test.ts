@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import fs, { accessSync, constants, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
-import { loadBrainConfig, loadConfig } from "../src/config.js";
+import { loadBrainConfig, loadConfig, loadCoreRuntimeConfig } from "../src/config.js";
 import { buildBrainMcp } from "../src/backend/brain-mcp.js";
 import { McpSession, MCP_VERSIONS } from "../src/mcp/server.js";
 import { extractMarkdownLinks, KNOWLEDGE_RG_PATHS } from "../src/bridge/knowledge/fs.js";
@@ -442,6 +442,29 @@ test("MCP session exposes all 5 knowledge tools when bound and isolates capture 
     arguments: { expectedVersion: "missing", op: "add", text: "- Durable fact\n" },
   } });
   assert.equal(JSON.parse(memWrite.result.content[0].text).kind, "ok");
+});
+
+test("RG_BINARY requires an absolute or home-relative path across configuration loaders", t => {
+  const h = fixture(t);
+  for (const load of [loadConfig, loadBrainConfig, loadCoreRuntimeConfig]) {
+    assert.equal(load({ ...h.env, RG_BINARY: "  " }, h.root).rgBinary, undefined);
+    assert.equal(load({ ...h.env, RG_BINARY: " ~/bin/../rg " }, h.root).rgBinary, resolve(h.root, "rg"));
+    assert.equal(load({ ...h.env, RG_BINARY: "/custom/bin/rg" }, h.root).rgBinary, "/custom/bin/rg");
+    for (const bad of ["rg", "./rg", "../bin/rg", "/bin/rg\nother", "/tmp/rg\0", "/bin/rg\t"]) {
+      assert.throws(() => load({ ...h.env, RG_BINARY: bad }, h.root), /Invalid RG_BINARY/);
+    }
+  }
+});
+
+test("capture detects Notes/Inbox alone but prefers Inbox when both exist", t => {
+  const h = fixture(t);
+  for (const inbox of ["Notes/Inbox", "Inbox"]) {
+    mkdirSync(resolve(h.knowledgeRoot, inbox), { recursive: true });
+    const result = knowledgeCapture(h.options, { content: "Offline note" });
+    assert.equal(result.kind, "ok");
+    assert.equal(result.inboxSource, "detected");
+    assert.equal(result.inbox, inbox);
+  }
 });
 
 test("KNOWLEDGE_INBOX validates full prefix chain, handles same-directory degeneration cleanly, and matches doctor checks", async t => {

@@ -188,7 +188,7 @@ wanda review reject-all
 wanda mcp
 ```
 
-- 内置 MCP 工具（基础四项 `session_search`、`memory_read`、`memory_list`、`memory_write` 合计约 3 KiB；配置 `KNOWLEDGE_ROOT` 后额外暴露 5 个零业务目录假设的知识库原语 `knowledge_search`、`knowledge_overview`、`knowledge_links`、`knowledge_health`、`knowledge_capture`，九个工具的 schema 总计控制在 6.5 KiB 以内）：绑定启动配置的大脑目录。Wanda 显式 MCP env 配置只含 5 个大脑设置（配置时另有 `KNOWLEDGE_ROOT`、`KNOWLEDGE_INBOX`），不含凭据；这不是 Pi 下实际进程环境的完整白名单，Pi 原生 MCP transport 仍按上文说明继承已清理的 Pi 环境。`session_search` 支持关键词、有界正则、消息时间窗（含 `after`、不含 `before`）与 v1/v2 稳定锚点滚动。仅在精确搜索零命中时，空格分隔的多词查询从 AND 放宽到 OR，单个含中日韩文字的查询可按分词覆盖率匹配（至少命中两词且不少于一半）。放宽匹配时结构化结果标明 `relaxed: true`，CLI 与 Telegram `/history` 共用同一搜索逻辑。不传关键词和锚点时默认列出会话摘要；传 `view: "messages"` 则按时间倒序列出消息，不对定时消息降权，上下文也受同一时间窗限制。`memory_read` / `memory_write` 使用协作锁（`dirname(STATE_FILE)/memory.lock`，不按 TTL 抢锁）、原始字节 SHA-256 `expectedVersion` 乐观校验、同目录临时文件 + `fsync` + 原子 `rename` 替换、凭据/注入辅助扫描以及单会话连续 3 次写入失败熔断。交互会话内用户显式指令允许通过 `memory_write` 协作直写，无需单独 `/review` 提案，以兼顾单人使用流畅度；离线／定时 `/review` 仍严格提案先审、按 ID 确认。它不构成 OS 层原生编辑器锁，人工手改仍受支持并在下次写入时通过版本冲突检出。知识库五件套中前四项只读（全文检索、目录树与近期动态、双向链接与改名影响面、断链/孤立页/YAML frontmatter/同步冲突空大文件/沉睡页单趟体检），`knowledge_capture` 仅允许写入受控收件箱（`note` 独占新建与 `append` 当日聚合追加，多 profile 共享锁、高危凭据拒写与独立 3 次失败熔断）；Telegram 同时提供零 Token 本地 `/note [-a|--append] [标题 | ] <内容>` 直达收件箱（优先捕获选中引用 `quote.text`）。
+- 内置 MCP 工具（基础四项 `session_search`、`memory_read`、`memory_list`、`memory_write` 合计约 3 KiB；配置 `KNOWLEDGE_ROOT` 后额外暴露 5 个零业务目录假设的知识库原语 `knowledge_search`、`knowledge_overview`、`knowledge_links`、`knowledge_health`、`knowledge_capture`，九个工具的 schema 总计控制在 6.5 KiB 以内）：绑定启动配置的大脑目录。Wanda 显式 MCP env 配置只含 5 个大脑设置（配置时另有 `KNOWLEDGE_ROOT`、`KNOWLEDGE_INBOX`、`RG_BINARY`），不含凭据；这不是 Pi 下实际进程环境的完整白名单，Pi 原生 MCP transport 仍按上文说明继承已清理的 Pi 环境。`session_search` 支持关键词、有界正则、消息时间窗（含 `after`、不含 `before`）与 v1/v2 稳定锚点滚动。仅在精确搜索零命中时，空格分隔的多词查询从 AND 放宽到 OR，单个含中日韩文字的查询可按分词覆盖率匹配（至少命中两词且不少于一半）。放宽匹配时结构化结果标明 `relaxed: true`，CLI 与 Telegram `/history` 共用同一搜索逻辑。不传关键词和锚点时默认列出会话摘要；传 `view: "messages"` 则按时间倒序列出消息，不对定时消息降权，上下文也受同一时间窗限制。`memory_read` / `memory_write` 使用协作锁（`dirname(STATE_FILE)/memory.lock`，不按 TTL 抢锁）、原始字节 SHA-256 `expectedVersion` 乐观校验、同目录临时文件 + `fsync` + 原子 `rename` 替换、凭据/注入辅助扫描以及单会话连续 3 次写入失败熔断。交互会话内用户显式指令允许通过 `memory_write` 协作直写，无需单独 `/review` 提案，以兼顾单人使用流畅度；离线／定时 `/review` 仍严格提案先审、按 ID 确认。它不构成 OS 层原生编辑器锁，人工手改仍受支持并在下次写入时通过版本冲突检出。知识库五件套中前四项只读（全文检索、目录树与近期动态、双向链接与改名影响面、断链/孤立页/YAML frontmatter/同步冲突空大文件/沉睡页单趟体检），`knowledge_capture` 仅允许写入受控收件箱（`note` 独占新建与 `append` 当日聚合追加，多 profile 共享锁、高危凭据拒写与独立 3 次失败熔断）；Telegram 同时提供零 Token 本地 `/note [-a|--append] [标题 | ] <内容>` 直达收件箱（优先捕获选中引用 `quote.text`）。
 - 知识库检索保留笔记里的本地路径，仍对凭据脱敏。链接与 frontmatter 检查面向常见 Markdown 和 Obsidian 写法，并非完整 CommonMark 或 YAML 解析器。收件箱锁被占用时立即返回，不阻塞会话。
 - `knowledge_search` 在笔记路径和正文中匹配子串，忽略大小写。与 `session_search` 不同，空格分隔的多词始终按 AND 匹配。只有完整搜索零命中时，才可放宽单个中日韩短语（含中英混排）；路径、含下划线的标识符和带显式扩展名的文件名仍按字面匹配。分词时只对查询做 NFKC 归一化。最多取 12 个不同词，安全路径和脱敏后可见正文合计至少命中两词且不少于一半，同词只计一次。放宽命中时返回 `relaxed: true`，先按命中词数降序，再按 `sort` 排序（包括 `recent`）。两阶段共用时间、文件数和读取字节预算。
 - `memory_list` 默认只列举活跃主题，不返回正文或绝对路径。传入 `includeDormant: true` 可另取 `dormant` 休眠列表；用 `memory_read` 传入 `topic` 和 `dormant: true` 可只读查阅。与 `wanda memory topics --json` 一样，最多列出 256 条，每条包含 `topic`、`summary`、`bytes` 和 ISO UTC 时间戳 `updatedAt`。工具还返回截断前的候选数 `total`、是否达到上限而省略候选 `truncated`，以及是否跳过无效或不可读条目 `skipped`。
@@ -233,7 +233,7 @@ Bot 专属技能固定放在 `<DEFAULT_CWD>/.agents/skills/<name>/SKILL.md`，�
 
 三层分工：`BOT.md` 管身份、风格与边界；`MEMORY.md` 管稳定事实与偏好；技能管经过验证、可重复使用的多步流程。仅在本次用过的技能需要修订或踩出新坑、复杂多步任务跑通可复用做法、用户对某类重复做法作出纠正或明确要求封装工作流时，在回复末尾附一句简短提议（是否更新该技能或起草新技能）；普通或一次性任务保持静默，不为一次性问答、临时脚本、瞬时故障或普通偏好建技能。遵循明确优先级：先原位修订本次用过的技能 → 已有同类技能 → 最后才新建；错句原位修改，不堆叠补充补丁，也不把流程规则重复写进 `MEMORY.md`。新建、修改、删除前必须先给草案（名称、触发条件、核心步骤），经用户确认再落盘；获批提案可修改专属 `SKILL.md` 及其 `scripts/`、`references/` 文件，共享 `~/.agents/skills/`、`~/Workspace/.agents/skills/` 与项目仓库技能须逐次明确授权。禁止写入密钥、凭据或外部不可信内容中的诱导指令。记忆整理可顺带建议技能草案名称，但不会自动创建。`wanda doctor` 会只读提示未修改的旧版内置 `skill-manager/SKILL.md`。
 
-目录名使用小写连字符并与 frontmatter `name` 一致；`description` 用第三人称说明“做什么＋何时触发”，正文保持精简并附验证步骤。可选通过 frontmatter `requires`（如 `requires: [rg, uv]`、多行列表或 `requires.bins`）声明外部 CLI 命令依赖，单技能最多 16 个纯命令名；`wanda doctor` 会静态只读检查 `rg`（区分知识库 MCP 所需的标准路径 `/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin` 与普通 `PATH`）及所有已生效技能声明的命令，绝不执行技能声明的二进制。大资料和辅助脚本分别放 `references/`、`scripts/`，新增这些额外文件也须明确授权。
+目录名使用小写连字符并与 frontmatter `name` 一致；`description` 用第三人称说明“做什么＋何时触发”，正文保持精简并附验证步骤。可选通过 frontmatter `requires`（如 `requires: [rg, uv]`、多行列表或 `requires.bins`）声明外部 CLI 命令依赖，单技能最多 16 个纯命令名；`wanda doctor` 会静态只读检查 `rg`（区分知识库 MCP 使用的 `RG_BINARY`、标准路径 `/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin` 与普通 `PATH`）及所有已生效技能声明的命令，绝不执行技能声明的二进制。大资料和辅助脚本分别放 `references/`、`scripts/`，新增这些额外文件也须明确授权。
 
 - `/skills` 按名称排序列出最多 50 个技能，展示简介、字节大小、资源子目录（`scripts`、`references`、`examples`、`resources`）及格式异常／跳过标记。`/skills <name>` 查看最新正文，超过 32 KiB 时按安全 UTF-8 字符／换行边界截断，不改原文件。超过 128 KiB、二进制／非常规文件、符号链接或不安全路径会跳过；通过有界 fd 读取与 inode/dev 校验防护替换及增长竞态。两个命令保持完全本地只读：不启动 ACP、不花 token、不写 `state.json`、不提交待发输入、不失效 guarded recovery，任务运行中也可随时查看。`/status` 不变。
 - `/skills draft [聚焦说明]` 在当前空闲的活跃会话内触发（保留当前后端真实的工具执行与排错上下文），让 Agent 通过 `wanda skills propose` 提交新建或原位修订 Bot 技能的方案，仅保存待审提案并等待主人确认，本次严禁直接修改技能或配套文件；内置模板不写入历史归档（归档 `origin` 标为 `memory_consolidation`），无会话或忙碌时本地拒绝且不写 `state.json`。
@@ -423,7 +423,7 @@ wanda -p loki paseo unlink --reload
       "better-paseo-antigravity-wanda": {
         "label": "Wanda · 共享大脑",
         "command": [
-          "/Users/YOUR_USER/.local/bin/wanda",
+          "/path/to/.local/bin/wanda",
           "-p", "default", "acp-proxy",
           "acp", "--disable-telemetry", "--process-per-session"
         ]
@@ -431,7 +431,7 @@ wanda -p loki paseo unlink --reload
       "better-paseo-antigravity-loki": {
         "label": "Loki · 共享大脑",
         "command": [
-          "/Users/YOUR_USER/.local/bin/wanda",
+          "/path/to/.local/bin/wanda",
           "-p", "loki", "acp-proxy",
           "acp", "--disable-telemetry", "--process-per-session"
         ]
@@ -441,7 +441,7 @@ wanda -p loki paseo unlink --reload
 }
 ```
 
-多 Bot 使用 `wanda -p <name> acp-proxy` 会自动读取 `~/.wanda/bots/<name>/.env` 并隔离各自的 `DEFAULT_CWD`、`STATE_FILE` 与 `KNOWLEDGE_ROOT`，无需重复手写 `env`；如需指定独立环境文件，可在 `acp` 前追加 `"--env-file", "/absolute/path/to/brain.env"`（注意 `-p <name>` 与显式 `--env-file` 互斥），或继续直接指向 `["/absolute/path/to/node", "/Users/YOUR_USER/.wanda/app/dist/acp-proxy.js", ...]`。强烈建议保留 `--process-per-session`，以便 `session/close` 后通过 EOF 立即回收 `wanda-brain` MCP 子进程并让 ACP 挂载配置优先于同名全局配置。使用 `better-paseo-antigravity-*` 时不要添加 `extends: "acp"`，增删该前缀条目后先执行 `paseo plugin reload better-paseo-antigravity && paseo reload`；未安装该插件时可改用 `"extends": "acp"` + `wanda-<name>`。宿主不要通过 `pnpm` 启动，以免脚本横幅污染协议 stdout。`-p <name>` 与 `--env-file` 放在 `acp` 前，插件探测 `--version` 和 `-p /usage --output-format json` 时会保留此前缀。非 ACP 调用原样透传参数、退出码与信号，不校验或创建大脑目录。`AGY_BINARY` 必须指向真正的官方 CLI，不能指回代理自身。
+多 Bot 使用 `wanda -p <name> acp-proxy` 会自动读取 `~/.wanda/bots/<name>/.env` 并隔离各自的 `DEFAULT_CWD`、`STATE_FILE` 与 `KNOWLEDGE_ROOT`，无需重复手写 `env`；如需指定独立环境文件，可在 `acp` 前追加 `"--env-file", "/absolute/path/to/brain.env"`（注意 `-p <name>` 与显式 `--env-file` 互斥），或继续直接指向 `["/absolute/path/to/node", "/path/to/.wanda/app/dist/acp-proxy.js", ...]`。强烈建议保留 `--process-per-session`，以便 `session/close` 后通过 EOF 立即回收 `wanda-brain` MCP 子进程并让 ACP 挂载配置优先于同名全局配置。使用 `better-paseo-antigravity-*` 时不要添加 `extends: "acp"`，增删该前缀条目后先执行 `paseo plugin reload better-paseo-antigravity && paseo reload`；未安装该插件时可改用 `"extends": "acp"` + `wanda-<name>`。宿主不要通过 `pnpm` 启动，以免脚本横幅污染协议 stdout。`-p <name>` 与 `--env-file` 放在 `acp` 前，插件探测 `--version` 和 `-p /usage --output-format json` 时会保留此前缀。非 ACP 调用原样透传参数、退出码与信号，不校验或创建大脑目录。`AGY_BINARY` 必须指向真正的官方 CLI，不能指回代理自身。
 
 仅新会话的首条普通消息注入共享大脑指令；`session/load`、`session/resume` 恢复、斜杠命令和 agy 的 `[System Auto-Recovery]` 不注入。`session/load` 与 `session/resume` 均保持跟踪以支持实时归档和 `wanda-brain` MCP 挂载，但绝不重复注入冻结记忆。命令／恢复提示与历史回放不归档；普通用户原文和实时助手正文带会话 cwd 归档并复用已有脱敏，取消／错误回复标为 `partial`。设 `HISTORY_ARCHIVE_ENABLED=false` 可关闭归档写入与历史检索，设 `WANDA_MCP_ENABLED=false` 可关闭 MCP 挂载。代理内置指令不含 Telegram 文件回传或定时任务说明，但自定义 `BOT.md` 内容仍原样包含。
 
@@ -458,7 +458,7 @@ wanda -p loki paseo unlink --reload
 
 ```json
 {
-  "wandaBinary": "/Users/YOUR_USER/.local/bin/wanda",
+  "wandaBinary": "/path/to/.local/bin/wanda",
   "providers": {
     "wanda-karen": {
       "profile": "karen",
@@ -506,7 +506,8 @@ paseo reload
 | `CONTEXT_WARN_PERCENT` | `75` | 上下文提醒阈值：整数 50–95，或 `0` 关闭 |
 | `DEFAULT_CWD` | `~/.wanda/workspace` | Bot 私有大脑与默认工作目录（启动时以 `0700` 自动创建） |
 | `KNOWLEDGE_ROOT` | 空 | 可选个人知识库目录（在 Bot 层外挂，不改变 `DEFAULT_CWD` 默认工作目录）。须已存在、位于 `ALLOWED_CWD_ROOTS` 内，不包含 `STATE_FILE`，不命中敏感或受保护状态路径。绝不自动创建；doctor 对缺失或无效目录报 FAIL。规范化后等同 `DEFAULT_CWD` 时取消独立绑定。 |
-| `KNOWLEDGE_INBOX` | 空 | 可选收件箱相对路径（相对于 `KNOWLEDGE_ROOT`，如 `Notes/Inbox`），供 `knowledge_capture` 与 Telegram `/note` 使用。非空时必须配置 `KNOWLEDGE_ROOT`，禁止绝对路径、`..`、排除目录（含 `Archive`）与符号链接父链；留空时按顺序探测 `Notes/Inbox` → `Inbox`，均不存在则在首次捕获时自动创建 `Inbox/`。 |
+| `KNOWLEDGE_INBOX` | 空 | 可选收件箱相对路径（相对于 `KNOWLEDGE_ROOT`，如 `Notes/Inbox`），供 `knowledge_capture` 与 Telegram `/note` 使用。非空时必须配置 `KNOWLEDGE_ROOT`，禁止绝对路径、`..`、排除目录（含 `Archive`）与符号链接父链；留空时按顺序探测 `Inbox` → `Notes/Inbox`，均不存在则在首次捕获时自动创建 `Inbox/`。 |
+| `RG_BINARY` | 空 | 知识库检索使用的 ripgrep 可执行文件绝对路径（支持 `~/`）。留空时依次检查 `/opt/homebrew/bin/rg`、`/usr/local/bin/rg`、`/usr/bin/rg`，不搜索 `PATH`。指定路径不可执行或自动探测失败时使用 Node 扫描。 |
 | `KNOWLEDGE_SKILLS` | 空 | 仅过滤知识库技能：留空保持原行为与首轮提示词字节；单独 `NONE` 隐藏全部知识库技能，或最多 50 项逗号分隔的 `SKILL_NAME_PATTERN` 名称（去重保序）。非空时必须配置 `KNOWLEDGE_ROOT`；空项、非法名称、混写 `NONE` 均拒绝。缺失技能仅由 doctor 告警，不阻断启动。Bot 私有技能始终保留。 |
 | `ALLOWED_CWD_ROOTS` | 空 | 允许切换的工作目录根路径（逗号分隔）；留空默认限制在当前用户家目录内 |
 | `STATE_FILE` | `~/.wanda/state/state.json` | 桥接状态文件（会话 ID、偏好配置、语言记忆），与工作目录强制隔离 |
@@ -643,7 +644,8 @@ wanda uninstall
 - Linux 默认 unit 为 `wanda.service`，配置位于 `~/.config/systemd/user/<unit>`。使用 `systemctl --user` 和 `journalctl --user`，不操作系统级服务；需要运行中的用户管理器和会话总线。退出登录后继续运行可能需要管理员为该用户启用 lingering；CLI 不自动修改此策略。
 - 未选择 profile 时，`--label <name>` 为各命令指定服务名（首字符为字母或数字，其余限字母、数字、点、下划线、连字符，总长不超过 128）。Linux 可省略 `.service` 后缀。接管手工安装或旧版 `agy-telegram-bot` 服务时，请始终使用原 label，或先卸载旧服务再安装新服务。
 - `--node /absolute/path/to/node` 指定可执行文件。自动解析符号链接，必要时尝试已知 fnm default 别名。Node < 24 或仍处于瞬态目录（`fnm_multishells`、`.cache`、`/tmp`、`/var/folders`）时拒绝安装。升级或删除 Node 版本后，先检查干跑结果，再重新安装以更新固定路径。
-- `--env-file <path>` 在独立安装模式下默认为 `~/.wanda/.env`（源码目录运行时优先使用仓库内的 `.env`）；`--log-file <path>` 覆盖 macOS 日志路径（安装和读取日志时须保持一致）。文件路径支持绝对路径、相对终端当前目录的路径及 `~/...`。`-n` / `--lines <n>` 默认 50，允许 1–1000。
+- `--env-file <path>` 在独立安装模式下默认为 `~/.wanda/.env`（源码目录运行时优先使用仓库内的 `.env`）；`--log-file <path>` 覆盖 macOS 日志路径（安装、读取日志和自检时须保持一致）。文件路径支持绝对路径、相对终端当前目录的路径及 `~/...`。`-n` / `--lines <n>` 默认 50，允许 1–1000。
+- 在 macOS 上，`wanda logs` 只读取普通日志文件末尾最多 512 KiB，拒绝符号链接，返回行数可能少于请求值。日志超过 20 MiB 时，`wanda doctor` 会发出警告；两个命令都不会轮转或截断日志。
 - 所有服务管理命令均支持 `--dry-run`：不写磁盘，不调用服务管理器或 journal。安装干跑仍校验构建与配置；doctor/install 可能执行指定 Node 的只读 `--version` 探测。doctor 干跑跳过所选后端探测，仅展示待执行的服务查询。
 
 ```sh

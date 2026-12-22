@@ -10,7 +10,7 @@ import { childEnvironment, createDependencies, isTransient, parseArgs, parseDotE
 import { persistentPath, type RenderOptions } from "../src/commands/service/render.js";
 import { renderLaunchdPlist } from "../src/commands/service/launchd.js";
 import { renderSystemdUnit } from "../src/commands/service/systemd.js";
-import { runService, safeLogs } from "../src/commands/service/execute.js";
+import { readLogTail, runService, safeLogs } from "../src/commands/service/execute.js";
 
 const token = "987654321:TEST_ONLY_NEVER_PRINT_THIS_SECRET";
 const ids = "876543219,765432198";
@@ -666,6 +666,113 @@ for (const platform of ["darwin", "linux"]) {
     assert.ok(guard.inspect()?.trippedAt, "missing env must not guess a state location");
   });
 }
+
+test("macOS logs seek only the required tail blocks and preserve lines across UTF-8 boundaries", async t => {
+  const h = fixture(t), block = 64 * 1024, reads: [number, number][] = [];
+  fs.mkdirSync(dirname(h.logFile), { recursive: true });
+  const prefix = "x".repeat(12 * block);
+  h.deps.fs.readSync = ((fd: number, buffer: Buffer, offset: number, length: number, position: number | null) => {
+    if (position !== null) reads.push([position, length]);
+    return fs.readSync(fd, buffer, offset, length, position);
+  }) as typeof fs.readSync;
+  fs.writeFileSync(h.logFile, prefix + "\nignored\r\nfirst\r\nlast\n");
+  const size = fs.statSync(h.logFile).size;
+  assert.deepEqual(await h.call("logs", "--lines", "2"), { exitCode: 0, output: "first\nlast" });
+  assert.deepEqual(reads.splice(0), [[size - block, block]]);
+
+  // The last block starts inside the first character of the final line.
+  const line = "界" + "a".repeat(block - 2);
+  fs.writeFileSync(h.logFile, prefix + "\nprevious\n" + line);
+  assert.equal((await h.call("logs", "--lines", "1")).output, line);
+  assert.deepEqual(reads.splice(0).map(([, length]) => length), [block, block]);
+
+  const single = "文".repeat(250_000);
+  fs.writeFileSync(h.logFile, single);
+  const tail = readLogTail(h.logFile, 1, h.deps.fs)!;
+  assert.deepEqual(reads, Array.from({ length: 8 }, (_, i) => [Buffer.byteLength(single) - (i + 1) * block, block]));
+  assert.equal(tail, "[truncated oversized log line omitted]");
+  assert.equal(readLogTail(h.logFile, 0, h.deps.fs), "");
+  assert.equal(readLogTail(h.logFile, 1, h.deps.fs, 0), "");
+  fs.writeFileSync(h.logFile, "partial\n完整\n");
+  assert.equal(readLogTail(h.logFile, 2, h.deps.fs, 10), "完整\n");
+  assert.equal((await h.call("logs", "--lines", "2")).output, "partial\n完整");
+  fs.writeFileSync(h.logFile, "");
+  assert.deepEqual(await h.call("logs"), { exitCode: 0, output: "" });
+});
+
+test("macOS logs omit oversized lines whose sensitive field prefix is outside the window", async t => {
+  const h = fixture(t);
+  fs.mkdirSync(dirname(h.logFile), { recursive: true });
+  for (const ending of ["", "\n", "\r\n"]) {
+    fs.writeFileSync(h.logFile, 'password="' + "x".repeat(600 * 1024) + 'FAKE_VALUE"' + ending);
+    const result = await h.call("logs", "--lines", "1");
+    assert.equal(result.exitCode, 0);
+    assert.ok(!result.output.includes("FAKE_VALUE"));
+    assert.equal(result.output, "[truncated oversized log line omitted]");
+  }
+});
+
+test("macOS logs mask an orphan PEM tail and still redact later complete blocks", async t => {
+  const h = fixture(t);
+  fs.mkdirSync(dirname(h.logFile), { recursive: true });
+  const second = "-----BEGIN RSA PRIVATE KEY-----\nFAKE_SECOND_BODY\n-----END RSA PRIVATE KEY-----\n";
+  for (const size of [64 * 1024, 512 * 1024]) {
+    // The opener ends just before the window. With no second block, four LFs force the full 512 KiB read.
+    const extra = size === 64 * 1024 ? second + "finished\n" : "";
+    const suffix = "\nFAKE_FIRST_BODY\n-----END PRIVATE KEY-----\nresumed\n" + extra;
+    const window = "x".repeat(size - Buffer.byteLength(suffix)) + suffix;
+    fs.writeFileSync(h.logFile, "-----BEGIN PRIVATE KEY-----\n" + window);
+    const result = await h.call("logs", "--lines", "4");
+    assert.equal(result.exitCode, 0);
+    assert.doesNotMatch(result.output, /FAKE_FIRST_BODY|FAKE_SECOND_BODY|PRIVATE KEY/);
+    assert.equal(result.output, "[redacted]\nresumed" + (extra ? "\n[credential hidden]\nfinished" : ""));
+  }
+  fs.writeFileSync(h.logFile, "x".repeat(64 * 1024) + "\nstarted\n" + second + "finished\n");
+  assert.equal((await h.call("logs", "--lines", "3")).output, "started\n[credential hidden]\nfinished");
+});
+
+test("macOS logs reject non-files, symlinks and changed descriptors, and handle short reads", async t => {
+  const h = fixture(t);
+  fs.mkdirSync(dirname(h.logFile), { recursive: true });
+  fs.symlinkSync(h.envFile, h.logFile);
+  assert.equal((await h.call("logs")).exitCode, 1);
+  assert.equal((await h.call("logs", "--log-file", h.home)).exitCode, 1);
+  fs.unlinkSync(h.logFile);
+  fs.writeFileSync(h.logFile, "first\nsecond");
+  const io = h.deps.fs;
+  io.readSync = ((fd: number, buffer: Buffer, offset: number, length: number, position: number) =>
+    fs.readSync(fd, buffer, offset, Math.min(length, 2), position)) as typeof fs.readSync;
+  assert.equal(readLogTail(h.logFile, 2, io), "first\nsecond");
+  const close = t.mock.method(io, "closeSync");
+  io.readSync = () => 0;
+  assert.throws(() => readLogTail(h.logFile, 2, io), /truncated/);
+  io.openSync = () => fs.openSync(h.envFile, "r");
+  assert.throws(() => readLogTail(h.logFile, 2, io), /changed/);
+  assert.equal(close.mock.callCount(), 2);
+});
+
+test("macOS doctor warns only above 20 MiB and never modifies the selected log", async t => {
+  const h = fixture(t), limit = 20 * 1024 * 1024;
+  fs.mkdirSync(dirname(h.target), { recursive: true }); fs.writeFileSync(h.target, "fixture");
+  fs.mkdirSync(resolve(h.home, ".wanda/workspace"), { recursive: true });
+  const log = resolve(h.home, "custom.log");
+  const doctor = () => h.call("doctor", "--quiet-if-clean", "--log-file", log);
+  const clean = { exitCode: 0, output: "[[NO_NOTIFY]]" };
+  assert.deepEqual(await doctor(), clean);
+  fs.writeFileSync(log, "fixture");
+  fs.truncateSync(log, limit);
+  assert.deepEqual(await doctor(), clean);
+  fs.truncateSync(log, limit + 1024 * 1024);
+  const before = fs.statSync(log), result = await doctor();
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.hasWarnings, true);
+  assert.match(result.output, /\[WARN\] Service log is 21\.0 MiB .*truncating/);
+  assert.deepEqual(fs.statSync(log), before);
+  assert.deepEqual(await h.call("doctor", "--quiet-if-clean"), clean);
+  fs.mkdirSync(dirname(h.logFile), { recursive: true });
+  fs.symlinkSync(log, h.logFile);
+  assert.deepEqual(await h.call("doctor", "--quiet-if-clean"), clean);
+});
 
 test("safeLogs returns actual last lines including stack traces and redacts known and patterned secrets", async () => {
   const { registerSecret } = await import("../src/logger.js");

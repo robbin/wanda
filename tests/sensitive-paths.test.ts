@@ -2,22 +2,23 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { dirname, resolve } from "node:path";
-import { isSensitivePath } from "../src/policy/sensitive-paths.js";
+import { isSensitivePath, SENSITIVE_PATH_GLOBS } from "../src/policy/sensitive-paths.js";
 import { isSensitiveReadPath, isSensitiveWritePath } from "../src/policy/permission-policy.js";
 import { prepareOutboundFile, isSensitivePath as compatibleExport, OutboundFileError } from "../src/bridge/outbound-files.js";
-import { knowledgeSearch, KNOWLEDGE_RG_PATHS } from "../src/bridge/knowledge/search.js";
+import { KNOWLEDGE_BASE_EXCLUDED, KNOWLEDGE_SENSITIVE_GLOBS, openKnowledgeContext, walkVault } from "../src/bridge/knowledge/fs.js";
+import { knowledgeSearch, KNOWLEDGE_RG_PATHS, KNOWLEDGE_SEARCH_LIMITS } from "../src/bridge/knowledge/search.js";
 import { isProtectedStatePath, protectedStatePaths } from "../src/policy/state-paths.js";
 import { temp } from "./fixture-helpers.js";
 
-const sensitive = [".claude.json", ".claude.json.backup", ".claude/settings.json", ".claude/.credentials.json",
-  ".claude/projects/private/session.jsonl", ".credentials.json", "auth.json", "mcp-auth.json", "credentials", "credentials.toml", ".env", ".env.production",
+const sensitive = [".claude.json", ".claude.json.backup", ".claude.json-old", ".claude/settings.json", ".claude/.credentials.json",
+  ".claude/projects/private/session.jsonl", ".credentials.json", ".credentials.json.backup", ".credentials.json-old", "auth.json", "mcp-auth.json", "credentials", "credentials.toml", ".env", ".env.production",
   ".ssh/config", ".aws/config", ".gnupg/pubring", ".kube/config", ".docker/config.json", "key.pem", "key.key", "key.p12", "key.pfx",
   "key.jks", "key.kdbx", "key.ppk", "cert.crt", "cert.cer", "cert.der", ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".pgpass",
   "authorized_keys", "known_hosts", "oauth_creds.json", "application_default_credentials.json", "credentials.json", "token.json",
   "secrets.json", "secrets.yml", "secrets.yaml", "my-service-account-key.json", "service_account.json", "serviceaccount.json",
   "id_rsa", "id_rsa_backup", "id_ed25519", "id_ecdsa", "id_dsa.key", ".config/gh/hosts.yml", ".config/gcloud/key",
   ".config/wanda/config", ".config/agy-telegram-bot/config", ".git/config", ".gemini/config/key", ".gemini/oauth.json",
-  ".gemini/auth/cache", ".wanda/state/data.json", ".wanda/profiles/other/state/data.txt"];
+  ".gemini/auth/cache", ".wanda/state/data.json", ".wanda/bots/other/state/data.txt", ".wanda/profiles/other/state/data.txt"];
 test("proc environment files are sensitive across processes, threads and path spellings", () => {
   for (const path of ["/proc/self/environ", "/proc/./self/environ", "/proc/././1234/./environ", "/proc/1234/environ", "/proc/thread-self/environ", "/proc/*/env*",
     "/proc/123/task/456/environ", "/proc/1/root/proc/self/environ", "/repo/proc/src/proc/self/environ",
@@ -33,6 +34,9 @@ test("proc environment files are sensitive across processes, threads and path sp
 
 test("one pure policy covers merged credential rules and named-profile state", () => {
   assert.equal(compatibleExport, isSensitivePath);
+  assert.equal(KNOWLEDGE_SENSITIVE_GLOBS, SENSITIVE_PATH_GLOBS);
+  for (const name of [".claude", ".claude/**", ".claude.json", ".claude.json[.-]*", ".credentials.json", ".credentials.json[.-]*"])
+    assert.ok(SENSITIVE_PATH_GLOBS.includes("!**/" + name), name);
   for (const name of sensitive) for (const path of [name, "/home/user/" + name, "C:\\Users\\user\\" + name.replaceAll("/", "\\")]) {
     assert.equal(isSensitivePath(path), true, path);
     assert.equal(isSensitiveReadPath(path), true, path);
@@ -55,16 +59,24 @@ test("ordinary attachments pass; credentials, credential symlinks and other prof
   fs.symlinkSync(resolve(root, "auth.json"), resolve(root, "harmless.txt"));
   assert.throws(() => prepareOutboundFile("harmless.txt", options), (error: unknown) => error instanceof OutboundFileError && error.code === "blocked");
 });
-for (const engine of ["node", "rg"] as const) test(`${engine}: search skips auth/mcp-auth and cross-profile state`, t => {
+for (const engine of ["node", "rg"] as const) test(`${engine}: search skips sensitive trees, credentials, backups and cross-profile state`, t => {
   const rgBinary = engine === "node" ? null : KNOWLEDGE_RG_PATHS.find(path => fs.existsSync(path));
   if (rgBinary === undefined) { t.skip("rg unavailable"); return; }
   const root = temp(t), knowledgeRoot = resolve(root, "knowledge"); fs.mkdirSync(knowledgeRoot);
-  for (const name of ["ordinary.txt", "auth.json", "mcp-auth.json", ".wanda/profiles/other/state/secret.txt", ".env.example", "id_rsa.pub"]) {
+  const visible = [".claude.jsonl", ".credentials.jsonl", ".env.example", "id_rsa.pub", "ordinary.txt"];
+  for (const name of [...visible, ...sensitive, "sub/.CLAUDE.JSON.old", "proc/self/environ", "proc/123/task/456/environ"]) {
     const path = resolve(knowledgeRoot, name); fs.mkdirSync(dirname(path), { recursive: true }); fs.writeFileSync(path, "needle");
   }
   fs.symlinkSync(resolve(knowledgeRoot, "auth.json"), resolve(knowledgeRoot, "harmless.txt"));
-  const result = knowledgeSearch({ knowledgeRoot, allowedRoots: [root], stateFile: resolve(root, "own/state.json"), rgBinary }, { query: "needle" });
+  const options = { knowledgeRoot, allowedRoots: [root], stateFile: resolve(root, "own/state.json"), rgBinary };
+  if (engine === "rg") {
+    // Inspect the content pass before the final reader can hide a missed exclusion.
+    const ctx = openKnowledgeContext(options, KNOWLEDGE_BASE_EXCLUDED);
+    const walk = walkVault(ctx, knowledgeRoot, KNOWLEDGE_SEARCH_LIMITS, { anyOf: ["needle"] });
+    assert.deepEqual([...walk.matching!].sort(), visible);
+  }
+  const result = knowledgeSearch(options, { query: "needle" });
   assert.equal(result.kind, "ok"); if (result.kind !== "ok") return;
   assert.equal(result.engine, engine);
-  assert.deepEqual(result.results.map(hit => hit.path).sort(), [".env.example", "id_rsa.pub", "ordinary.txt"]);
+  assert.deepEqual(result.results.map(hit => hit.path).sort(), visible);
 });

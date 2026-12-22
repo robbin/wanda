@@ -107,6 +107,7 @@ test("built-in skill-manager template stays concise and includes in-place correc
   const fm = parseSkillFrontmatter(BUILTIN_SKILL_MANAGER_MD);
   assert.equal(fm.valid, true);
   assert.equal(fm.name, SKILL_MANAGER_NAME);
+  assert.ok(!BUILTIN_SKILL_MANAGER_MD.includes("~/Workspace/.agents/skills/"));
   for (const phrase of [
     "skill used in the current task needed fixes or uncovered new pitfalls",
     "Proactive check-in:",
@@ -115,7 +116,8 @@ test("built-in skill-manager template stays concise and includes in-place correc
     "Route recurring task-procedure corrections",
     "edit the original sentence in place",
     "Nothing worth saving is a normal, valid outcome",
-    "# Skill Manager v7",
+    "# Skill Manager v8",
+    "<KNOWLEDGE_ROOT>/.agents/skills/",
     "Summarize the proposal conversationally in plain language",
     "Optional files: at most 8",
     "scripts/ default 0600",

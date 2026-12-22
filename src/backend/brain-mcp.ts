@@ -8,9 +8,9 @@ import { log } from "../logger.js";
 export type { BrainMcpOptions } from "./types.js";
 // Callers may supply a structurally compatible runtime config. Never retain it in a backend.
 export function brainMcpOptions({ defaultCwd, stateFile, allowedCwdRoots, mcpEnabled, historyArchiveEnabled,
-  knowledgeRoot, knowledgeInbox, knowledgeSkills, wandaHome, sharedContextEnabled, rosterEnabled }: BrainMcpOptions): BrainMcpOptions {
+  knowledgeRoot, knowledgeInbox, rgBinary, knowledgeSkills, wandaHome, sharedContextEnabled, rosterEnabled }: BrainMcpOptions): BrainMcpOptions {
   return { defaultCwd, stateFile, allowedCwdRoots: [...allowedCwdRoots], mcpEnabled, historyArchiveEnabled,
-    knowledgeRoot, knowledgeInbox, knowledgeSkills: knowledgeSkills?.slice(), wandaHome, sharedContextEnabled, rosterEnabled };
+    knowledgeRoot, knowledgeInbox, ...(rgBinary ? { rgBinary } : {}), knowledgeSkills: knowledgeSkills?.slice(), wandaHome, sharedContextEnabled, rosterEnabled };
 }
 
 export interface StdioMcpServer { name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }
@@ -35,6 +35,7 @@ export function buildBrainMcp(config: BrainMcpOptions): StdioMcpServer | undefin
       { name: "STATE_FILE", value: config.stateFile }, { name: "HISTORY_ARCHIVE_ENABLED", value: String(config.historyArchiveEnabled !== false) },
       { name: "WANDA_MCP_ENABLED", value: "true" },
       ...(config.knowledgeRoot ? [{ name: "KNOWLEDGE_ROOT", value: config.knowledgeRoot }] : []),
+      ...(config.rgBinary ? [{ name: "RG_BINARY", value: config.rgBinary }] : []),
       ...(config.knowledgeRoot && config.knowledgeInbox ? [{ name: "KNOWLEDGE_INBOX", value: config.knowledgeInbox }] : []),
   ] };
 }

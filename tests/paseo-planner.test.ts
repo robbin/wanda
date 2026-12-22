@@ -19,6 +19,7 @@ test("Paseo diff is repeatable and cannot mutate either input document or detect
   assert.equal(first.kind, "changes");
   assert.ok(first.brainMapDirty && first.paseoConfigDirty);
   assert.equal(first.changes[0]?.action, "create");
+  assert.equal(first.changes[0]?.label, "Wanda · Shared Brain");
   assert.deepEqual(planPaseo(input), first);
   assert.deepEqual(input, original);
 });
@@ -104,7 +105,7 @@ test("brain and runtime overrides prevent discovery, adoption and deletion, incl
   for (const env of [
     { WANDA_HOME: "   " }, { WANDA_HOME: " /wanda " }, { KNOWLEDGE_ROOT: "" },
     { HOME: "" }, { PATH: "" }, { NODE_OPTIONS: "" }, { WANDA_RUNTIME_ROUTE: "" },
-    ...["STATE_FILE", "DEFAULT_CWD", "ALLOWED_CWD_ROOTS", "KNOWLEDGE_ROOT", "KNOWLEDGE_INBOX", "KNOWLEDGE_SKILLS",
+    ...["STATE_FILE", "DEFAULT_CWD", "ALLOWED_CWD_ROOTS", "KNOWLEDGE_ROOT", "KNOWLEDGE_INBOX", "KNOWLEDGE_SKILLS", "RG_BINARY",
       "SHARED_CONTEXT_ENABLED", "HISTORY_ARCHIVE_ENABLED", "WANDA_MCP_ENABLED", "AGENT_BACKEND", "AGY_BINARY",
       "WANDA_RUNTIME_ROUTE", "NODE_OPTIONS", "HOME", "PATH"].map(key => ({ [key]: "other" })),
   ]) {

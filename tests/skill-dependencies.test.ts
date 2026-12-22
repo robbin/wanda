@@ -171,11 +171,24 @@ for (const platform of ["darwin", "linux"] as const) {
     const pathBound = await runService(["doctor", "--env-file", h.envFile], h.makeDeps());
     assert.equal(pathBound.exitCode, 0);
     assert.match(pathBound.output, /\[WARN\] ripgrep \(rg\) available in service PATH, but not in \/opt\/homebrew\/bin/);
+    assert.match(pathBound.output, /RG_BINARY=\/path\/to\/rg/);
 
     // 3. rg in standard path: OK even when KNOWLEDGE_ROOT is bound.
     fs.writeFileSync(resolve(h.stdDir, "rg"), "std rg", { mode: 0o755 });
     const stdBound = await runService(["doctor", "--quiet-if-clean", "--env-file", h.envFile], h.makeDeps());
     assert.deepEqual(stdBound, { exitCode: 0, output: "[[NO_NOTIFY]]" });
+
+    // An explicit binary takes precedence even with a working standard-path rg.
+    const custom = resolve(h.home, "custom-rg");
+    fs.writeFileSync(custom, "custom rg", { mode: 0o700 });
+    fs.appendFileSync(h.envFile, "RG_BINARY=~/custom-rg\n");
+    const doctor = () => runService(["doctor", "--env-file", h.envFile], h.makeDeps());
+    assert.match((await doctor()).output, /\[OK\] ripgrep .*RG_BINARY/);
+    fs.chmodSync(custom, 0o600);
+    assert.match((await doctor()).output, /\[WARN\] ripgrep .*RG_BINARY/);
+    assert.equal(h.executed.includes(custom), false);
+    fs.appendFileSync(h.envFile, "MESSAGE_BATCH_MS=invalid\n");
+    assert.match((await doctor()).output, /\[WARN\] ripgrep .*RG_BINARY/);
   });
 }
 

@@ -36,7 +36,7 @@ wanda paseo status --all
     "providers": {
       "wanda-karen": {
         "extends": "pi",
-        "label": "Karen · 共享大脑",
+        "label": "Karen · Shared Brain",
         "models": [
           {
             "id": "ollama-cloud/deepseek-v4.1-flash",
@@ -59,7 +59,7 @@ wanda paseo status --all
 
 ```json
 {
-  "wandaBinary": "/Users/YOUR_USER/.local/bin/wanda",
+  "wandaBinary": "/path/to/.local/bin/wanda",
   "providers": {
     "wanda-karen": {
       "profile": "karen",

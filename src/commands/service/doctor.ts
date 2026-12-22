@@ -2,6 +2,9 @@ import { schedules, ScheduleError, SCHEDULES_FILENAME } from "../../bridge/cron/
 import * as fs from "node:fs";
 import { dirname, resolve } from "node:path";
 import { type Config } from "../../config.js";
+import { isExecutableFile } from "../../core/paths.js";
+import { optionalStat } from "../../core/safe-fs.js";
+import { rgBinaryPath } from "../../bridge/knowledge/paths.js";
 import { checkBuiltinSkillManager, collectSkillDependencies, inspectSharedSkillsRoot, MAX_SKILL_DEPS } from "../../bridge/skills/skills.js";
 import { loadSharedUserProfile } from "../../bridge/shared-context.js";
 import { KNOWLEDGE_RG_PATHS, validateInboxPrefixChain } from "../../bridge/knowledge/fs.js";
@@ -10,14 +13,14 @@ import { DEFAULT_BACKEND, isAgentBackendKind } from "../../backend/types.js";
 import { validateGeminiApiProfile } from "../../backend/agy/gemini-profile.js";
 import { extractSafeSemver, isSemverStrictlyLess, MIN_PASEO_VERSION, parseSemverAtLeast, readWandaVersionInfo } from "../../version.js";
 import {
-  type Options, clean, type CommandResult, type TelegramProbeOutcome, type Dependencies, isExecutableFile,
+  type Options, clean, type CommandResult, type TelegramProbeOutcome, type Dependencies,
   findExecutableCommand, commandSearchDirs, transientCallerDirs, probeTelegramApi, execute, type NodeResolution,
   resolvePersistentNode, statusSummary,
 } from "./environment.js";
 import { inspectInstanceLock } from "../../runtime/instance-lock.js";
 
 interface DoctorContext {
-  o: Options; deps: Dependencies; mac: boolean; parsed?: NodeJS.ProcessEnv; envFile: string;
+  o: Options; deps: Dependencies; mac: boolean; parsed?: NodeJS.ProcessEnv; envFile: string; logFile: string;
   distEntry: string; target: string; output: string[]; statusCommand: [string, string[]];
   config(): Config;
   isFile(path: string): boolean;
@@ -38,13 +41,17 @@ function inspectResources(ctx: DoctorContext, c: Config | undefined, dirs: strin
     return " (install: " + (mac ? "brew" : "apt") + " install " + (bin === "rg" ? "ripgrep" : bin) + ")";
   };
   const transient = transientCallerDirs(deps);
+  const configured = c?.rgBinary ?? rgBinaryPath(parsed?.RG_BINARY, deps.home);
   const standard = (deps.rgStandardPaths ?? KNOWLEDGE_RG_PATHS).find(p => isExecutableFile(p, io));
   const find = (name: string) => findExecutableCommand(name, dirs, io);
   const temporary = (name: string) => findExecutableCommand(name, transient, io);
-  if (standard) report("OK", "ripgrep (rg) executable available (fast knowledge search & skills)");
+  if (configured || parsed?.RG_BINARY?.trim()) {
+    if (configured && isExecutableFile(configured, io)) report("OK", "ripgrep (rg) executable available via RG_BINARY");
+    else report("WARN", "ripgrep (rg) RG_BINARY must point to an executable file; knowledge search falls back to the Node scanner");
+  } else if (standard) report("OK", "ripgrep (rg) executable available (fast knowledge search & skills)");
   else if (find("rg")) {
     if (c?.knowledgeRoot || parsed?.KNOWLEDGE_ROOT?.trim())
-      report("WARN", "ripgrep (rg) available in service PATH, but not in /opt/homebrew/bin, /usr/local/bin or /usr/bin; knowledge MCP tools will fall back to Node scanner");
+      report("WARN", "ripgrep (rg) available in service PATH, but not in /opt/homebrew/bin, /usr/local/bin or /usr/bin; set RG_BINARY=/path/to/rg to enable fast knowledge search");
     else report("OK", "ripgrep (rg) executable available in service PATH");
   } else report("WARN", "ripgrep (rg) " + (temporary("rg") ? "found only in transient PATH; background service will not see it"
     : "not found; knowledge search falls back to slower Node scanner and rg-based skills may fail") + hint("rg"));
@@ -187,6 +194,11 @@ export async function runDoctor(context: DoctorContext): Promise<void> {
     const message = { reachable: "reachable", http_error: "returned an unexpected HTTP status; check your network environment",
       unreachable: "unreachable; check your network environment" };
     report(outcome === "reachable" ? "OK" : "WARN", "Telegram API (api.telegram.org) " + message[outcome]);
+  }
+  if (context.mac) {
+    const log = optionalStat(context.logFile, deps.fs);
+    if (log?.isFile() && log.size > 20 * 1024 * 1024)
+      report("WARN", `Service log is ${(log.size / 1024 / 1024).toFixed(1)} MiB (${log.size} bytes, over 20 MiB); consider archiving or truncating it.`);
   }
   report(isFile(target) ? "OK" : "WARN", "User service configuration " + (isFile(target) ? "exists" : "not installed"));
   if (o.dryRun) plan(...statusCommand);

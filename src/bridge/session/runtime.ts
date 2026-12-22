@@ -19,7 +19,7 @@ import type { BridgeEvent, Runtime } from "./types.js";
 import type { Watch } from "./watch.js";
 
 export type SessionManagerOptions = ProviderSettings & Pick<CoreRuntimeConfig,
-  "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs">
+  "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "rgBinary" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs">
   & Partial<Pick<CoreRuntimeConfig,
     "wandaHome" | "sharedContextEnabled" | "rosterEnabled" | "locale" | "replyFooterEnabled" | "historyArchiveEnabled" |
     "capabilityPolicy" | "contextWarnPercent" | "mcpEnabled" |
@@ -134,6 +134,7 @@ export class SessionRuntimes {
       ...(this.env.config.knowledgeRoot ? { knowledgeRoot: this.env.config.knowledgeRoot } : {}),
       ...(this.env.config.knowledgeSkills !== undefined ? { knowledgeSkills: [...this.env.config.knowledgeSkills] } : {}),
       ...(this.env.config.knowledgeInbox ? { knowledgeInbox: this.env.config.knowledgeInbox } : {}),
+      ...(this.env.config.rgBinary ? { rgBinary: this.env.config.rgBinary } : {}),
       ...(this.env.config.wandaHome ? { wandaHome: this.env.config.wandaHome } : {}),
       ...(this.env.config.sharedContextEnabled !== undefined ? { sharedContextEnabled: this.env.config.sharedContextEnabled } : {}),
       ...(this.env.config.rosterEnabled !== undefined ? { rosterEnabled: this.env.config.rosterEnabled } : {}),

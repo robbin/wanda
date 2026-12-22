@@ -10,6 +10,7 @@ import {
   SKILL_DEP_NAME_PATTERN, type BuiltinSkillManagerStatus,
   type SkillDependencyInventory, type SkillOptions,
 } from "../../bridge/skills/skills.js";
+import { isExecutableFile } from "../../core/paths.js";
 import { KNOWLEDGE_RG_PATHS } from "../../bridge/knowledge/fs.js";
 import { redactDiagnostics } from "../../core/diagnostics.js";
 import { DEFAULT_AUTO_SELECT_FAMILY_ATTEMPT_TIMEOUT_MS, ensureNetworkAutoSelectFamilyTimeout } from "../../core/network.js";
@@ -72,15 +73,6 @@ export interface Dependencies {
   commandPaths?: readonly string[];
   rgStandardPaths?: readonly string[];
   checkTelegramReachable?: () => Promise<TelegramProbeOutcome>;
-}
-export function isExecutableFile(path: string, io: Pick<typeof fs, "statSync"> & Partial<Pick<typeof fs, "accessSync">>): boolean {
-  if (!isAbsolute(path)) return false;
-  try {
-    const stat = io.statSync(path);
-    if (!stat.isFile()) return false;
-    if (io.accessSync) { io.accessSync(path, fs.constants.X_OK); return true; }
-    return (stat.mode & 0o111) !== 0;
-  } catch { return false; }
 }
 /** Static, zero-execution lookup of a validated CLI command name across absolute search directories. */
 export function findExecutableCommand(

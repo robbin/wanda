@@ -27,12 +27,17 @@ test("audit is read-only, clean reports can be silent, and skill-manager never g
     assert.match(text, locale === "en" ? /Activity/ : locale === "zh-TW" ? /活躍度/ : /活跃度/);
   }
 });
-test("builtin v4 normalized SHA is recognized as outdated, v5 current, links unsafe", t => {
+test("builtin v4 and v7 are recognized as outdated, v8 current, links unsafe", t => {
   const f = fixture(t), v4 = readFileSync(new URL("./fixtures/skill-manager-v4.md", import.meta.url), "utf8");
   assert.equal(sha(cleanMemoryText(v4)), "bb8886e3bdcbf87b653d1129c83b01d1de0b1695ab1300907e93b67acb8cd9e7");
   const path = f.put("SKILL.md", "\uFEFF" + v4.replace(/\n/g, "\r\n"), "skill-manager");
   assert.equal(checkBuiltinSkillManager(f.options).kind, "outdated");
   assert.ok(auditBotSkills(f.options, { now }).findings.some(f => f.code === "builtin_outdated"));
+  const v7 = BUILTIN_SKILL_MANAGER_MD.replace("# Skill Manager v8", "# Skill Manager v7")
+    .replace("<KNOWLEDGE_ROOT>/.agents/skills/", "~/Workspace/.agents/skills/");
+  assert.equal(sha(cleanMemoryText(v7)), "1a8151454a87d99a2f99802d5628c60a11c2817de8233c11b35afba51a6894ce");
+  writeFileSync(path, v7);
+  assert.equal(checkBuiltinSkillManager(f.options).kind, "outdated");
   writeFileSync(path, BUILTIN_SKILL_MANAGER_MD); assert.equal(checkBuiltinSkillManager(f.options).kind, "current");
   renameSync(path, resolve(f.root, "outside")); symlinkSync(resolve(f.root, "outside"), path);
   const report = auditBotSkills(f.options, { now }); assert.ok(report.findings.some(f => f.code === "builtin_unsafe"));

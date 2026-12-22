@@ -159,7 +159,7 @@ test("frontend event views accept live events but cannot mutate their collection
 test("headless session, brain and review options retain workspace settings without wider runtime fields", async t => {
   const root = temp(t);
   const workspace = { defaultCwd: resolve(root, "work"), stateFile: resolve(root, "state/state.json"), wandaHome: root,
-    knowledgeRoot: resolve(root, "notes"), knowledgeInbox: "inbox", knowledgeSkills: ["research"],
+    knowledgeRoot: resolve(root, "notes"), knowledgeInbox: "inbox", knowledgeSkills: ["research"], rgBinary: resolve(root, "bin/rg"),
     sharedContextEnabled: true, rosterEnabled: true };
   const brain = { ...workspace, allowedCwdRoots: [root], historyArchiveEnabled: false, mcpEnabled: false };
   const wide = { ...brain, token: "fixture", allowedIds: new Set([1]), geminiFallbackApiKey: "fixture", agyBinary: "offline",

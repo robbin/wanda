@@ -102,7 +102,7 @@ wanda -p coding acp-proxy --exec codex-acp
 wanda acp-proxy --env-file /absolute/path/to/brain.env --exec /path/to/adapter --stdio
 
 # Direct Node invocation (keep -- before the script so Node 24 does not scan adapter flags)
-node -- /Users/YOUR_USER/.wanda/app/dist/acp-proxy.js --env-file /absolute/path/to/brain.env --exec /path/to/adapter
+node -- /path/to/.wanda/app/dist/acp-proxy.js --env-file /absolute/path/to/brain.env --exec /path/to/adapter
 ```
 
 Key boundaries for `wanda acp-proxy`:

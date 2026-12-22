@@ -55,6 +55,7 @@ function setupBotHome(t: test.TestContext) {
       `STATE_FILE=${join(stateDir, "state.json")}`,
       `ALLOWED_CWD_ROOTS=${home}`,
       `KNOWLEDGE_ROOT=${knowledgeDir}`,
+      "RG_BINARY=~/bin/rg",
       "KNOWLEDGE_SKILLS=allowed-vault-skill",
       "SHARED_CONTEXT_ENABLED=false",
       "AUTO_SEED_SKILL_MANAGER=false",
@@ -86,6 +87,7 @@ test("wanda brain-context enforces KNOWLEDGE_SKILLS, SHARED_CONTEXT_ENABLED, sym
   assert.doesNotMatch(result.out, /TOP_SECRET_BOT_TOKEN_DO_NOT_LEAK/);
   assert.ok(payload.mcpServer);
   assert.equal(payload.mcpServer.name, "wanda-brain");
+  assert.equal(payload.mcpServer.env.RG_BINARY, join(home, "bin/rg"));
   assert.equal("TELEGRAM_BOT_TOKEN" in payload.mcpServer.env, false);
 
   // Replacing BOT.md with a symlink escaping ALLOWED_CWD_ROOTS must be skipped safely.

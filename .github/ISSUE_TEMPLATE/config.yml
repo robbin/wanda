@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability privately
+    url: https://github.com/robbin/wanda/security/advisories/new
+    about: Use GitHub's private reporting form instead of opening a public issue.
+  - name: Wanda README and documentation
+    url: https://github.com/robbin/wanda#readme
+    about: Start here for installation, configuration, and links to the guides.

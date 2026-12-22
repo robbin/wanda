@@ -1,25 +1,19 @@
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, lstatSync, realpathSync, opendirSync, type Dirent, type Stats } from "node:fs";
+import { lstatSync, realpathSync, opendirSync, type Dirent, type Stats } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep, win32 } from "node:path";
 import { z } from "zod";
 import { BinaryFileError, FileReadLimitError, readBoundedFile } from "../../core/safe-fs.js";
 import { validateKnowledgeRoot, validateInboxPrefixChain } from "../../workspace-paths.js";
-import { within } from "../../core/paths.js";
-import { KNOWLEDGE_BASE_EXCLUDED, KNOWLEDGE_TOOL_EXCLUDED } from "./paths.js";
-import { isSensitivePath } from "../../policy/sensitive-paths.js";
+import { isExecutableFile, within } from "../../core/paths.js";
+import { KNOWLEDGE_BASE_EXCLUDED, KNOWLEDGE_TOOL_EXCLUDED, rgBinaryPath } from "./paths.js";
+import { isSensitivePath, SENSITIVE_PATH_GLOBS } from "../../policy/sensitive-paths.js";
 import { isProtectedStatePath, protectedStatePaths } from "../../policy/state-paths.js";
 import { redactHistory } from "../../core/text-redaction.js";
 import type { ParsedLink } from "./markdown-links.js";
 
 export { validateInboxPrefixChain, KNOWLEDGE_BASE_EXCLUDED };
 export const KNOWLEDGE_RG_PATHS = ["/opt/homebrew/bin/rg", "/usr/local/bin/rg", "/usr/bin/rg"] as const;
-export const KNOWLEDGE_SENSITIVE_GLOBS = [
-  ...[".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config/{gh,gcloud,wanda,agy-telegram-bot}", ".wanda/state", ".wanda/bots/*/state", ".wanda/profiles/*/state", ".git/config", ".gemini/config"].flatMap(name => [`!**/${name}`, `!**/${name}/**`]),
-  ...[".env", ".env.*", ".npmrc", ".pypirc", ".netrc", ".git-credentials", ".pgpass", "authorized_keys", "known_hosts",
-    "auth.json", "mcp-auth.json", "oauth_creds.json", "application_default_credentials.json", "credentials", "credentials.*", "token.json", "secrets.{json,yml,yaml}",
-    "id_{rsa,ed25519,ecdsa,dsa}*", "*.{pem,key,p12,pfx,jks,kdbx,ppk,crt,cer,der}", "*service{,-,_}account*.json"].map(name => `!**/${name}`),
-  "!**/.gemini/**/{oauth*,auth*}", "!**/.gemini/**/{oauth*,auth*}/**",
-] as const;
+export const KNOWLEDGE_SENSITIVE_GLOBS = SENSITIVE_PATH_GLOBS;
 
 export interface KnowledgeBaseOptions {
   knowledgeRoot?: string;
@@ -81,10 +75,10 @@ export function snippetAt(text: string, position: number, limit: number) {
 
 export function rgExecutable(injected: string | null | undefined): string | undefined {
   if (injected === null) return;
-  for (const path of injected === undefined ? KNOWLEDGE_RG_PATHS : [injected]) {
-    if (!isAbsolute(path)) continue;
-    try { accessSync(path, constants.X_OK); return path; } catch { /* Offline Node fallback. */ }
-  }
+  if (injected !== undefined) return isExecutableFile(injected) ? injected : undefined;
+  const configured = rgBinaryPath(process.env.RG_BINARY);
+  if (configured && isExecutableFile(configured)) return configured;
+  return KNOWLEDGE_RG_PATHS.find(path => isExecutableFile(path));
 }
 
 
@@ -309,7 +303,7 @@ export function probeInbox(ctx: KnowledgeContext, stateFile: string, configuredI
     return { path: cleanRel, absPath: resolve(ctx.root, cleanRel), source: "configured", exists: status === "exists" };
   }
 
-  for (const candidate of ["Notes/Inbox", "Inbox"]) {
+  for (const candidate of ["Inbox", "Notes/Inbox"]) {
     const status = validateInboxPrefixChain(ctx.root, candidate, stateFile);
     if (status === "exists") {
       return { path: candidate, absPath: resolve(ctx.root, candidate), source: "detected", exists: true };

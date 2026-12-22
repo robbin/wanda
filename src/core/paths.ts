@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from "node:fs";
+import * as fs from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 
@@ -6,9 +6,19 @@ export function expandPath(path: string, home = homedir()): string {
   return resolve(path === "~" ? home : path.startsWith("~/") ? resolve(home, path.slice(2)) : path);
 }
 
+export function isExecutableFile(path: string, io: Pick<typeof fs, "statSync"> & Partial<Pick<typeof fs, "accessSync">> = fs): boolean {
+  if (!isAbsolute(path)) return false;
+  try {
+    const stat = io.statSync(path);
+    if (!stat.isFile()) return false;
+    if (io.accessSync) { io.accessSync(path, fs.constants.X_OK); return true; }
+    return (stat.mode & 0o111) !== 0;
+  } catch { return false; }
+}
+
 export function canonicalPath(path: string): string {
   const absolute = resolve(path);
-  if (existsSync(absolute)) return realpathSync(absolute);
+  if (fs.existsSync(absolute)) return fs.realpathSync(absolute);
   const parent = dirname(absolute);
   if (parent === absolute) return absolute;
   return resolve(canonicalPath(parent), basename(absolute));

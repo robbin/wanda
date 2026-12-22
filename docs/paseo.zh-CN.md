@@ -146,7 +146,7 @@ paseo reload
       "better-paseo-antigravity-wanda": {
         "label": "Wanda · 共享大脑",
         "command": [
-          "/Users/YOUR_USER/.local/bin/wanda",
+          "/path/to/.local/bin/wanda",
           "-p",
           "default",
           "acp-proxy",
@@ -158,7 +158,7 @@ paseo reload
       "better-paseo-antigravity-loki": {
         "label": "Loki · 共享大脑",
         "command": [
-          "/Users/YOUR_USER/.local/bin/wanda",
+          "/path/to/.local/bin/wanda",
           "-p",
           "loki",
           "acp-proxy",
@@ -180,7 +180,7 @@ paseo reload
 
 ```json
 {
-  "wandaBinary": "/Users/YOUR_USER/.local/bin/wanda",
+  "wandaBinary": "/path/to/.local/bin/wanda",
   "providers": {
     "wanda-karen": {
       "profile": "karen",

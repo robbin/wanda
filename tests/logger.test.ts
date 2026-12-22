@@ -4,7 +4,35 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { BotError, GrammyError, HttpError, type Context } from "grammy";
 import { systemLocale, t as text } from "../src/i18n.js";
-import { extractSafeErrorCode, log, logTelegramError } from "../src/logger.js";
+import { extractSafeErrorCode, log, logTelegramError, redact } from "../src/logger.js";
+import { redactDiagnostics } from "../src/core/diagnostics.js";
+import { containsHighRiskSecret, redactHistory } from "../src/core/text-redaction.js";
+
+test("archive, diagnostics, display and capture agree on credentials without sharing URL policy", () => {
+  // Keep short forms below the shared streaming scanner's thresholds to exercise each boundary.
+  const marker = "FAKEDATA99";
+  const samples = [
+    "sk-" + marker + "00", "AIza" + marker.repeat(2),
+    ...[..."pousr"].map(letter => "gh" + letter + "_" + marker + "00"),
+    "github_pat_" + marker + "00", ...[..."baprs"].map(letter => "xox" + letter + "-" + marker),
+    "AKIA" + marker + "000000", "ASIA" + marker + "000000", "123456789:" + marker.repeat(2),
+    "-----BEGIN PRIVATE KEY-----\n" + marker + "\n-----END PRIVATE KEY-----",
+    ...["Bearer ", "passwd=", "private_key=", "private-key: ", "--token ", "--passwd "].map(prefix => prefix + marker),
+  ];
+  for (const input of samples) {
+    assert.equal(containsHighRiskSecret(input), true, input);
+    for (const mask of [redactHistory, redactDiagnostics, redact]) {
+      const output = mask(input);
+      assert.ok(!output.includes(marker), mask.name + " missed " + input);
+      assert.match(output, /hidden|redacted/);
+    }
+  }
+  const url = "https://example.org/notes?q=ordinary";
+  assert.equal(containsHighRiskSecret(url), false);
+  assert.equal(redactHistory(url), url);
+  assert.equal(redactDiagnostics(url), url);
+  assert.equal(redact(url), "[URL hidden]");
+});
 
 test("network codes survive grammY, fetch and AggregateError wrappers", () => {
   const fetchError = Object.assign(new Error("private URL"), { name: "FetchError", code: "ETIMEDOUT" });

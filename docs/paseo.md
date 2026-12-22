@@ -144,9 +144,9 @@ Complete ready-to-copy templates live in:
   "agents": {
     "providers": {
       "better-paseo-antigravity-wanda": {
-        "label": "Wanda · 共享大脑",
+        "label": "Wanda · Shared Brain",
         "command": [
-          "/Users/YOUR_USER/.local/bin/wanda",
+          "/path/to/.local/bin/wanda",
           "-p",
           "default",
           "acp-proxy",
@@ -156,9 +156,9 @@ Complete ready-to-copy templates live in:
         ]
       },
       "better-paseo-antigravity-loki": {
-        "label": "Loki · 共享大脑",
+        "label": "Loki · Shared Brain",
         "command": [
-          "/Users/YOUR_USER/.local/bin/wanda",
+          "/path/to/.local/bin/wanda",
           "-p",
           "loki",
           "acp-proxy",
@@ -169,7 +169,7 @@ Complete ready-to-copy templates live in:
       },
       "wanda-karen": {
         "extends": "pi",
-        "label": "Karen · 共享大脑"
+        "label": "Karen · Shared Brain"
       }
     }
   }
@@ -180,7 +180,7 @@ Complete ready-to-copy templates live in:
 
 ```json
 {
-  "wandaBinary": "/Users/YOUR_USER/.local/bin/wanda",
+  "wandaBinary": "/path/to/.local/bin/wanda",
   "providers": {
     "wanda-karen": {
       "profile": "karen",

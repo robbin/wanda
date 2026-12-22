@@ -14,6 +14,7 @@ export interface BrainMcpOptions {
   historyArchiveEnabled?: boolean;
   knowledgeRoot?: string;
   knowledgeInbox?: string;
+  rgBinary?: string;
   knowledgeSkills?: string[];
   wandaHome?: string;
   sharedContextEnabled?: boolean;

@@ -128,7 +128,7 @@ function profileSlug(profileName: string): string {
 
 function defaultLabel(profileName: string): string {
   const base = profileName === "default" ? "Wanda" : profileName.charAt(0).toUpperCase() + profileName.slice(1);
-  return `${base} · 共享大脑`;
+  return `${base} · Shared Brain`;
 }
 
 function expectedProviderIdFor(profileName: string, mode: ProviderMode): string {

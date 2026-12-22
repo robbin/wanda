@@ -1,6 +1,6 @@
 import { redactSecrets } from "./secrets.js";
 
-const sensitiveName = String.raw`(?:[\w-]*(?:token|secret|password|passwd|api[_-]?key|authorization|credential)[\w-]*|key|auth|sig|signature|session|cookie)`;
+const sensitiveName = String.raw`(?:[\w-]*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization|credential)[\w-]*|key|auth|sig|signature|session|cookie)`;
 const secretValue = String.raw`(?:\[(?:sensitive field|credential|sensitive argument) hidden\]|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|` +
   "`(?:\\\\[\\s\\S]|[^`\\\\])*`" + String.raw`|[^\s,;}&#]+)`;
 const assignment = new RegExp(String.raw`(^|[^\w])(["']?)(${sensitiveName})\2(\s*[:=]\s*)${secretValue}`, "gim");
@@ -38,7 +38,7 @@ export function redactHistory(text: string): string {
       learn(all.slice(flag.length + space.length)); return `${flag}${space}[sensitive argument hidden]`;
     })
     .replace(/\b\d{6,}:[A-Za-z0-9_-]{20,}\b/g, learn)
-    .replace(/\b(?:AIza[\w-]{20,}|sk-[\w-]{12,}|ghp_[\w]{12,}|github_pat_[\w]{12,}|xox[baprs]-[\w-]{10,}|AKIA[A-Z0-9]{16})\b/g, learn);
+    .replace(/\b(?:AIza[\w-]{20,}|sk-[\w-]{12,}|gh[pousr]_[\w]{12,}|github_pat_[\w]{12,}|xox[baprs]-[\w-]{10,}|AKIA[A-Z0-9]{16})\b/g, learn);
   if (!secrets?.size) return redacted;
   const pattern = [...secrets].sort((a, b) => b.length - a.length).map(value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
   return redacted.replace(new RegExp(pattern, "g"), "[credential hidden]");
