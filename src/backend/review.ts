@@ -186,9 +186,9 @@ export function reviewPrompt(config: Partial<BrainConfig>, env: NodeJS.ProcessEn
           throw new Error("plan_required");
         stop.throwIfAborted();
         if (referenceStart !== undefined && backend.sanitizeInjectedContext) {
-          prompt = prompt.slice(0, referenceStart) + backend.sanitizeInjectedContext(id, prompt.slice(referenceStart));
-          // The raw window is capped at 128 KiB. Each /name is at least two bytes and grows by two.
-          if (Buffer.byteLength(prompt) > 256 * 1024) throw new Error("review_input_too_large");
+          prompt = prompt.slice(0, referenceStart) + backend.sanitizeInjectedContext(id, prompt.slice(referenceStart), { format: "json" });
+          // The raw window is capped at 128 KiB. JSON escaping adds five bytes per token of at least two.
+          if (Buffer.byteLength(prompt) > 512 * 1024) throw new Error("review_input_too_large");
         }
         const result = await backend.prompt(id, prompt, { signal: stop }).promise;
         stop.throwIfAborted();

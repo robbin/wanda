@@ -22,13 +22,28 @@ test("only standalone known slash commands change, preserving case and surroundi
   assert.equal(sanitizeSlashText(dotted + " /plan"), dotted + " ／plan");
 });
 
-test("only complete chat history bodies change, not tags, adjacent requests or incomplete history", () => {
-  const input = "/plan<chat-history-summary>\n/swarm\n</chat-history-summary>/goal" +
-    "<chat-history-summary>/plan</chat-history-summary><chat-history-summary>/compact";
-  const expected = input.replace("/swarm", "／swarm").replace(">/plan<", ">／plan<");
-  assert.equal(sanitizeChatHistoryBlocks(input), expected);
+test("JSON command escapes round-trip exact memory, including literal fullwidth slashes and backslashes", () => {
+  const registry = new PromptCommandRegistry();
+  registry.observe("s", [{ name: "ns:run" }]);
+  const original = { memory: "Prefers /plan but not ／plan. Keep \\u002f and \\/plan.",
+    events: ["/compact /Ns:Run", "https://例子.测试/plan?next=/compact", "/项目/plan", "/plan.md"] };
+  const sanitized = registry.sanitize("s", JSON.stringify(original), "json");
+  assert.ok(sanitized.includes("Prefers \\u002fplan but not ／plan"));
+  assert.ok(sanitized.includes("\\u002fcompact \\u002fNs:Run"));
+  for (const value of original.events.slice(1)) assert.ok(sanitized.includes(value));
+  assert.deepEqual(JSON.parse(sanitized), original);
+  assert.equal(registry.sanitize("s", "/plan"), "／plan");
+});
+
+test("only consecutive complete chat history prefixes change, never examples in user prose or code", () => {
+  const block = "<chat-history-summary>/plan</chat-history-summary>";
+  const prefix = " \t\n" + block + "\n\n" + block;
+  const user = "\n\n用户正文 /plan " + block;
+  const expected = prefix.replaceAll("/plan", "／plan") + user;
+  assert.equal(sanitizeChatHistoryBlocks(prefix + user), expected);
   assert.equal(sanitizeChatHistoryBlocks(expected), expected);
-  assert.equal(sanitizeChatHistoryBlocks("/compact"), "/compact");
+  for (const input of [user, "/compact " + block, "```xml\n" + block + "\n```", "<chat-history-summary>/compact"])
+    assert.equal(sanitizeChatHistoryBlocks(input), input);
 });
 
 test("command snapshots normalize raw ACP names, replace old entries and isolate sessions", () => {

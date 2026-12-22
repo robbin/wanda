@@ -188,8 +188,8 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
       await this.call("session/set_config_option", { sessionId, configId, value }, options));
     return this.observeOptions(sessionId, result.configOptions);
   }
-  sanitizeInjectedContext(sessionId: string, text: string): string {
-    return this.promptCommands.sanitize(sessionId, text);
+  sanitizeInjectedContext(sessionId: string, text: string, options?: { format?: "text" | "json" }): string {
+    return this.promptCommands.sanitize(sessionId, text, options?.format);
   }
   prompt(...args: Parameters<AgentBackend["prompt"]>) {
     return this.sessions.prompt(this.sendPrompt.bind(this), ...args);

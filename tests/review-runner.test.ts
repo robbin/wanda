@@ -325,30 +325,53 @@ test("review aborts on failed or uncertain models publication and clears the pri
   for (const call of writes.mock.calls) assert.deepEqual(call.arguments[1], Buffer.alloc(2));
 });
 
-test("AGY review sanitizes only the quoted memory and history, not the review rules", async t => {
+for (const op of ["patch", "remove"]) test("AGY review preserves exact oldText through " + op + " preview", async t => {
   const f = reviewFixture(t), agy = fixture(t, "normal");
-  writeFileSync(resolve(f.brain, "MEMORY.md"), "memory /plan");
+  const memory = "Prefers /plan for complex tasks.", file = resolve(f.brain, "MEMORY.md");
+  writeFileSync(file, memory);
   f.archive([f.row("a", { text: "prior /swarm" })]);
   const sent = t.mock.method(AgyBackend.prototype, "prompt");
-  const review = new ReviewService({ ...f.options, extraRules: "rule /plan" }, reviewPrompt({ agyBinary: agy.binary }, {}));
-  await review.run();
+  const run = reviewPrompt({ agyBinary: agy.binary }, {});
+  const change = op === "patch" ? { op, text: "Prefers short plans." } : { op };
+  const review = new ReviewService({ ...f.options, extraRules: "rule /plan" }, async (prompt, signal, start) => {
+    await run(prompt, signal, start);
+    // Simulate a model copying oldText from the JSON actually sent to AGY.
+    const reference = JSON.parse(String(sent.mock.calls[0]!.arguments[1]).slice(start));
+    return JSON.stringify({ proposals: [{ ...f.candidate([reference.newEvents[0].anchor]),
+      operation: { ...change, oldText: reference.memory } }] });
+  });
+  const result = await review.run();
   assert.equal(sent.mock.callCount(), 1);
-  const prompt = String(sent.mock.calls[0]!.arguments[1]);
-  assert.match(prompt, /rule \/plan/);
-  assert.match(prompt, /memory ／plan/);
-  assert.match(prompt, /prior ／swarm/);
+  const wire = String(sent.mock.calls[0]!.arguments[1]);
+  assert.match(wire, /rule \/plan/);
+  const json = wire.split("\n").at(-1)!;
+  assert.doesNotMatch(json, /\/(?:plan|swarm)/);
+  assert.ok(json.includes("\\u002fplan") && json.includes("\\u002fswarm"));
+  assert.equal(result.kind, "ok");
+  assert.deepEqual(result.proposals?.[0]?.operation, { ...change, oldText: memory });
+  assert.equal(readFileSync(file, "utf8"), memory);
 });
 
 test("AGY review allows slash expansion at the 128 KiB input limit without accepting larger raw prompts", async t => {
   const agy = fixture(t, "normal"), run = reviewPrompt({ agyBinary: agy.binary }, {});
   const sent = t.mock.method(AgyBackend.prototype, "prompt");
-  const limit = 128 * 1024, rules = "Review\n", prefix = rules + '{"memory":"', suffix = ' /plan"}';
-  const prompt = prefix + "x".repeat(limit - Buffer.byteLength(prefix + suffix)) + suffix;
+  // A short advertised command expands a full window beyond the old 256 KiB wire limit.
+  const open = AgyBackend.prototype.newSession;
+  t.mock.method(AgyBackend.prototype, "newSession", async function (this: AgyBackend, ...args: Parameters<typeof open>) {
+    const session = await open.apply(this, args);
+    this["receive"]({ jsonrpc: "2.0", method: "session/update", params: { sessionId: session.sessionId,
+      update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: "x" }] } } });
+    return session;
+  });
+  const limit = 128 * 1024, rules = "Review\n", prefix = rules + '{"memory":"/plan ', suffix = '"}';
+  const room = limit - Buffer.byteLength(prefix + suffix);
+  const prompt = prefix + "/x ".repeat(Math.floor(room / 3)).padEnd(room, " ") + suffix;
   assert.equal(Buffer.byteLength(prompt), limit);
   await run(prompt, AbortSignal.timeout(5000), rules.length);
   const wire = String(sent.mock.calls[0]!.arguments[1]);
-  assert.equal(Buffer.byteLength(wire), limit + 2);
-  assert.ok(wire.endsWith(' ／plan"}'));
+  assert.equal(Buffer.byteLength(wire), limit + 5 * (1 + Math.floor(room / 3)));
+  assert.ok(wire.includes("\\u002fplan"));
+  assert.deepEqual(JSON.parse(wire.slice(rules.length)), JSON.parse(prompt.slice(rules.length)));
   await assert.rejects(run(prompt + " ", AbortSignal.timeout(5000), rules.length), /review_input_too_large/);
   assert.equal(sent.mock.callCount(), 1);
 });

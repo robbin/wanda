@@ -265,7 +265,7 @@ export interface AgentBackend {
   resolveModelSelection?(sessionId: string, input: ModelSelectionInput): ModelSelection | undefined;
   setConfigOption(sessionId: string, configId: string, value: string, options?: AcpCallOptions): Promise<AcpConfigOption[]>;
   /** For generated reference context only, never the user's prompt or native commands. */
-  sanitizeInjectedContext?(sessionId: string, text: string): string;
+  sanitizeInjectedContext?(sessionId: string, text: string, options?: { format?: "text" | "json" }): string;
   prompt(sessionId: string, content: string | PromptContentBlock[], options?: AcpCallOptions): { rpcId: number; promise: Promise<PromptResult> };
   steer?(sessionId: string, content: string | PromptContentBlock[], options?: AcpCallOptions): Promise<SteerResult>;
   compact?(sessionId: string, instructions?: string, options?: AcpCallOptions): Promise<CompactResult>;

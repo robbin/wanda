@@ -675,6 +675,46 @@ test("AGY proxy uses early command metadata for instructions and history, preser
   assert.ok(h.prompt(body, 5).params.prompt.endsWith(body.replace("/compact", "／compact")));
 });
 
+test("AGY proxy forwards native commands and auto-recovery with quoted history byte-for-byte", t => {
+  const h = setup(t); h.create();
+  const block = "<chat-history-summary>/plan</chat-history-summary>";
+  for (const text of ["  /compact Please reproduce " + block, "[System Auto-Recovery] " + block]) {
+    for (const prompt of [text, [{ type: "text", text }]]) {
+      const frame = "  " + wire({ id: 2, method: "session/prompt", params: { sessionId: "s1", prompt } }).trimEnd() + "\r\n";
+      assert.equal(h.proxy.upstream(frame), frame);
+    }
+  }
+  assert.deepEqual(h.history(), []);
+  assert.match(h.prompt("first").params.prompt, /Shared Brain/);
+});
+
+test("AGY proxy recognizes history only at the start of the first text block", t => {
+  const h = setup(t); h.create(); h.prompt("baseline");
+  const block = "<chat-history-summary>/plan</chat-history-summary>", user = "\n\n用户正文 /plan " + block;
+  const image = { type: "image", data: "eA==", mimeType: "image/png" };
+  const first = { type: "text", text: " \t" + block + user, vendor: true };
+  const later = { type: "text", text: block };
+  assert.deepEqual(h.prompt([image, first, later], 3).params.prompt,
+    [image, { ...first, text: first.text.replace("/plan", "／plan") }, later]);
+  for (const prompt of ["Example: " + block, "```xml\n" + block + "\n```", [{ type: "text", text: "example:" }, later]]) {
+    const frame = " " + wire({ id: 4, method: "session/prompt", params: { sessionId: "s1", prompt } });
+    assert.equal(h.proxy.upstream(frame), frame);
+  }
+});
+
+test("failed restore discards staged commands without replacing the live session's snapshot", t => {
+  const h = setup(t); h.create(); h.prompt("baseline");
+  const advertise = (name: string) => h.down({ method: "session/update", params: { sessionId: "s1",
+    update: { sessionUpdate: "available_commands_update", availableCommands: [{ name }] } } });
+  const body = "<chat-history-summary>/live /replay</chat-history-summary>";
+  advertise("live");
+  h.up({ id: 3, method: "session/load", params: { sessionId: "s1", cwd: h.other } });
+  advertise("replay");
+  assert.equal(h.prompt(body, 4).params.prompt, body.replace("/live", "／live"));
+  h.down({ id: 3, error: { code: -1 } });
+  assert.equal(h.prompt(body, 5).params.prompt, body.replace("/live", "／live"));
+});
+
 test("AGY proxy accepts command snapshots during restore and replaces them on a later update", t => {
   const h = setup(t);
   const advertise = (name: string) => h.down({ method: "session/update", params: { sessionId: "s1",
