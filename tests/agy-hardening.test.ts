@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { busySetup } from "./busy-helpers.js";
 import { idleClock } from "./hibernation-helpers.js";
-import { until } from "./fixture-helpers.js";
+import { setup, until } from "./helpers.js";
 import { AgyBackend } from "../src/backend/agy/client.js";
 import { BackendRpcError, type PermissionRequest, type SessionUpdate } from "../src/backend/types.js";
 import { formatFinalReply } from "../src/telegram/progress-format.js";
@@ -294,7 +294,8 @@ for (const kind of ["agy", "pi"] as const) test(`${kind}: completed launchers bl
 });
 const backgroundPermission = (sessionId: string, toolCallId = "daemon", name = "run_command"): PermissionRequest => ({
   ...permission(sessionId, toolCallId), toolCall: { toolCallId, name, kind: "execute", title: name,
-    rawInput: name === "schedule" ? { CronExpression: "* * * * *" } : { CommandLine: "sudo echo test", IsDaemon: true } },
+    rawInput: name === "swarm" ? { action: "add" } :
+      name === "schedule" ? { CronExpression: "* * * * *" } : { CommandLine: "sudo echo test", IsDaemon: true } },
 });
 for (const state of ["idle", "canceling"] as const) for (const name of ["run_command", "schedule"]) test(`${state} ${name} permission cancellation never creates a background guard`, async t => {
   const h = busySetup(t), tick = idleClock(h.manager);
@@ -308,7 +309,7 @@ for (const state of ["idle", "canceling"] as const) for (const name of ["run_com
   if (state === "canceling") await settle(h, 0, "cancelled");
   await tick(); assert.equal(h.manager.snapshot("1").loaded, false);
 });
-for (const name of ["run_command", "schedule"]) test(`reject_once ${name}: pending approval blocks work but rejection leaves no ghost guard`, async t => {
+for (const name of ["run_command", "schedule", "swarm"]) test(`reject_once ${name}: pending approval blocks work but rejection leaves no ghost guard`, async t => {
   const h = busySetup(t), tick = idleClock(h.manager);
   await h.manager.prompt("1", "task"); const id = h.prompts[0]!.id, r = h.manager["runtimes"].get("1")!;
   const req = backgroundPermission(id, "denied", name);
@@ -325,6 +326,41 @@ for (const name of ["run_command", "schedule"]) test(`reject_once ${name}: pendi
   assert.equal(h.manager["watch"]["entries"].get(id)?.busy, false);
   await settle(h); await tick(); assert.equal(h.manager.snapshot("1").loaded, false);
 });
+test("agy: approved swarm add protects sparse completion, but relayed calls never guard the parent", async t => {
+  const h = busySetup(t);
+  await h.manager.prompt("1", "task");
+  const id = h.prompts[0]!.id, tasks = h.agy.tasks.get(id)!;
+  for (const toolCallId of [relay, "launch"]) {
+    h.permission(backgroundPermission(id, toolCallId, "swarm"));
+    const approval = h.events.findLast(e => e.kind === "approval")!.approval;
+    assert.equal(tasks.size, 0);
+    assert.ok(await h.manager.approve("1", approval.token, 0));
+    assert.equal(tasks.has(toolCallId), toolCallId !== relay);
+    h.update(id, { sessionUpdate: "tool_call_update", toolCallId, status: "completed", rawOutput: { exit_code: 0 } });
+  }
+  h.update(id, tool(relay + "-wait", "swarm_wait"));
+  h.update(id, tool(relay + "-add", "swarm", { rawInput: { action: "add" } }));
+  assert.deepEqual(tasks.counts(), { total: 1, turn: 1, transport: 0 });
+  await settle(h);
+  await h.manager.prompt("1", "next");
+  assert.equal(tasks.size, 0);
+});
+
+for (const name of ["swarm", "swarm_wait"]) test(`agy: completed ${name} launcher blocks stall recovery`, async t => {
+  const h = setup(t, { stallRecoveryEnabled: true, stallTimeoutMs: 1000 });
+  await h.manager.prompt("1", "silent-hold");
+  const sessionId = h.manager.snapshot("1").turn!.sessionId;
+  const update = tool("launch", name, { rawInput: name === "swarm" ? { action: "add" } : {}, rawOutput: { exit_code: 0 } });
+  h.client["receive"]({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } });
+  const turn = h.client.sessions.turns.get(sessionId)!;
+  assert.equal(turn.active.size, 0);
+  assert.equal(h.client.sessions.tasks.get(sessionId)!.counts().turn, 1);
+  turn.recovery!.tick(Date.now() + 1100);
+  assert.equal(h.sent.some(frame => frame.method === "session/cancel"), false);
+  assert.equal(h.events.some(e => e.kind === "notice" && e.code === "stallRecovering"), false);
+  await h.manager.cancel("1");
+});
+
 for (const mode of ["automatic", "manual"] as const) test(`allowed daemon permission protects before Watch activity: ${mode}`, async t => {
   const h = busySetup(t);
   await h.manager.prompt("1", "task"); await h.manager.prompt("2", "another");

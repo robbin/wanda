@@ -1,5 +1,7 @@
 import { relayedSubagentToolCallId } from "./quirks.js";
 export const MAX_BACKGROUND_TOOL_IDS = 2048;
+const toolTitles = new Set(["run_command", "invoke_subagent", "schedule", "swarm", "swarm_wait", "read_board", "post_message", "call_mcp_tool"]);
+const passiveTools = new Set(["mcp", "call_mcp_tool", "read_board", "post_message"]);
 
 const record = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value)
@@ -78,7 +80,7 @@ export class BackgroundTasks {
     const id = update.toolCallId;
     if (typeof id !== "string" || relayedSubagentToolCallId.test(id)) return;
     const name = typeof update.name === "string" ? update.name
-      : typeof update.title === "string" && ["run_command", "invoke_subagent", "schedule"].includes(update.title) ? update.title : undefined;
+      : typeof update.title === "string" && toolTitles.has(update.title) ? update.title : undefined;
     this.observe(id, name, update, turnId, typeof update.kind === "string" ? update.kind : undefined);
   }
   observe(
@@ -90,10 +92,19 @@ export class BackgroundTasks {
   ) {
     if (this.released.has(id)) return;
     const previous = this.tools.get(id);
+    // MCP and board identities outlive sparse frames, even when a later title resembles a launcher.
+    if (update.mcp) name = "mcp";
+    else if (previous?.name && passiveTools.has(previous.name)) name = previous.name;
     name ??= previous?.name;
     toolKind ??= previous?.kind;
     if (name !== undefined || toolKind !== undefined) this.tools.set(id, { name, kind: toolKind });
+    if (name && passiveTools.has(name)) {
+      this.pruneTools();
+      return;
+    }
     const input = record(update.rawInput), old = this.pending.get(id);
+    const isAsyncLaunch = name === "invoke_subagent" || name === "schedule" || name === "swarm_wait" ||
+      (name === "swarm" && input.action === "add");
     // Only shell/command tools (or unnamed non-file/search tools) can launch a
     // background task via output prose. File reads/edits/MCP outputs may quote
     // literal strings such as "Tool is running as a background task" or "task id:".
@@ -107,7 +118,7 @@ export class BackgroundTasks {
         typeof input.CronExpression === "string" && input.CronExpression.trim().length > 0);
     const nextKind = old?.kind === "async" ? "async" :
       old?.kind === "command" || name === "run_command" ? "command" :
-      name === "invoke_subagent" || name === "schedule" ? "async" : "unknown";
+      isAsyncLaunch ? "async" : "unknown";
     // Name evidence may arrive in a frame without background text or exit data.
     if (old) old.kind = nextKind;
     const exit = record(update.rawOutput).exit_code;
@@ -117,7 +128,7 @@ export class BackgroundTasks {
       this.release(id);
       return;
     }
-    if (persistent || backgroundText || name === "invoke_subagent" || name === "schedule") {
+    if (persistent || backgroundText || isAsyncLaunch) {
       // Partial updates never downgrade a persistent guard or change its owner.
       this.pending.set(id, {
         scope: persistent || old?.scope === "transport" ? "transport" : "turn",

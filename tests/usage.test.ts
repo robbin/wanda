@@ -85,6 +85,69 @@ test("usage captures the spawned identity once and forwards it even after succes
   });
   assert.equal(result.kind, "success"); assert.equal(captured, 1); assert.equal(stopped, 1);
 });
+test("mixed usage buckets prefer window, name, ID and finally the localized placeholder", () => {
+  const output = JSON.stringify({ status: "SUCCESS", command: { data: { groups: [
+    { id: " group ", name: " Gemini\n", buckets: [
+      { window: " 5h ", name: "short", remaining_fraction: 0.5 },
+      { id: "model-a", name: " Model A ", remaining_fraction: 0 },
+      { id: "model-b", name: "Model B", window: null, disabled: true },
+      { id: " model-c ", name: "\t ", window: "\n ", remaining_fraction: null },
+      { remaining_fraction: null },
+      { window: "", name: " ", id: "\u0000", disabled: true },
+    ] },
+  ] } } });
+  const parsed = parseUsage(output);
+  assert.equal(parsed.kind, "success");
+  assert.equal(parsed.groups[0]!.id, "group");
+  assert.deepEqual(formatUsageResult(parsed, "zh").split("\n").slice(2), [
+    "Gemini", "• 5h：剩余 50.0%；重置：未提供", "• Model A：剩余 0.0%；重置：未提供",
+    "• Model B：未启用", "• model-c：剩余 未统计；重置：未提供",
+    "• 未提供：剩余 未统计；重置：未提供", "• 未提供：未启用",
+  ]);
+});
+
+test("blank group names fall back to clean IDs and truncated labels stay well-formed and trimmed", () => {
+  const parsed = parseUsage(JSON.stringify({ status: "SUCCESS", command: { data: { groups: [
+    { id: " Gemini ", name: "   ", buckets: [
+      { name: "x".repeat(119) + "🚀", window: "w".repeat(39) + " extra" },
+    ] },
+  ] } } }));
+  assert.equal(parsed.kind, "success");
+  const group = parsed.groups[0]!;
+  assert.equal(group.name, "Gemini");
+  assert.equal(group.buckets[0]!.name, "x".repeat(119) + "\uFFFD");
+  assert.equal(group.buckets[0]!.window, "w".repeat(39));
+});
+
+test("direct usage formatting skips blank labels and trims the first usable one", () => {
+  const text = formatUsageResult({ kind: "success", groups: [{ buckets: [
+    { window: "", name: " Model A ", id: "a", disabled: false, remaining: 0 },
+    { window: " \t", name: " ", id: " b ", disabled: true },
+    { window: " ", name: "", id: "\n", disabled: true },
+  ] }] }, "zh");
+  assert.deepEqual(text.split("\n").slice(-3), [
+    "• Model A：剩余 0.0%；重置：未提供", "• b：未启用", "• 未提供：未启用",
+  ]);
+});
+
+test("usage sanitizes model labels before truncation and redacts direct display inputs", () => {
+  const name = " \tModel\u0000A token=TEST_ONLY_SECRET " + "x".repeat(150);
+  const parsed = parseUsage(JSON.stringify({ status: "SUCCESS", command: { data: { groups: [
+    { buckets: [{ name }, { id: "i".repeat(130), window: " " + "w".repeat(50) }] },
+  ] } } }));
+  assert.equal(parsed.kind, "success");
+  const [model, other] = parsed.groups[0]!.buckets;
+  assert.match(model!.name!, /^Model A /);
+  assert.equal(model!.name!.length, 120);
+  assert.doesNotMatch(JSON.stringify(parsed), /TEST_ONLY_SECRET/);
+  assert.equal(other!.id, "i".repeat(120));
+  assert.equal(other!.window, "w".repeat(40));
+  for (const disabled of [false, true]) {
+    const text = formatUsageResult({ kind: "success", groups: [{ buckets: [{ name, disabled }] }] }, "zh");
+    assert.doesNotMatch(text, /TEST_ONLY_SECRET/);
+  }
+});
+
 test("usage parser rejects malformed quotas and sanitizes displayed group labels", () => {
   assert.deepEqual(parseUsage(JSON.stringify({ status: "SUCCESS", command: { data: { groups: [{ name: "bad", buckets: [
     { window: "5h", remaining_fraction: 2 },

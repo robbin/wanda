@@ -79,6 +79,64 @@ test("turn launchers survive completion and release only on the next safe turn",
   assert.equal(tasks.size, 0, "late echoes never resurrect released identities");
   assert.doesNotMatch(JSON.stringify([...tasks["pending"].values(), ...tasks["tools"].values()]), /private payload/);
 });
+test("swarm additions and waits survive launcher exit until the next safe turn", () => {
+  const tasks = new BackgroundTasks();
+  const launches = [
+    { toolCallId: "add", title: "swarm", rawInput: { action: "add" } },
+    { toolCallId: "wait", title: "swarm_wait" },
+  ];
+  tasks.startTurn("one");
+  for (const launch of launches) {
+    tasks.update({ ...launch, status: "completed" }, "one");
+    tasks.update({ toolCallId: launch.toolCallId, ...exit() }, "one");
+    tasks.update({ toolCallId: launch.toolCallId, ...exit(1, "failed") }, "one");
+    assert.equal(tasks["pending"].get(launch.toolCallId)?.kind, "async");
+  }
+  tasks.startTurn("unsafe");
+  tasks.endTurn("one");
+  assert.deepEqual(tasks.counts(), { total: 2, turn: 2, transport: 0 });
+  tasks.startTurn("two");
+  assert.equal(tasks.size, 0);
+  for (const launch of launches) tasks.update(launch, "two");
+  assert.equal(tasks.size, 0);
+});
+
+test("swarm requires an exact add action, including when it arrives after the tool identity", () => {
+  const tasks = new BackgroundTasks();
+  for (const action of ["status", "models", "title", "kill", "model", "Add", undefined]) {
+    const toolCallId = String(action);
+    tasks.update({ toolCallId, name: "swarm", rawInput: { action, IsDaemon: true }, ...background });
+    tasks.update({ toolCallId, ...background });
+  }
+  tasks.update({ toolCallId: "split", title: "swarm" });
+  assert.equal(tasks.size, 0);
+  tasks.update({ toolCallId: "split", rawInput: { action: "add" } });
+  assert.equal(tasks.has("split"), true);
+});
+
+test("board and MCP identities exclude launcher-like titles, inputs and sparse output within the FIFO budget", () => {
+  const tasks = new BackgroundTasks();
+  const frames = [
+    { title: "read_board" }, { title: "post_message" }, { title: "call_mcp_tool" },
+    { mcp: true, title: "swarm" }, { mcp: { server: "test" }, title: "schedule" },
+    { mcp: true, name: "swarm_wait" }, { mcp: true },
+  ];
+  const rawInput = { action: "add", IsDaemon: true, CronExpression: "* * * * *", message: "private board text" };
+  for (const [index, frame] of frames.entries()) {
+    const toolCallId = String(index);
+    tasks.update({ toolCallId, ...frame, ...background, rawInput });
+    tasks.update({ toolCallId, rawInput, rawOutput: "task id: private" });
+    tasks.update({ toolCallId, title: "schedule", rawInput });
+    assert.deepEqual(tasks["tools"].get(toolCallId), { name: frame.mcp ? "mcp" : frame.title, kind: undefined });
+  }
+  for (let i = 0; i < MAX_BACKGROUND_TOOL_IDS; i++)
+    tasks.update({ toolCallId: "later-" + i, ...frames[i % frames.length] });
+  assert.equal(tasks.size, 0);
+  assert.equal(tasks["tools"].size, MAX_BACKGROUND_TOOL_IDS);
+  assert.equal(tasks["tools"].has("0"), false);
+  assert.equal(tasks["tools"].has("later-0"), true);
+});
+
 test("autonomous jobs without turn ownership survive until a completed adopted turn", () => {
   const tasks = new BackgroundTasks();
   tasks.observe("job", "invoke_subagent", {});

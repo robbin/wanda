@@ -45,6 +45,25 @@ test("exact IDs take precedence over group text, legacy fallback requires Gemini
   assert.equal(inspectGeminiWeeklyQuota(duplicates).status, "unknown");
 });
 
+test("windowless models do not mask legacy or exact Gemini quotas, including unmeasured duplicates", () => {
+  const inspect = (...buckets: object[]) => inspectGeminiWeeklyQuota(parseUsage(JSON.stringify({
+    status: "SUCCESS", command: { data: { groups: [{ name: "Gemini", buckets: [
+      { name: "weekly", window: null, disabled: true }, { id: "model", name: "5h", remaining_fraction: 0 },
+      { window: " ", name: "weekly", remaining_fraction: null }, ...buckets,
+    ] }] } },
+  })));
+  assert.deepEqual(inspect(), { status: "unknown" });
+  const legacy = [{ id: " ", window: " weekly ", remaining_fraction: 0.7 }, { window: "5h", remaining_fraction: 0.3 }];
+  const exact = [{ id: " gemini-weekly ", remaining_fraction: 0 }, { id: "gemini-5h", remaining_fraction: 0.8 }];
+  assert.deepEqual(inspect(...legacy), { status: "available", remaining: 0.7, reset: undefined,
+    fiveHour: { remaining: 0.3, reset: undefined, disabled: false } });
+  assert.deepEqual(inspect(...legacy, ...exact), { status: "exhausted", remaining: 0, reset: undefined,
+    fiveHour: { remaining: 0.8, reset: undefined, disabled: false } });
+  assert.deepEqual(inspect(...legacy, ...legacy), { status: "unknown" });
+  assert.deepEqual(inspect(...legacy, ...exact, { id: "gemini-weekly", remaining_fraction: null },
+    { id: "gemini-5h", remaining_fraction: null }), { status: "unknown" });
+});
+
 test("usage preserves safe bucket/group IDs and existing display output", () => {
   const input = { status: "SUCCESS", command: { data: { groups: [{ id: "gemini-group", name: "Gemini", buckets: [
     { id: "gemini-weekly", window: "weekly", remaining_fraction: 0, reset_time: "2026-12-03T12:00:00Z" },
