@@ -486,21 +486,26 @@ for (const phase of ["delete", "fallback-edit"] as const) {
   }
 }
 
-test("bot integration: normal single reply edits in place; mid-turn user message triggers delete and resend at bottom", async t => {
+test("bot integration: normal single reply edits in place without delete or resend", async t => {
   const h = mockTelegram(t);
 
   await h.message("hello");
   await until(() => h.calls.some(c => c.method === "editMessageText" && String(c.payload.text).includes("hello-start-end")));
   assert.equal(h.calls.filter(c => c.method === "deleteMessage").length, 0);
   assert.equal(h.calls.filter(c => c.method === "sendMessage").length, 1);
+});
 
-  h.calls.length = 0;
+test("bot integration: mid-turn user message triggers delete and resend at bottom", async t => {
+  const h = mockTelegram(t, {}, "manual-handover");
 
   await h.message("A");
   await until(() => h.calls.some(c => c.method === "sendMessage") && h.manager.snapshot("1").turn?.currentSegmentText === "A-start");
   const initialProgressId = h.lastId();
 
   await h.message("B");
+  const sid = h.manager.snapshot("1").state.activeSessionId!;
+  await until(() => h.manager.snapshot("1").turn?.steerCount === 1);
+  await h.transports.at(-1)!.send({ jsonrpc: "2.0", id: "release-mid-turn", method: "test/release-handover", params: { sessionId: sid } });
   await until(() => h.calls.some(c => c.method === "sendMessage" && String(c.payload.text).includes("B-start-end")));
 
   const deleted = h.calls.filter(c => c.method === "deleteMessage");
@@ -512,7 +517,7 @@ test("bot integration: normal single reply edits in place; mid-turn user message
 test("bot race #1: user message arriving while initial progress sendMessage is in flight is not swallowed by anchorSeq", async t => {
   const sendGate = deferred<void>();
   let progressSendStarted = false;
-  const h = mockTelegram(t, {}, "phase2", {
+  const h = mockTelegram(t, {}, "manual-handover", {
     api: async method => {
       if (method === "sendMessage" && !progressSendStarted) {
         progressSendStarted = true;
@@ -529,6 +534,9 @@ test("bot race #1: user message arriving while initial progress sendMessage is i
   await h.message("B");
   sendGate.resolve();
 
+  await until(() => h.manager.snapshot("1").turn?.steerCount === 1);
+  const sid = h.manager.snapshot("1").state.activeSessionId!;
+  await h.transports.at(-1)!.send({ jsonrpc: "2.0", id: "release-race-1", method: "test/release-handover", params: { sessionId: sid } });
   await until(() => h.calls.some(c => c.method === "sendMessage" && String(c.payload.text).includes("B-start-end")));
   const sends = h.calls.filter(c => c.method === "sendMessage");
   assert.ok(sends.length >= 2, "final reply must be sent at the bottom rather than editing above the steer message");
@@ -684,7 +692,7 @@ for (const mediaCase of ["document", "photo", "audio", "photo-fallback"] as cons
 }
 
 test("bot integration: deleteMessage 400 degrades gracefully to progressSummary edit and still sends final reply at bottom", async t => {
-  const h = mockTelegram(t, {}, "phase2", {
+  const h = mockTelegram(t, {}, "manual-handover", {
     api: method => {
       if (method === "deleteMessage") {
         throw { error_code: 400, description: "Bad Request: message can't be deleted for everyone" };
@@ -698,6 +706,9 @@ test("bot integration: deleteMessage 400 degrades gracefully to progressSummary 
   const initialProgressId = h.lastId();
 
   await h.message("B");
+  const sid = h.manager.snapshot("1").state.activeSessionId!;
+  await until(() => h.manager.snapshot("1").turn?.steerCount === 1);
+  await h.transports.at(-1)!.send({ jsonrpc: "2.0", id: "release-delete-400", method: "test/release-handover", params: { sessionId: sid } });
   await until(() => h.calls.some(c => c.method === "sendMessage" && String(c.payload.text).includes("B-start-end")));
 
   const summaryEdit = h.calls.find(c => c.method === "editMessageText" &&

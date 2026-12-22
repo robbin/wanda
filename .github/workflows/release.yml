@@ -26,10 +26,17 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Typecheck, test and build
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
           pnpm typecheck
           pnpm test:coverage
           pnpm build
+          if [ -n "$TAG" ]; then
+            pnpm check:release --tag "$TAG"
+          else
+            pnpm check:release
+          fi
           pnpm --dir plugins/paseo-wanda-brain install --frozen-lockfile
           pnpm --dir plugins/paseo-wanda-brain run typecheck
           pnpm --dir plugins/paseo-wanda-brain run test:coverage

@@ -1,0 +1,22 @@
+name: Feature or improvement
+description: Propose a focused improvement aligned with Wanda's single-owner local-first philosophy
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Concrete single-owner problem
+      description: What real workflow problem cannot be solved cleanly with existing primitives?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed minimal approach
+      description: Keep scope aligned with docs/PHILOSOPHY.md (Radically Simple, Blazing Fast, Effortlessly Intuitive).
+    validations:
+      required: true
+  - type: textarea
+    id: boundaries
+    attributes:
+      label: Security, privacy, or compatibility considerations (optional)

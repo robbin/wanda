@@ -1,0 +1,40 @@
+name: Bug report
+description: Report a reproducible bug or reliability regression in Wanda
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Please redact all tokens, API keys, personal paths, and private conversation content before submitting.
+  - type: input
+    id: version
+    attributes:
+      label: Wanda version & backend
+      placeholder: "e.g., v3.2.0, agy 1.6.2 / claude / codex / pi"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS & Node.js version
+      placeholder: "e.g., macOS 15.x arm64, Node v24.x"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Exact commands or messages that trigger the issue
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs or diagnostics (optional)
+      description: Output from `wanda doctor` or redacted log lines (no secrets or `.env` files)
+      render: text

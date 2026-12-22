@@ -4,6 +4,12 @@
   </a>
   <h1>Wanda</h1>
   <p>
+    <a href="https://github.com/robbin/wanda/actions/workflows/ci.yml"><img src="https://github.com/robbin/wanda/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="https://github.com/robbin/wanda/releases/latest"><img src="https://img.shields.io/github/v/release/robbin/wanda" alt="Latest Release" /></a>
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
+    <img src="https://img.shields.io/badge/node-%3E%3D24-339933.svg" alt="Node.js >= 24" />
+  </p>
+  <p>
     <a href="https://wandabot.app/zh-CN/">wandabot.app</a> ·
     <a href="./README.md">English</a> | 简体中文
   </p>
@@ -65,9 +71,9 @@ Wanda 官方聚焦 Telegram（Bot 模式）与 Paseo（Agent 模式），不在�
 
 ## 核心能力速览
 
-- 复用订阅与原生聊天体验：复用所选本机 Agent CLI 的认证与模型调用；流式进度刷新、Telegram 友好 Markdown 与表格自适应降级、自动分段、运行中插话纠偏（steer）、引用/转发上下文、相册与短消息合批、交互式审批与提问表单、自动中英双语。（[查看细则](./docs/reference.zh-CN.md#引用转发与合批)）
-- 私聊话题与文件回传：零配置支持 Telegram 私聊 Threaded Mode 多话题隔离；支持 10MB 图片/文件入站，以及 `[[send-file: ...]]` / `/send` 安全回传 50MB 内图片、音频与文档。（[话题细则](./docs/reference.zh-CN.md#私聊话题threaded-mode) · [文件回传](./docs/reference.zh-CN.md#agent-文件回传)）
-- 分层长期记忆与 SQLite FTS5 极速历史检索：跨 `shared/USER.md`、首轮冻结 `BOT.md` 与 16 KiB `MEMORY.md`、按需加载 `memory/<topic>.md` 的三级渐进加载与改前原子轻备份；月度脱敏归档 `history/YYYY-MM.jsonl` 为唯一明文事实源，后台维护私有可重建 SQLite FTS5 检索缓存，驱动极薄本地 stdio MCP（`wanda-brain`）与 `/history` 紧凑问答卡片毫秒直出，配合支持主题分流、零模型过期清理与一键审批的防熵增 `/review`。（[记忆架构](./docs/memory-architecture.zh-CN.md) · [查看细则](./docs/reference.zh-CN.md#长期记忆与本地历史检索)）
+- 复用订阅与原生聊天体验：复用所选本机 Agent CLI 的认证与模型调用；流式进度刷新、Telegram 友好 Markdown 与表格自适应降级、自动分段、轻量原生消息反应与入站贴纸感知、运行中插话纠偏（steer）、引用/转发上下文、相册与短消息合批、交互式审批与提问表单、自动三语本地化（English / 简体中文 / 繁體中文）。（[查看细则](./docs/reference.zh-CN.md#引用转发与合批)）
+- 私聊话题与文件回传：零配置支持 Telegram 私聊 Threaded Mode 多话题隔离；支持 10MB 图片/文件入站，以及 `[[send-file: ...]]` / `/send` 安全回传 50MB 内图片、音频与文档，并支持可选 `wanda-fs` 写前快照保护。（[话题细则](./docs/reference.zh-CN.md#私聊话题threaded-mode) · [文件回传](./docs/reference.zh-CN.md#agent-文件回传)）
+- 四层记忆边界与 SQLite FTS5 极速历史检索：围绕 `shared/USER.md`、首轮冻结 `BOT.md` 与 16 KiB `MEMORY.md`、支持休眠/唤醒/合并的 `memory/<topic>.md` 与 `KNOWLEDGE_ROOT` 四层个人资产边界，采用 L0–L2 三级渐进加载与改前原子轻备份；月度脱敏归档 `history/YYYY-MM.jsonl` 为唯一明文事实源，后台维护私有可重建 SQLite FTS5 检索缓存，驱动极薄本地 stdio MCP（`wanda-brain`）与 `/history` 紧凑问答卡片毫秒直出，配合支持主题分流、零模型过期清理与一键审批的防熵增 `/review`。（[记忆架构](./docs/memory-architecture.zh-CN.md) · [查看细则](./docs/reference.zh-CN.md#长期记忆与本地历史检索)）
 - 原生知识库与 LLM Wiki 工具：可选挂载 `KNOWLEDGE_ROOT`，通过本地 MCP 内置 `rg`（ripgrep）驱动的五大毫秒级原语（`knowledge_overview`、`knowledge_search`、`knowledge_links`、`knowledge_health`、`knowledge_capture`），配合 `/note` 零 Token 速记与周度静默健康体检。（[工作流指南](./docs/usage-guide.zh-CN.md) · [查看细则](./docs/reference.zh-CN.md#长期记忆与本地历史检索)）
 - 技能自进化闭环：`.agents/skills/` 提案先行与一键审批、配套 `scripts/` 与 `references/` 联动、使用遥测、本地只读 `/skills audit`及多文件快照回滚。（[查看细则](./docs/reference.zh-CN.md#技能自维护skill-manager)）
 - 定时任务与 Heartbeat：一键确认、`preflight` 前置过滤、投递失败重试和回复播报续聊。在 `/cron` 中点选任务查看详情或执行操作，用 `/cron model` 为所有任务统一选择订阅通道下同一供应商的模型和思考强度。[查看细则](./docs/reference.zh-CN.md#定时任务与主动触达cron--heartbeat)
@@ -278,7 +284,7 @@ wanda mcp
 | [docs/multi-bot-philosophy.zh-CN.md](./docs/multi-bot-philosophy.zh-CN.md) | 多 Bot 形态取舍与点对点极简协作哲学 |
 | [docs/channels.zh-CN.md](./docs/channels.zh-CN.md) | Bot Mode / Agent Mode 通道接入指南与无头核心 `wanda/core` 说明 |
 | [docs/paseo.zh-CN.md](./docs/paseo.zh-CN.md) | Paseo 多 Bot 一键接入（`agy` + `pi` + `claude` + `codex`）与 `paseo-wanda-brain` 插件安装指南 |
-| [docs/memory-architecture.zh-CN.md](./docs/memory-architecture.zh-CN.md) | 三级渐进加载长期记忆（`USER.md` / `MEMORY.md` / `memory/<topic>.md`）与改前原子轻备份 |
+| [docs/memory-architecture.zh-CN.md](./docs/memory-architecture.zh-CN.md) | 四层记忆与知识边界、L0–L2 三级渐进加载与改前原子轻备份 |
 | [docs/usage-guide.zh-CN.md](./docs/usage-guide.zh-CN.md) | 裸用 Agent CLI 与 Wanda 的使用边界及日常资产沉淀节奏 |
 | [docs/permissions.zh-CN.md](./docs/permissions.zh-CN.md) | `/mode` 三档权限、高危红线与熔断说明 |
 | [docs/reference.zh-CN.md](./docs/reference.zh-CN.md) | 全部功能规格、环境变量表、ACP 代理与后台运维细则 |

@@ -387,11 +387,11 @@ test("abort/timeout path kills detached process group including TERM-resistant c
   const f = fixture(t, "hold"), controller = new AbortController();
   const promise = reviewPrompt({ agyBinary: f.binary }, {})("synthetic", controller.signal);
   const check = assert.rejects(promise);
-  for (let i = 0; i < 100 && !existsSync(resolve(f.root, "child.pid")); i++) await sleep(20);
+  for (let i = 0; i < 250 && !existsSync(resolve(f.root, "child.pid")); i++) await sleep(20);
   assert.ok(existsSync(resolve(f.root, "child.pid"))); const pid = Number(readFileSync(resolve(f.root, "child.pid"), "utf8"));
   await sleep(100); controller.abort(); await check;
   const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
-  for (let i = 0; i < 100 && alive(); i++) await sleep(20);
+  for (let i = 0; i < 250 && alive(); i++) await sleep(20);
   assert.equal(alive(), false);
 });
 

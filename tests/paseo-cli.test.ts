@@ -756,3 +756,49 @@ test("explicit --paseo-home wins for local files; only the ambient PASEO_HOME ma
   assert.equal(result.exitCode, 0); assert.equal(result.configPath, join(ambient, "config.json"));
   assert.ok(existsSync(result.configPath)); assert.deepEqual(h.calls, [["reload"]]); assert.equal(h.bytes()[0], before[0]);
 });
+
+test("formatPaseoResult and non-JSON paseo CLI output cover status, dry-run changes, warnings, next steps and errors", async t => {
+  const { formatPaseoResult, runPaseoCli } = await import("../src/commands/cli/paseo.js");
+  const base = {
+    kind: "ok" as const, action: "status" as const, exitCode: 0, paseoHome: "/tmp/paseo",
+    configPath: "/tmp/paseo/config.json", providersMapPath: "/tmp/wanda/paseo-providers.json",
+    pluginsEnabled: false, bpaPluginEnabled: false, brainPluginEnabled: false, warnings: [], nextSteps: [],
+  };
+  assert.match(formatPaseoResult({ ...base, bots: [] }), /Plugins: enabled=no[\s\S]*No Wanda bots discovered\./);
+  assert.match(formatPaseoResult({
+    ...base, pluginsEnabled: true, bpaPluginEnabled: true, brainPluginEnabled: true,
+    bots: [
+      { profile: "default", backend: "agy", expectedProviderId: "better-paseo-antigravity-wanda", expectedMode: "plugin", status: "unlinked" },
+      { profile: "karen", backend: "pi", expectedProviderId: "wanda-karen", expectedMode: "pi", configuredProviderId: "wanda-karen", status: "drift", note: "Needs sync." },
+    ],
+    warnings: ["warn-1"], nextSteps: ["Run paseo reload."],
+  }), /enabled=yes · better-paseo-antigravity=on · paseo-wanda-brain=on[\s\S]*default \(agy\) -> better-paseo-antigravity-wanda \[unlinked\][\s\S]*karen \(pi\) -> wanda-karen \[drift\] — Needs sync\.[\s\S]*warn-1[\s\S]*Next:\n  Run paseo reload\./);
+  assert.match(formatPaseoResult({
+    ...base, action: "sync", dryRun: true,
+    changes: [
+      { profile: "default", backend: "agy", mode: "plugin", providerId: "better-paseo-antigravity-wanda", action: "create", label: "Wanda" },
+      { profile: "karen", backend: "pi", mode: "pi", providerId: "wanda-karen", action: "skip", reason: "manual provider" },
+      { profile: "loki", backend: "agy", mode: "acp", providerId: "wanda-loki", action: "unchanged" },
+    ],
+  }), /Paseo sync \(dry-run\):[\s\S]*\[create\][\s\S]*— Wanda[\s\S]*\[skip\][\s\S]*\(manual provider\)[\s\S]*\[unchanged\] loki/);
+  assert.equal(formatPaseoResult({ ...base, kind: "error", exitCode: 1 }), "[FAIL] Paseo operation failed.");
+  assert.equal(formatPaseoResult({ ...base, kind: "error", exitCode: 1, error: "bad config" }), "[FAIL] bad config");
+
+  const { invoke } = setupSandbox(t, { pluginsEnabled: true, plugins: { "better-paseo-antigravity": { enabled: true } } });
+  const textStatus = await invoke(["paseo", "status", "--all"], { wandaBinary: "/usr/local/bin/wanda" });
+  assert.equal(textStatus.code, 0);
+  assert.match(textStatus.text, /Paseo Home:/);
+  const textDry = await invoke(["paseo", "sync", "--all", "--dry-run"], { wandaBinary: "/usr/local/bin/wanda" });
+  assert.equal(textDry.code, 0);
+  assert.match(textDry.text, /Paseo sync \(dry-run\):/);
+
+  // Unexpected non-ProfileError throws are redacted into a fixed stderr message.
+  const errLines: string[] = [];
+  const code = await runPaseoCli(["status"], {
+    home: "/tmp", appRoot: "/tmp", env: {}, platform: "linux",
+    stdout: () => {}, stderr: (line: string) => errLines.push(line),
+    get wandaBinary(): string { throw new Error("RAW_SECRET_PATH"); },
+  } as never, false);
+  assert.equal(code, 1);
+  assert.deepEqual(errLines, ["[FAIL] Paseo configuration sync failed (details omitted)."]);
+});
