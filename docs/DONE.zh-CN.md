@@ -266,3 +266,7 @@
 - [x] 通用 `payment_required`（HTTP 402）后端错误分类（v3.1.1）
   - [x] 为 `BackendErrorKind` 新增通用 `"payment_required"` 分类（`src/backend/types.ts`、`src/backend/agy/quirks.ts`、`src/bridge/session/types.ts`），精准识别 HTTP/1.1/2 402、Pi/SDK 行首状态格式及余额不足提示而不保留远端正文或误匹配普通计量数字，并确保 `agy` 显式 402 优先于限流关键词。
   - [x] 补齐三语 `failedPaymentRequired` 提示（`src/telegram/progress-format.ts`、`src/i18n/messages.ts`），402 不触发自动重放或限流额度查询且保留部分输出与手动重试/切换模型入口，同步双语 `docs/reference*.md` 与完整回归测试（3,925/3,925 项测试全绿）。
+- [x] AGY ACP 加固：无 `window` 模型级用量桶兼容、Swarm 后台任务保护、wire steer 代理归档回退与注入上下文斜杠命令中和（v3.2.0）
+  - [x] 将 `src/backend/agy/usage.ts` 中 `bucketSchema.window` 改为可选并统一脱敏截断清洗，`src/telegram/usage.ts` 按 `window -> name -> id -> notProvided` 顺序回退展示且保留未统计桶与旧格式 Gemini 周限额识别；扩展 `BackgroundTasks`（`src/backend/agy/background-tasks.ts`）为 `swarm(action: "add")` 与 `swarm_wait` 建立单轮异步保护，并将 `mcp`、`call_mcp_tool`、`read_board`、`post_message` 身份写入有界缓存以防止后续无名稀疏帧误建后台保护。
+  - [x] 修复 `AcpProxy`（`src/acp-proxy/proxy.ts`）在并发 wire steer 请求早于前序请求失败/结束时，从有界 `prompts` 自动回退同会话最新活跃归档指针，并在 `session/load` / `session/resume` 成功时结束该会话全部历史遗留请求、失败时保留原状态。
+  - [x] 在 `AgentBackend` 新增可选 `sanitizeInjectedContext`（`src/backend/types.ts`）与线性时间 `PromptCommandRegistry`（`src/backend/agy/prompt-sanitize.ts`，接入 `AgyBackend`、`PromptDelivery`、`IsolatedRunner`、`reviewPrompt` 与 AGY 模式 `AcpProxy`），仅对 Wanda 注入上下文与前缀 `<chat-history-summary>` 中和已知独立斜杠命令（文本用全角 `／`，Review JSON 用 `\u002f` 保证 `patch`/`remove` 的 `oldText` 精确往返），保持用户正文、真实斜杠命令、归档、重试快照与 `--exec` 通用代理原样不变，并在恢复期间暂存有界命令快照（3,963/3,963 项测试全绿）。

@@ -127,11 +127,31 @@
       <div class="container">
         <div class="cl-list">
 
+          <article class="cl-entry" id="v3.2.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v3.2.0"><span class="cl-hash">#</span>v3.2.0</a>
+                <span class="cl-badge cl-badge-latest">最新</span>
+              </div>
+              <time class="cl-date" datetime="2026-12-22">2026 年 12 月 22 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v3.2.0" target="_blank" rel="noopener">GitHub Releases ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>AGY ACP 加固与注入上下文安全中和</h2>
+              <p class="cl-summary">跟进新版 Antigravity CLI 协议变化，全面加固配额解析、Swarm 协作保护、中途插话归档与注入上下文安全性。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">兼容无 <code>window</code> 模型级配额桶：</span><code>/usage</code> 与 Gemini 周限额探测现已兼容官方新增的无周期字段模型桶，自动回退展示脱敏后的模型名称，不再因单个新桶导致整包解析失败。</li>
+                <li><span class="cl-item-title">Swarm 协作后台保护：</span>SSE 静默恢复现可识别 <code>swarm(action: "add")</code> 与 <code>swarm_wait</code> 异步轮次，避免协作等待期间被误中断，并排除 <code>read_board</code>、<code>post_message</code> 与 MCP 工具引起的误判。</li>
+                <li><span class="cl-item-title">注入上下文斜杠命令中和：</span>针对 AGY 仅对 Wanda 注入的系统指令、记忆、交接上下文、旁路/定时引用、记忆复盘 JSON 与前缀历史摘要中和已知独立斜杠命令，用户正文、真实斜杠命令与复盘精确匹配均保持原样。</li>
+                <li><span class="cl-item-title"><code>acp-proxy</code> 并发插话归档回退：</span>并发 wire steer 请求先结束或失败时，自动回退归档指针到仍在运行的前序请求；会话恢复成功时清理全部遗留请求，并仅在恢复成功后提交新命令表。</li>
+              </ul>
+            </div>
+          </article>
+
           <article class="cl-entry" id="v3.1.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
                 <a class="cl-ver" href="#v3.1.0"><span class="cl-hash">#</span>v3.1.0 – v3.1.1</a>
-                <span class="cl-badge cl-badge-latest">最新</span>
               </div>
               <time class="cl-date" datetime="2026-12-21">2026 年 12 月 21 日</time>
               <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v3.1.1" target="_blank" rel="noopener">GitHub Releases ↗</a>

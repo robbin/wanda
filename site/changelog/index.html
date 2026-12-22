@@ -127,11 +127,31 @@
       <div class="container">
         <div class="cl-list">
 
+          <article class="cl-entry" id="v3.2.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v3.2.0"><span class="cl-hash">#</span>v3.2.0</a>
+                <span class="cl-badge cl-badge-latest">Latest</span>
+              </div>
+              <time class="cl-date" datetime="2026-12-22">December 22, 2026</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v3.2.0" target="_blank" rel="noopener">GitHub Releases ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>AGY ACP Hardening &amp; Safe Context Neutralization</h2>
+              <p class="cl-summary">Upstream Antigravity CLI compatibility and stronger reliability across quota checks, Swarm turns, wire steering, and injected context.</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">Model-only quota buckets:</span> <code>/usage</code> and Gemini weekly quota inspection now handle official <code>agy</code> buckets without a <code>window</code> field, falling back cleanly to redacted model labels without breaking the whole report.</li>
+                <li><span class="cl-item-title">Swarm background protection:</span> SSE stall recovery now respects active <code>swarm(action: "add")</code> and <code>swarm_wait</code> turns while excluding <code>read_board</code>, <code>post_message</code>, and MCP updates from false command-background detection.</li>
+                <li><span class="cl-item-title">Safe slash-command neutralization:</span> Known slash commands inside Wanda-injected context (instructions, memory, handoffs, side/scheduled references, memory reviews, and leading ACP history summaries) are neutralized for AGY without altering user prompts, real slash commands, or exact review JSON matches.</li>
+                <li><span class="cl-item-title">Wire-steer archival fallback in <code>acp-proxy</code>:</span> Concurrent or steered prompts now fall back cleanly to the previous in-flight prompt when a newer steer settles first, and session restores cleanly retire all prior prompts and stage command updates until success.</li>
+              </ul>
+            </div>
+          </article>
+
           <article class="cl-entry" id="v3.1.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
                 <a class="cl-ver" href="#v3.1.0"><span class="cl-hash">#</span>v3.1.0 – v3.1.1</a>
-                <span class="cl-badge cl-badge-latest">Latest</span>
               </div>
               <time class="cl-date" datetime="2026-12-21">December 21, 2026</time>
               <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v3.1.1" target="_blank" rel="noopener">GitHub Releases ↗</a>
