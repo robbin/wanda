@@ -79,10 +79,19 @@ export class AcpProxy {
     const prompt = this.prompts.get(id);
     if (!prompt) return;
     this.prompts.delete(id);
-    if (this.current.get(prompt.sessionId) === id) this.current.delete(prompt.sessionId);
+    if (this.current.get(prompt.sessionId) === id) {
+      // A steer can finish before its parent. Scan the bounded map in insertion order only on completion.
+      let previous: RpcId | undefined;
+      for (const [key, active] of this.prompts) if (active.sessionId === prompt.sessionId) previous = key;
+      if (previous === undefined) this.current.delete(prompt.sessionId);
+      else this.current.set(prompt.sessionId, previous);
+    }
     try { recordSkillUsage(this.brain, { skills: [...prompt.usedSkills], channel: "acp", hadFailure: partial || prompt.hadToolFailure }); }
     catch { /* Never interfere with protocol forwarding. */ }
     if (this.config.historyArchiveEnabled && prompt.text.trim()) this.archive(prompt.sessionId, prompt.cwd, "assistant", prompt.text, partial ? "partial" : "message");
+  }
+  private finishSessionPrompts(sessionId: string): void {
+    for (const [id, prompt] of this.prompts) if (prompt.sessionId === sessionId) this.finish(id, true);
   }
   // The stdio pump defers commit until write+drain succeed; pure interception callers
   // treat the returned frame as forwarded. No per-request snapshot queue is retained.
@@ -110,7 +119,7 @@ export class AcpProxy {
     if (message.method === "session/close") {
       this.sessions.delete(sessionId);
       for (const [key, pending] of this.pending) if (pending.sessionId === sessionId) this.pending.delete(key);
-      for (const [key, prompt] of this.prompts) if (prompt.sessionId === sessionId) this.finish(key, true);
+      this.finishSessionPrompts(sessionId);
       return frame;
     }
     if (message.method !== "session/prompt" || !rpcId(id)) return frame;
@@ -192,10 +201,7 @@ export class AcpProxy {
         // load/resume may return {}; the requested id remains authoritative.
         const sessionId = pending.restore ? pending.sessionId : result?.sessionId;
         if (!("error" in message) && result && sessionKey(sessionId)) {
-          if (pending.restore) {
-            const previous = this.current.get(sessionId);
-            if (previous !== undefined) this.finish(previous, true);
-          }
+          if (pending.restore) this.finishSessionPrompts(sessionId);
           boundedSet(this.sessions, sessionId, { cwd: pending.cwd, instructionsPending: !pending.restore,
             skillSnapshot: pending.restore ? snapshotBotSkills(this.brain) : undefined });
         }
