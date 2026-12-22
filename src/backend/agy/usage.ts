@@ -18,7 +18,7 @@ function classify(text: string): Failure {
   return "failed";
 }
 const bucketSchema = z.object({
-  id: z.string().nullish(), name: z.string().nullish(), window: z.string(),
+  id: z.string().nullish(), name: z.string().nullish(), window: z.string().nullish(),
   remaining_fraction: z.number().finite().min(0).max(1).nullish(), reset_time: z.string().nullish(), disabled: z.boolean().nullish(),
 });
 const usageSchema = z.object({ status: z.literal("SUCCESS"), command: z.object({ data: z.object({
@@ -26,7 +26,7 @@ const usageSchema = z.object({ status: z.literal("SUCCESS"), command: z.object({
 }) }) });
 export type UsageResult =
   | { kind: "success"; groups: Array<{ id?: string; name?: string; buckets: Array<{
-    id?: string; window: string; remaining?: number; reset?: string; disabled: boolean;
+    id?: string; name?: string; window?: string; remaining?: number; reset?: string; disabled: boolean;
   }> }> }
   | { kind: "error"; code: UsageFailureCode };
 export function parseUsage(output: string): UsageResult {
@@ -35,13 +35,13 @@ export function parseUsage(output: string): UsageResult {
   const parsed = usageSchema.safeParse(raw);
   if (!parsed.success) return { kind: "error", code: classify(output) };
   // Only validated, bounded display fields escape this parser, never raw output.
-  const clean = (value: string, max: number) => redact(value).replace(/[\x00-\x1f\x7f-\x9f]/g, " ").slice(0, max);
+  const clean = (value: string | null | undefined, max = 120) =>
+    value == null ? undefined : redact(value).replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim().slice(0, max).toWellFormed().trim() || undefined;
   return { kind: "success", groups: parsed.data.command.data.groups.map(group => ({
-    id: group.id == null ? undefined : clean(group.id, 120),
-    name: group.name == null && group.id == null ? undefined : clean(group.name ?? group.id!, 120),
+    id: clean(group.id), name: clean(group.name) ?? clean(group.id),
     buckets: group.buckets.map(bucket => {
       const date = bucket.reset_time ? Date.parse(bucket.reset_time) : NaN;
-      return { id: bucket.id == null ? undefined : clean(bucket.id, 120),
+      return { id: clean(bucket.id), name: clean(bucket.name),
         window: clean(bucket.window, 40), remaining: bucket.remaining_fraction ?? undefined,
         reset: Number.isFinite(date) && date > 0 ? new Date(date).toISOString() : undefined, disabled: bucket.disabled === true };
     }),

@@ -220,7 +220,9 @@ export class IsolatedRunner {
         check();
         if (this.host.runtimes.cwd(cwd) !== cwd) throw new Error("isolated_cwd_changed");
         run.modeVerified = true;
-        const result = await this.env.checkedClient(client).prompt(sessionId, instructions + "\n\n" + context + "\n\n" + options.prompt, {
+        const sanitize = (text: string) => client.sanitizeInjectedContext?.(session.sessionId, text) ?? text;
+        const content = sanitize(instructions) + "\n\n" + sanitize(context) + "\n\n" + options.prompt;
+        const result = await this.env.checkedClient(client).prompt(sessionId, content, {
           ...rpcOptions,
           onPermissionDenied: run.bgTaskId && caps.kind === "agy" ? () => {
             if (run.active) deniedAt = run.text.length;

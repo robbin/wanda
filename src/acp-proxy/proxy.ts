@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { parseProxyOptions, ProxyArgumentError } from "./args.js";
 import { executorFailure, isRelayedToolUpdate } from "../backend/agy/quirks.js";
+import { PromptCommandRegistry, PromptCommandSnapshot } from "../backend/agy/prompt-sanitize.js";
 import { attachBrainMcp, buildBrainMcp, type StdioMcpServer } from "../backend/brain-mcp.js";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
@@ -52,7 +53,7 @@ function boundedSet<K, V>(map: Map<K, V>, key: K, value: V): void {
   if (map.size > MAX_TRACKED_SESSIONS) map.delete(map.keys().next().value!);
 }
 interface Session { cwd: string; instructionsPending: boolean; skillSnapshot?: SkillSnapshot }
-interface PendingSession { cwd: string; sessionId?: string; restore: boolean }
+interface PendingSession { cwd: string; sessionId?: string; restore: boolean; commands?: PromptCommandSnapshot }
 interface ActivePrompt { sessionId: string; cwd: string; text: string; usedSkills: Set<string>; hadToolFailure: boolean }
 
 /** Pure protocol interception apart from best-effort shared-brain file operations.
@@ -65,8 +66,10 @@ export class AcpProxy {
   private readonly brain;
   private readonly brainMcp?: StdioMcpServer;
   private readonly generic: boolean;
+  private readonly promptCommands?: PromptCommandRegistry;
   constructor(private readonly config: BrainConfig, options?: { target?: "agy" | "generic" }) {
     this.generic = options?.target === "generic";
+    if (!this.generic) this.promptCommands = new PromptCommandRegistry();
     this.brain = { knowledgeRoot: config.knowledgeRoot, knowledgeSkills: config.knowledgeSkills, wandaHome: config.wandaHome,
       sharedContextEnabled: config.sharedContextEnabled, rosterEnabled: config.rosterEnabled, defaultCwd: config.defaultCwd,
       allowedRoots: config.allowedCwdRoots, stateFile: config.stateFile, historyArchiveEnabled: config.historyArchiveEnabled };
@@ -79,10 +82,19 @@ export class AcpProxy {
     const prompt = this.prompts.get(id);
     if (!prompt) return;
     this.prompts.delete(id);
-    if (this.current.get(prompt.sessionId) === id) this.current.delete(prompt.sessionId);
+    if (this.current.get(prompt.sessionId) === id) {
+      // A steer can finish before its parent. Scan the bounded map in insertion order only on completion.
+      let previous: RpcId | undefined;
+      for (const [key, active] of this.prompts) if (active.sessionId === prompt.sessionId) previous = key;
+      if (previous === undefined) this.current.delete(prompt.sessionId);
+      else this.current.set(prompt.sessionId, previous);
+    }
     try { recordSkillUsage(this.brain, { skills: [...prompt.usedSkills], channel: "acp", hadFailure: partial || prompt.hadToolFailure }); }
     catch { /* Never interfere with protocol forwarding. */ }
     if (this.config.historyArchiveEnabled && prompt.text.trim()) this.archive(prompt.sessionId, prompt.cwd, "assistant", prompt.text, partial ? "partial" : "message");
+  }
+  private finishSessionPrompts(sessionId: string): void {
+    for (const [id, prompt] of this.prompts) if (prompt.sessionId === sessionId) this.finish(id, true);
   }
   // The stdio pump defers commit until write+drain succeed; pure interception callers
   // treat the returned frame as forwarded. No per-request snapshot queue is retained.
@@ -109,8 +121,9 @@ export class AcpProxy {
     if (!sessionKey(sessionId)) return frame;
     if (message.method === "session/close") {
       this.sessions.delete(sessionId);
+      this.promptCommands?.delete(sessionId);
       for (const [key, pending] of this.pending) if (pending.sessionId === sessionId) this.pending.delete(key);
-      for (const [key, prompt] of this.prompts) if (prompt.sessionId === sessionId) this.finish(key, true);
+      this.finishSessionPrompts(sessionId);
       return frame;
     }
     if (message.method !== "session/prompt" || !rpcId(id)) return frame;
@@ -121,9 +134,22 @@ export class AcpProxy {
       typeof block.type === "string" && (block.type !== "text" || typeof block.text === "string")))) return frame;
     const text = typeof content === "string" ? content : content.filter(b => b.type === "text").map(b => b.text).join("\n");
     if (text.trim().startsWith("/") || (!this.generic && text.trim().startsWith("[System Auto-Recovery]"))) return frame;
+    // Only the first text block can carry a host history prefix. Archive the unmodified content.
+    const commands = this.promptCommands;
+    const first = Array.isArray(content) ? content.findIndex(block => block.type === "text") : -1;
+    const firstText = first < 0 ? undefined : content[first];
+    let prompt = content;
+    if (commands && typeof content === "string") prompt = commands.sanitizeChatHistory(sessionId, content);
+    else if (commands && firstText && Array.isArray(content)) {
+      const sanitized = commands.sanitizeChatHistory(sessionId, firstText.text);
+      if (sanitized !== firstText.text) {
+        const blocks = content.slice();
+        blocks[first] = { ...firstText, text: sanitized };
+        prompt = blocks;
+      }
+    }
     const rawUserText = typeof content === "string" ? content : content.map(b =>
       b.type === "text" ? b.text : b.type === "image" ? "[image]" : "[attachment]").join("\n");
-    let forwarded = frame;
     const previousSkills = session.skillSnapshot;
     let currentSkills: SkillSnapshot | undefined;
     let instructionText: string | undefined;
@@ -143,10 +169,13 @@ export class AcpProxy {
       if (previousSkills && currentSkills) instructionText = formatSkillDeltaNotice(previousSkills, currentSkills);
     }
     if (instructionText) {
-      const firstText = Array.isArray(content) && content.find(block => block.type === "text");
-      const prompt = firstText && ("annotations" in firstText || "_meta" in firstText)
-        ? [{ type: "text", text: instructionText }, ...content]
-        : applySessionInstructions(content as string | PromptContentBlock[], instructionText);
+      instructionText = commands?.sanitize(sessionId, instructionText) ?? instructionText;
+      prompt = firstText && ("annotations" in firstText || "_meta" in firstText)
+        ? [{ type: "text", text: instructionText }, ...prompt]
+        : applySessionInstructions(prompt as string | PromptContentBlock[], instructionText);
+    }
+    let forwarded = frame;
+    if (prompt !== content) {
       forwarded = JSON.stringify({ ...message, params: { ...params, prompt } }) + (frame.endsWith("\r\n") ? "\r\n" : frame.endsWith("\n") ? "\n" : "");
       if (Buffer.byteLength(forwarded) > MAX_FRAME_BYTES) throw new Error("frame_too_large");
     }
@@ -167,10 +196,16 @@ export class AcpProxy {
     if (message?.jsonrpc !== "2.0") return frame;
     const params = object(message.params);
     if (message.method === "session/update" && sessionKey(params?.sessionId)) {
-      // Replayed chunks carry only a session ID, even if a previous turn is still in flight.
-      if (this.pending.size) for (const pending of this.pending.values())
-        if (pending.restore && pending.sessionId === params.sessionId) return frame;
-      const id = this.current.get(params.sessionId), update = object(params.update), content = object(update?.content);
+      const update = object(params.update);
+      // A failed restore must leave the live command table intact. Stage only bounded names, never replay payloads.
+      const advertisement = this.promptCommands && update?.sessionUpdate === "available_commands_update" ? update.availableCommands : undefined;
+      if (this.pending.size) for (const pending of this.pending.values()) {
+        if (!pending.restore || pending.sessionId !== params.sessionId) continue;
+        if (Array.isArray(advertisement)) pending.commands = new PromptCommandSnapshot(advertisement);
+        return frame;
+      }
+      if (advertisement !== undefined) this.promptCommands?.observe(params.sessionId, advertisement);
+      const id = this.current.get(params.sessionId), content = object(update?.content);
       const prompt = id === undefined ? undefined : this.prompts.get(id);
       if (prompt && update && (this.generic || !isRelayedToolUpdate(update)) && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")) {
         for (const name of extractSkillNamesFromToolUpdate(this.config.defaultCwd, update, this.config.allowedCwdRoots, this.config.knowledgeRoot,
@@ -193,8 +228,8 @@ export class AcpProxy {
         const sessionId = pending.restore ? pending.sessionId : result?.sessionId;
         if (!("error" in message) && result && sessionKey(sessionId)) {
           if (pending.restore) {
-            const previous = this.current.get(sessionId);
-            if (previous !== undefined) this.finish(previous, true);
+            this.finishSessionPrompts(sessionId);
+            if (pending.commands) this.promptCommands?.observe(sessionId, pending.commands);
           }
           boundedSet(this.sessions, sessionId, { cwd: pending.cwd, instructionsPending: !pending.restore,
             skillSnapshot: pending.restore ? snapshotBotSkills(this.brain) : undefined });

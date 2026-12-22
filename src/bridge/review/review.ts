@@ -32,7 +32,8 @@ export interface ReviewServiceOptions extends MemoryOptions {
   /** Automatic runs default to 3. Set explicitly to manage manual retries too. */
   maxFailureAttempts?: number;
 }
-export type RunPrompt = (prompt: string, signal: AbortSignal) => Promise<string>;
+/** referenceStart is the string offset of quoted JSON, not a byte count or part of the review rules. */
+export type RunPrompt = (prompt: string, signal: AbortSignal, referenceStart?: number) => Promise<string>;
 const error = (error: string): ReviewResult => ({ kind: "error", error });
 const failed = (e: unknown) => error(e instanceof LockError && e.reason === "occupied" ? "busy" : "state_invalid");
 // On the first write after upgrade, retain the last interactive timestamp and still-live
@@ -260,7 +261,7 @@ export class ReviewService {
         const entries = this.options.includeExpired === false ? undefined : expired.map(e => e.oldText);
         const build = (rows: QueryMessage[]) => promptFor(rows, core.text, today, topics, entries, maxProposals, this.options.extraRules);
         const budget = this.options.maxPromptBytes ?? 128 * 1024;
-        const available = budget - Buffer.byteLength(build([]));
+        const available = budget - Buffer.byteLength(build([]).text);
         if (available <= 0) return error("history_budget"); // Configuration, not an offending window.
         const fit = fitEvents(events, available);
         if (fit === "oversized") return failWindow("history_budget");
@@ -274,7 +275,7 @@ export class ReviewService {
         let raw: string;
         try {
           onProgress?.({ stage: "analyzing", events: events.length, expired: expired.length });
-          raw = await this.runPrompt(prompt, stop);
+          raw = await this.runPrompt(prompt.text, stop, prompt.referenceStart);
         } catch (e) {
           if (signal?.aborted) return error("cancelled");
           if (e instanceof Error && e.message === "review_output_too_large") return failWindow("invalid_response");

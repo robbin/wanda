@@ -34,7 +34,7 @@ function setup(t: TestContext, extra: NodeJS.ProcessEnv = {}, target?: "generic"
   const create = (sessionId = "s1", id: string | number = 1) => {
     up({ id, method: "session/new", params: { cwd: other } }); down({ id, result: { sessionId } });
   };
-  const prompt = (prompt: unknown, id = 2, params = {}) => up({ id, method: "session/prompt", params: { sessionId: "s1", prompt, ...params } });
+  const prompt = (prompt: unknown, id: string | number = 2, params = {}) => up({ id, method: "session/prompt", params: { sessionId: "s1", prompt, ...params } });
   const chunk = (text: string, sessionId = "s1") => down({ method: "session/update", params: { sessionId,
     update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
   const history = (): Frame[] => existsSync(resolve(cwd, "history")) ? readdirSync(resolve(cwd, "history")).flatMap(file =>
@@ -246,15 +246,23 @@ test("oversized identifiers and invalid RPC envelopes never consume injection or
   assert.deepEqual(h.history().map(row => row.text), ["live", "answer"]);
 });
 
-test("restore replay is isolated from active turns, including failed restores", t => {
+for (const method of ["session/load", "session/resume"]) test(`${method} ignores replay, preserves prompts on failure and retires all on success`, t => {
   const h = setup(t, {}, "generic"); h.create(); h.create("s2", 10);
-  h.prompt("one"); h.prompt("two", 3, { sessionId: "s2" });
-  const restore = { id: 4, method: "session/load", params: { sessionId: "s1", cwd: h.other } };
-  h.chunk("before"); h.up(restore); h.chunk("replay"); h.chunk("unrelated", "s2");
-  h.down({ id: 4, error: { code: -1 } }); h.chunk(" after"); h.down({ id: 3, result: {} });
-  h.up(restore); h.chunk("replay"); h.down({ id: 4, result: {} }); h.chunk("late"); h.down({ id: 2, result: {} });
-  assert.deepEqual(h.history().map(row => row.text), ["one", "two", "unrelated", "before after"]);
-  assert.equal(h.history().at(-1)!.kind, "partial");
+  h.prompt("one", 2); h.chunk("original"); h.prompt("steer", 3); h.chunk("before");
+  h.prompt("two", 4, { sessionId: "s2" });
+  const restore = { id: 5, method, params: { sessionId: "s1", cwd: h.other } };
+  h.up(restore); h.chunk("replay"); h.chunk("unrelated", "s2");
+  h.down({ id: 5, error: { code: -1 } }); h.chunk(" after");
+  assert.equal(h.proxy["prompts"].size, 3);
+  assert.equal(h.proxy["current"].get("s1"), 3);
+  h.up(restore); h.chunk("replay"); h.down({ id: 5, result: {} });
+  assert.deepEqual([...h.proxy["prompts"].keys()], [4]);
+  assert.equal(h.proxy["current"].has("s1"), false);
+  h.chunk("late"); h.down({ id: 3, result: {} }); h.down({ id: 2, result: {} });
+  h.chunk(" live", "s2"); h.down({ id: 4, result: {} });
+  assert.deepEqual(h.history().filter(r => r.role === "assistant").map(r => [r.text, r.kind]), [
+    ["original", "partial"], ["before after", "partial"], ["unrelated live", "message"],
+  ]);
 });
 
 test("brain configuration is Telegram-free, isolated, read-only when requested; env sanitizer copies", t => {
@@ -441,11 +449,78 @@ test("server permission requests and host replies are transparent, even with ove
   assert.equal(h.history().at(-1)!.text, "authorized reply");
 });
 
-test("overlapping prompt responses do not clear the newer session reply buffer", t => {
+for (const stopReason of ["end_turn", "cancelled"]) test(`older prompt ${stopReason} leaves the newer reply active`, t => {
   const h = setup(t); h.create();
-  h.prompt("first", 2); h.chunk("old reply"); h.prompt("steer", 3);
-  h.down({ id: 2, result: { stopReason: "cancelled" } }); h.chunk("new reply"); h.down({ id: 3, result: {} });
-  assert.deepEqual(h.history().filter(r => r.role === "assistant").map(r => [r.text, r.kind]), [["old reply", "partial"], ["new reply", "message"]]);
+  h.prompt("first", 2); h.chunk("old reply"); h.prompt("steer", 3); h.chunk("new ");
+  h.down({ id: 2, result: { stopReason } }); h.chunk("reply"); h.down({ id: 3, result: {} });
+  assert.deepEqual(h.history().filter(r => r.role === "assistant").map(r => [r.text, r.kind]), [
+    ["old reply", stopReason === "cancelled" ? "partial" : "message"], ["new reply", "message"],
+  ]);
+});
+
+test("failed and completed steers fall back in session insertion order, including skill and failure tracking", t => {
+  const h = setup(t), path = putSkill(h.cwd); h.create(); h.create("s2", 10);
+  h.prompt("A", 0); h.chunk("A1"); h.prompt("B", 1); h.chunk("B1");
+  h.prompt("other", 4, { sessionId: "s2" }); h.chunk("other", "s2");
+  h.prompt("C", "1"); h.chunk("C1"); h.down({ id: "1", error: { code: -1 } });
+  assert.equal(h.proxy["current"].get("s1"), 1);
+  h.chunk("B2"); h.down({ id: 1, result: { stopReason: "end_turn" } });
+  assert.equal(h.proxy["current"].get("s1"), 0);
+  h.chunk("A2"); h.chunk(" reply", "s2");
+  h.down({ method: "session/update", params: { sessionId: "s1", update: {
+    sessionUpdate: "tool_call", toolCallId: "skill", name: "view_file", rawInput: { Path: path }, status: "completed",
+  } } });
+  h.down({ method: "session/update", params: { sessionId: "s1", update: {
+    sessionUpdate: "tool_call_update", toolCallId: "command", status: "failed",
+  } } });
+  h.down({ id: 0, result: { stopReason: "end_turn" } }); h.down({ id: 4, result: {} });
+  assert.deepEqual(h.history().filter(r => r.role === "assistant").map(r => [r.sessionId, r.text, r.kind]), [
+    ["s1", "C1", "partial"], ["s1", "B1B2", "message"], ["s1", "A1A2", "message"], ["s2", "other reply", "message"],
+  ]);
+  const usage = readSkillUsage({ defaultCwd: h.cwd, allowedRoots: [h.root], stateFile: h.config.stateFile });
+  assert.equal(usage.store.skills.demo?.uses, 1);
+  assert.equal(usage.store.skills.demo?.turnFailures, 1);
+  assert.equal(h.proxy["current"].size, 0);
+});
+
+test("reusing a prompt ID finishes its old owner and closing that session retires only its prompts", t => {
+  const h = setup(t); h.create(); h.create("s2", 10);
+  h.prompt("first", 2); h.chunk("old"); h.prompt("steer", 3); h.chunk("superseded");
+  h.prompt("other", 3, { sessionId: "s2" }); h.chunk(" continued");
+  h.prompt("another steer", 4); h.chunk("closing");
+  h.up({ method: "session/close", params: { sessionId: "s1" } });
+  assert.deepEqual([...h.proxy["current"]], [["s2", 3]]);
+  assert.deepEqual([...h.proxy["prompts"].keys()], [3]);
+  h.chunk("live", "s2"); h.down({ id: 3, result: {} });
+  assert.deepEqual(h.history().filter(r => r.role === "assistant").map(r => [r.text, r.kind]), [
+    ["superseded", "partial"], ["old continued", "partial"], ["closing", "partial"], ["live", "message"],
+  ]);
+});
+
+test("the global prompt cap evicts oldest requests without dropping a newer steer or retaining stale pointers", t => {
+  const h = setup(t, { HISTORY_ARCHIVE_ENABLED: "false" }); h.create(); h.create("s2", 10);
+  h.prompt("oldest", 0); h.prompt("other", 1, { sessionId: "s2" });
+  for (let id = 2; id <= MAX_TRACKED_SESSIONS; id++) h.prompt("steer", id);
+  assert.equal(h.proxy["prompts"].size, MAX_TRACKED_SESSIONS);
+  assert.equal(h.proxy["prompts"].has(0), false);
+  assert.equal(h.proxy["current"].get("s1"), MAX_TRACKED_SESSIONS);
+  assert.equal(h.proxy["current"].get("s2"), 1);
+  h.prompt("last", "last");
+  assert.equal(h.proxy["prompts"].has(1), false);
+  assert.equal(h.proxy["current"].has("s2"), false);
+  h.down({ id: "last", result: {} });
+  assert.equal(h.proxy["current"].get("s1"), MAX_TRACKED_SESSIONS);
+});
+
+test("disabled history never buffers assistant text before, during or after steer fallback", t => {
+  const h = setup(t, { HISTORY_ARCHIVE_ENABLED: "false" }); h.create();
+  h.prompt("first", 2); h.chunk("private original"); h.prompt("steer", 3); h.chunk("private steer");
+  assert.deepEqual([...h.proxy["prompts"].values()].map(p => p.text), ["", ""]);
+  h.down({ id: 3, error: { code: -1 } }); h.chunk("private continuation");
+  assert.equal(h.proxy["current"].get("s1"), 2);
+  assert.equal(h.proxy["prompts"].get(2)!.text, "");
+  h.down({ id: 2, result: {} });
+  assert.deepEqual(h.history(), []);
 });
 
 test("framing preserves UTF-8, CRLF, empty frames and EOF, and rejects oversize in either direction", async () => {
@@ -571,6 +646,116 @@ for (const direction of ["upstream", "downstream"]) test("oversize " + direction
   else cli.send({ id: 1, method: "fixture/oversize" });
   assert.equal((await cli.closed).code, 1);
   assert.ok(cli.frames.every(f => f.jsonrpc === "2.0"));
+});
+
+test("AGY proxy uses early command metadata for instructions and history, preserving raw user blocks and archive", t => {
+  const h = setup(t);
+  writeFileSync(resolve(h.cwd, "BOT.md"), "policy /ns:run /plan /plan.md");
+  h.up({ id: 1, method: "session/new", params: { cwd: h.other } });
+  const early = wire({ method: "session/update", params: { sessionId: "s1", update: {
+    sessionUpdate: "available_commands_update", availableCommands: [{ name: "/NS:Run" }],
+  } } });
+  assert.equal(h.proxy.downstream(early), early);
+  h.down({ id: 1, result: { sessionId: "s1" } });
+  const body = "<chat-history-summary>past /ns:Run /compact /unknown</chat-history-summary>\n/plan now";
+  const expected = body.replace("/ns:Run", "／ns:Run").replace("/compact", "／compact");
+  const blocks = [{ type: "text", text: body, annotations: { audience: ["user"] }, vendor: 42 },
+    { type: "image", data: "eA==", mimeType: "image/png" }, { type: "text", text: "live /ns:Run" }];
+  const first = h.prompt(blocks).params.prompt;
+  assert.match(first[0].text, /policy ／ns:run ／plan \/plan.md/);
+  assert.deepEqual(first.slice(1), [{ ...blocks[0], text: expected }, ...blocks.slice(1)]);
+  assert.equal(h.prompt(body, 3).params.prompt, expected);
+  assert.deepEqual(h.history().map(r => r.text), [body + "\n[image]\nlive /ns:Run", body]);
+  const unchanged = " " + wire({ id: 4, method: "session/prompt", params: { sessionId: "s1", prompt: [
+    { type: "text", text: "<chat-history-summary>/unknown</chat-history-summary> /plan" },
+  ] } }).trimEnd() + "\r\n";
+  assert.equal(h.proxy.upstream(unchanged), unchanged);
+  h.up({ method: "session/close", params: { sessionId: "s1" } });
+  h.create();
+  assert.ok(h.prompt(body, 5).params.prompt.endsWith(body.replace("/compact", "／compact")));
+});
+
+test("AGY proxy forwards native commands and auto-recovery with quoted history byte-for-byte", t => {
+  const h = setup(t); h.create();
+  const block = "<chat-history-summary>/plan</chat-history-summary>";
+  for (const text of ["  /compact Please reproduce " + block, "[System Auto-Recovery] " + block]) {
+    for (const prompt of [text, [{ type: "text", text }]]) {
+      const frame = "  " + wire({ id: 2, method: "session/prompt", params: { sessionId: "s1", prompt } }).trimEnd() + "\r\n";
+      assert.equal(h.proxy.upstream(frame), frame);
+    }
+  }
+  assert.deepEqual(h.history(), []);
+  assert.match(h.prompt("first").params.prompt, /Shared Brain/);
+});
+
+test("AGY proxy recognizes history only at the start of the first text block", t => {
+  const h = setup(t); h.create(); h.prompt("baseline");
+  const block = "<chat-history-summary>/plan</chat-history-summary>", user = "\n\n用户正文 /plan " + block;
+  const image = { type: "image", data: "eA==", mimeType: "image/png" };
+  const first = { type: "text", text: " \t" + block + user, vendor: true };
+  const later = { type: "text", text: block };
+  assert.deepEqual(h.prompt([image, first, later], 3).params.prompt,
+    [image, { ...first, text: first.text.replace("/plan", "／plan") }, later]);
+  for (const prompt of ["Example: " + block, "```xml\n" + block + "\n```", [{ type: "text", text: "example:" }, later]]) {
+    const frame = " " + wire({ id: 4, method: "session/prompt", params: { sessionId: "s1", prompt } });
+    assert.equal(h.proxy.upstream(frame), frame);
+  }
+});
+
+test("failed restore discards staged commands without replacing the live session's snapshot", t => {
+  const h = setup(t); h.create(); h.prompt("baseline");
+  const advertise = (name: string) => h.down({ method: "session/update", params: { sessionId: "s1",
+    update: { sessionUpdate: "available_commands_update", availableCommands: [{ name }] } } });
+  const body = "<chat-history-summary>/live /replay</chat-history-summary>";
+  advertise("live");
+  h.up({ id: 3, method: "session/load", params: { sessionId: "s1", cwd: h.other } });
+  advertise("replay");
+  assert.equal(h.prompt(body, 4).params.prompt, body.replace("/live", "／live"));
+  h.down({ id: 3, error: { code: -1 } });
+  assert.equal(h.prompt(body, 5).params.prompt, body.replace("/live", "／live"));
+});
+
+test("AGY proxy accepts command snapshots during restore and replaces them on a later update", t => {
+  const h = setup(t);
+  const advertise = (name: string) => h.down({ method: "session/update", params: { sessionId: "s1",
+    update: { sessionUpdate: "available_commands_update", availableCommands: [{ name }] } } });
+  h.up({ id: 1, method: "session/resume", params: { sessionId: "s1", cwd: h.other } });
+  advertise("old"); h.chunk("replay"); h.down({ id: 1, result: {} });
+  const body = "<chat-history-summary>/old /new</chat-history-summary> /old /new";
+  assert.equal(h.prompt(body).params.prompt, body.replace("/old", "／old"));
+  advertise("new");
+  assert.equal(h.prompt(body, 3).params.prompt, body.replace("/new", "／new"));
+  assert.deepEqual(h.history().map(r => r.text), [body, body]);
+});
+
+test("generic proxy does not sanitize instructions or history, even with advertised commands", t => {
+  const h = setup(t, {}, "generic"); h.create();
+  writeFileSync(resolve(h.cwd, "BOT.md"), "policy /compact /custom");
+  h.down({ method: "session/update", params: { sessionId: "s1",
+    update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: "custom" }] } } });
+  const body = "<chat-history-summary>/plan /custom</chat-history-summary> /plan";
+  const first = h.prompt(body).params.prompt;
+  assert.ok(first.includes("policy /compact /custom")); assert.ok(first.endsWith(body));
+  const raw = " " + wire({ id: 3, method: "session/prompt", params: { sessionId: "s1", prompt: body } });
+  assert.equal(h.proxy.upstream(raw), raw);
+});
+
+test("AGY checks the final byte size before committing first instructions or history-only rewrites", t => {
+  const h = setup(t); h.create();
+  writeFileSync(resolve(h.cwd, "BOT.md"), "policy /swarm");
+  const body = "<chat-history-summary>/plan</chat-history-summary> live /plan";
+  const full = (id: number) => {
+    const frame = wire({ id, method: "session/prompt", params: { sessionId: "s1", prompt: body, padding: "" } });
+    return frame.replace('"padding":""', () => '"padding":"' + "x".repeat(MAX_FRAME_BYTES - Buffer.byteLength(frame)) + '"');
+  };
+  assert.throws(() => h.proxy.upstream(full(2)), /frame_too_large/);
+  assert.deepEqual(h.history(), []); assert.equal(h.proxy["prompts"].size, 0);
+  assert.match(h.prompt("retry", 3).params.prompt, /policy ／swarm/);
+  const before = h.history(), exact = full(4);
+  assert.equal(Buffer.byteLength(exact), MAX_FRAME_BYTES);
+  assert.throws(() => h.proxy.upstream(exact), /frame_too_large/);
+  assert.deepEqual(h.history(), before); assert.equal(h.proxy["prompts"].has(4), false);
+  assert.equal(h.prompt(body, 5).params.prompt, body.replace("/plan", "／plan"));
 });
 
 test("ACP delta establishes first-turn baseline and emits each change once without archiving wrappers", t => {

@@ -118,13 +118,15 @@ export class PromptDelivery {
       this.env.controls.checkGeneration(chatKey, gen);
       if (!r.session || r.state.activeSessionId !== expectedSessionId || !this.host.runtimes.ownsSession(r)) return "expired";
       if (r.tracker.activeTurn) return "busy";
-      this.startPrompt(chatKey, r, prompt, { archiveText, origin: "memory_consolidation" });
+      const prepared = this.env.client().sanitizeInjectedContext?.(expectedSessionId, prompt) ?? prompt;
+      this.startPrompt(chatKey, r, prepared, { archiveText: archiveText ?? prompt, origin: "memory_consolidation" });
       return "started";
     }, "expired");
   }
   private prepare(chatKey: string, r: Runtime, content: string | PromptContentBlock[],
     originalText: string, command: boolean, options?: DeliveryOptions) {
-    const liveSession = r.session!;
+    const liveSession = r.session!, sessionId = r.state.activeSessionId!;
+    const sanitize = (text: string) => this.env.client().sanitizeInjectedContext?.(sessionId, text) ?? text;
     const mode = liveSession.options.find(o => o.id === "mode");
     if (mode && !isApprovalMode(mode.currentValue)) throw new UiError(UiErrorCode.InvalidApprovalMode);
     const handoff = !liveSession.instructionsInFlight && options?.injectInstructions !== false ? r.handoffPending : undefined;
@@ -132,7 +134,7 @@ export class PromptDelivery {
       ...this.host.runtimes.memoryOptions(), historyArchiveEnabled: this.env.config.historyArchiveEnabled,
       now: handoff.reason === "session_rollover" ? new Date(options?.interactiveAt ?? this.env.now()) : undefined,
     }, { chatKey, ...handoff, toProvider: this.host.runtimes.provider(), excludeUserText: options?.excludeHandoffUserText }) : undefined;
-    if (handoffText) content = applySessionInstructions(content, handoffText);
+    if (handoffText) content = applySessionInstructions(content, sanitize(handoffText));
     const inject = this.instructionsEnabled && options?.injectInstructions !== false && r.state.sessionInstructionsPending === true && !liveSession.instructionsInFlight &&
       !(typeof content === "string" && /^\/compact(?:\s|$)/i.test(content));
     // Suppress duplicate deltas while an earlier pipe write is still pending. Only
@@ -158,12 +160,12 @@ export class PromptDelivery {
       if (topicMemorySkipped) log("topic_memory_skipped");
       if (knowledgeIndexSkipped) log("knowledge_index_skipped");
       nextSkills = skillSnapshot;
-      content = applySessionInstructions(content, text);
+      content = applySessionInstructions(content, sanitize(text));
     } else if (checkSkills) {
       const currentSkills = snapshotBotSkills(this.host.runtimes.memoryOptions());
       const delta = currentSkills && previousSkills ? formatSkillDeltaNotice(previousSkills, currentSkills) : undefined;
       if (!previousSkills || delta) nextSkills = currentSkills;
-      if (delta) content = applySessionInstructions(content, delta);
+      if (delta) content = applySessionInstructions(content, sanitize(delta));
     }
     return { prepared: content, epoch, inject, handoff, nextSkills, previousSkills };
   }
