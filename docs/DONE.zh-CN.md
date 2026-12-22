@@ -270,3 +270,7 @@
   - [x] 将 `src/backend/agy/usage.ts` 中 `bucketSchema.window` 改为可选并统一脱敏截断清洗，`src/telegram/usage.ts` 按 `window -> name -> id -> notProvided` 顺序回退展示且保留未统计桶与旧格式 Gemini 周限额识别；扩展 `BackgroundTasks`（`src/backend/agy/background-tasks.ts`）为 `swarm(action: "add")` 与 `swarm_wait` 建立单轮异步保护，并将 `mcp`、`call_mcp_tool`、`read_board`、`post_message` 身份写入有界缓存以防止后续无名稀疏帧误建后台保护。
   - [x] 修复 `AcpProxy`（`src/acp-proxy/proxy.ts`）在并发 wire steer 请求早于前序请求失败/结束时，从有界 `prompts` 自动回退同会话最新活跃归档指针，并在 `session/load` / `session/resume` 成功时结束该会话全部历史遗留请求、失败时保留原状态。
   - [x] 在 `AgentBackend` 新增可选 `sanitizeInjectedContext`（`src/backend/types.ts`）与线性时间 `PromptCommandRegistry`（`src/backend/agy/prompt-sanitize.ts`，接入 `AgyBackend`、`PromptDelivery`、`IsolatedRunner`、`reviewPrompt` 与 AGY 模式 `AcpProxy`），仅对 Wanda 注入上下文与前缀 `<chat-history-summary>` 中和已知独立斜杠命令（文本用全角 `／`，Review JSON 用 `\u002f` 保证 `patch`/`remove` 的 `oldText` 精确往返），保持用户正文、真实斜杠命令、归档、重试快照与 `--exec` 通用代理原样不变，并在恢复期间暂存有界命令快照（3,963/3,963 项测试全绿）。
+- [x] 开源可移植性与本地安全加固（v3.2.1）
+  - [x] 清理 Skill Manager v8 和 Paseo 示例中的个人路径，AGY 冒烟检查改用版本清单；知识库检索支持 `RG_BINARY`，未指定收件箱时先探测 `Inbox`，再探测 `Notes/Inbox`。
+  - [x] macOS 日志仅读取末尾最多 512 KiB，超过 20 MiB 时由 doctor 只读告警。由统一敏感路径规则生成 `SENSITIVE_PATH_GLOBS`，补齐历史、诊断、显示和捕获检查中的凭证识别与脱敏规则。
+  - [x] 关闭空白 Issue，将安全报告引导至 GitHub 私密通报入口，并通过独立锁文件升级 Paseo 插件开发依赖。

@@ -130,20 +130,20 @@
           <article class="cl-entry" id="v3.2.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
-                <a class="cl-ver" href="#v3.2.0"><span class="cl-hash">#</span>v3.2.0</a>
+                <a class="cl-ver" href="#v3.2.0"><span class="cl-hash">#</span>v3.2.0 – v3.2.1</a>
                 <span class="cl-badge cl-badge-latest">最新</span>
               </div>
               <time class="cl-date" datetime="2026-12-22">2026 年 12 月 22 日</time>
-              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v3.2.0" target="_blank" rel="noopener">GitHub Releases ↗</a>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v3.2.1" target="_blank" rel="noopener">GitHub Releases ↗</a>
             </div>
             <div class="cl-body">
               <h2>AGY ACP 加固与注入上下文安全中和</h2>
               <p class="cl-summary">跟进新版 Antigravity CLI 协议变化，全面加固配额解析、Swarm 协作保护、中途插话归档与注入上下文安全性。</p>
               <ul class="cl-highlights">
-                <li><span class="cl-item-title">兼容无 <code>window</code> 模型级配额桶：</span><code>/usage</code> 与 Gemini 周限额探测现已兼容官方新增的无周期字段模型桶，自动回退展示脱敏后的模型名称，不再因单个新桶导致整包解析失败。</li>
-                <li><span class="cl-item-title">Swarm 协作后台保护：</span>SSE 静默恢复现可识别 <code>swarm(action: "add")</code> 与 <code>swarm_wait</code> 异步轮次，避免协作等待期间被误中断，并排除 <code>read_board</code>、<code>post_message</code> 与 MCP 工具引起的误判。</li>
-                <li><span class="cl-item-title">注入上下文斜杠命令中和：</span>针对 AGY 仅对 Wanda 注入的系统指令、记忆、交接上下文、旁路/定时引用、记忆复盘 JSON 与前缀历史摘要中和已知独立斜杠命令，用户正文、真实斜杠命令与复盘精确匹配均保持原样。</li>
-                <li><span class="cl-item-title"><code>acp-proxy</code> 并发插话归档回退：</span>并发 wire steer 请求先结束或失败时，自动回退归档指针到仍在运行的前序请求；会话恢复成功时清理全部遗留请求，并仅在恢复成功后提交新命令表。</li>
+                <li><span class="cl-item-title">配额与 Swarm 支持：</span><code>/usage</code> 和 Gemini 周配额检查兼容没有周期字段的模型。Swarm 任务运行期间不再误触发停滞恢复。</li>
+                <li><span class="cl-item-title">AGY 上下文与归档：</span>Wanda 中和注入上下文中的斜杠命令，保留用户原始提示词。<code>acp-proxy</code> 在并发插话或恢复会话时将记录归入正确的请求。</li>
+                <li><span class="cl-item-title">知识库检索与收集（v3.2.1）：</span>可通过 <code>RG_BINARY</code> 指定非标准位置的 ripgrep。未配置收件箱时，先查找 <code>Inbox</code>，再查找 <code>Notes/Inbox</code>。</li>
+                <li><span class="cl-item-title">日志大小与隐私保护（v3.2.1）：</span>在 macOS 上，<code>wanda logs</code> 最多读取日志末尾 512 KiB，超过 20 MiB 时 <code>wanda doctor</code> 会提醒清理。检索会跳过更多敏感文件，脱敏规则覆盖更多凭证格式。</li>
               </ul>
             </div>
           </article>
