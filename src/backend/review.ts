@@ -149,7 +149,7 @@ export function reviewPrompt(config: Partial<BrainConfig>, env: NodeJS.ProcessEn
     codexBinary, codexModel, codexEffort };
   const settings = { piModelsFile, piDisableRetries, isolatedPiAgentDir, thinking, effort,
     extraEnv: extraEnv === undefined ? undefined : credentials(extraEnv) };
-  return async (prompt: string, signal: AbortSignal) => {
+  return async (prompt: string, signal: AbortSignal, referenceStart?: number) => {
     signal.throwIfAborted();
     if (Buffer.byteLength(prompt) > 128 * 1024) throw new Error("review_input_too_large");
     const temp = mkdtempSync(resolve(tmpdir(), "wanda-review-"));
@@ -185,6 +185,11 @@ export function reviewPrompt(config: Partial<BrainConfig>, env: NodeJS.ProcessEn
           !(await backend.setConfigOption(id, "mode", "plan", { signal: stop })).some(o => o.id === "mode" && o.currentValue === "plan")))
           throw new Error("plan_required");
         stop.throwIfAborted();
+        if (referenceStart !== undefined && backend.sanitizeInjectedContext) {
+          prompt = prompt.slice(0, referenceStart) + backend.sanitizeInjectedContext(id, prompt.slice(referenceStart));
+          // The raw window is capped at 128 KiB. Each /name is at least two bytes and grows by two.
+          if (Buffer.byteLength(prompt) > 256 * 1024) throw new Error("review_input_too_large");
+        }
         const result = await backend.prompt(id, prompt, { signal: stop }).promise;
         stop.throwIfAborted();
         if (result.stopReason !== "end_turn" || result.interrupted) throw new Error("review_interrupted");

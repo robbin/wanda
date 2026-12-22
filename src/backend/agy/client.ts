@@ -6,6 +6,7 @@ import { BackendEvents, RpcChannel } from "../rpc-channel.js";
 import { readWandaVersion } from "../../version.js";
 import { z } from "zod";
 import { AgySessions } from "./sessions.js";
+import { PromptCommandRegistry } from "./prompt-sanitize.js";
 import type { RecoveryOptions } from "./recovery.js";
 import { normalizeSessionCwds } from "./session-cwd.js";
 import { buildBrainMcp, type BrainMcpOptions, type StdioMcpServer } from "../brain-mcp.js";
@@ -44,6 +45,7 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
   readonly sessions: AgySessions;
   hasBackgroundWork: AgySessions["hasBackgroundWork"];
   trackAcpPermission: AgySessions["trackAcpPermission"];
+  private readonly promptCommands = new PromptCommandRegistry();
   private modes = new Map<string, string>();
   private repairing = new Set<string>();
   constructor(private createTransport: () => OwnedTransport, private startupTimeoutMs = 90000, createApi?: () => AgentBackend,
@@ -100,6 +102,8 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
     try {
       if (frame.method === "session/update") {
         const params = z.object({ sessionId: z.string(), update: updateSchema }).parse(frame.params);
+        if (params.update.sessionUpdate === "available_commands_update")
+          this.promptCommands.observe(params.sessionId, params.update.availableCommands);
         if (params.update.sessionUpdate === "config_option_update" && params.update.configOptions) {
           const id = params.sessionId;
           params.update.configOptions = this.observeOptions(id, params.update.configOptions);
@@ -170,7 +174,11 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
       throw new Error("session_mismatch");
     return this.adopt(sessionSchema.parse({ ...(typeof result === "object" && result ? result : {}), sessionId }));
   }
-  async closeSession(sessionId: string, options?: AcpCallOptions): Promise<void> { this.rpc.withdrawQueued(sessionId); this.sessions.clear(sessionId); this.modes.delete(sessionId); await this.call("session/close", { sessionId }, options); }
+  async closeSession(sessionId: string, options?: AcpCallOptions): Promise<void> {
+    this.rpc.withdrawQueued(sessionId); this.sessions.clear(sessionId); this.modes.delete(sessionId);
+    this.promptCommands.delete(sessionId);
+    await this.call("session/close", { sessionId }, options);
+  }
   async listSessions(cwd?: string): Promise<SessionInfo[]> {
     return normalizeSessionCwds(z.object({ sessions: z.array(sessionInfoSchema) }).parse(await this.call("session/list", { cwd })).sessions);
   }
@@ -179,6 +187,9 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
     const result = z.object({ configOptions: z.array(configOptionSchema) }).parse(
       await this.call("session/set_config_option", { sessionId, configId, value }, options));
     return this.observeOptions(sessionId, result.configOptions);
+  }
+  sanitizeInjectedContext(sessionId: string, text: string): string {
+    return this.promptCommands.sanitize(sessionId, text);
   }
   prompt(...args: Parameters<AgentBackend["prompt"]>) {
     return this.sessions.prompt(this.sendPrompt.bind(this), ...args);
@@ -211,7 +222,7 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
     await this.transport.send({ jsonrpc: "2.0", id: rpcId, result });
   }
   forceReset(reason: string): Promise<void> {
-    this.sessions.clear(); this.modes.clear(); this.repairing.clear();
+    this.sessions.clear(); this.modes.clear(); this.repairing.clear(); this.promptCommands.clear();
     this.rpc.rejectAll("backend_reset");
     const old = this.transport;
     this.transport = undefined;

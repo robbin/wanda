@@ -8,6 +8,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { reviewPrompt, reviewChildEnvironment, reviewSourceEnvironment } from "../src/backend/review.js";
 import type { ReviewPromptOptions } from "../src/core-runtime.js";
 import { temp } from "./fixture-helpers.js";
+import { AgyBackend } from "../src/backend/agy/client.js";
+import { ReviewService } from "../src/bridge/review/review.js";
+import { reviewFixture } from "./review-helpers.js";
 function fixture(t: TestContext, mode: string) {
   const root = mkdtempSync(resolve(tmpdir(), "wanda-review-fixture-")), binary = resolve(root, "agy-" + mode + ".mjs");
   writeFileSync(binary, `#!${process.execPath}\nimport ${JSON.stringify(pathToFileURL(resolve("tests/fixture-review.mjs")).href)};\n`, { mode: 0o700 });
@@ -320,6 +323,34 @@ test("review aborts on failed or uncertain models publication and clears the pri
   for (const call of publish.mock.calls) assert.equal(existsSync(dirname(dirname(String(call.arguments[1])))), false);
   assert.equal(writes.mock.callCount(), 2);
   for (const call of writes.mock.calls) assert.deepEqual(call.arguments[1], Buffer.alloc(2));
+});
+
+test("AGY review sanitizes only the quoted memory and history, not the review rules", async t => {
+  const f = reviewFixture(t), agy = fixture(t, "normal");
+  writeFileSync(resolve(f.brain, "MEMORY.md"), "memory /plan");
+  f.archive([f.row("a", { text: "prior /swarm" })]);
+  const sent = t.mock.method(AgyBackend.prototype, "prompt");
+  const review = new ReviewService({ ...f.options, extraRules: "rule /plan" }, reviewPrompt({ agyBinary: agy.binary }, {}));
+  await review.run();
+  assert.equal(sent.mock.callCount(), 1);
+  const prompt = String(sent.mock.calls[0]!.arguments[1]);
+  assert.match(prompt, /rule \/plan/);
+  assert.match(prompt, /memory ／plan/);
+  assert.match(prompt, /prior ／swarm/);
+});
+
+test("AGY review allows slash expansion at the 128 KiB input limit without accepting larger raw prompts", async t => {
+  const agy = fixture(t, "normal"), run = reviewPrompt({ agyBinary: agy.binary }, {});
+  const sent = t.mock.method(AgyBackend.prototype, "prompt");
+  const limit = 128 * 1024, rules = "Review\n", prefix = rules + '{"memory":"', suffix = ' /plan"}';
+  const prompt = prefix + "x".repeat(limit - Buffer.byteLength(prefix + suffix)) + suffix;
+  assert.equal(Buffer.byteLength(prompt), limit);
+  await run(prompt, AbortSignal.timeout(5000), rules.length);
+  const wire = String(sent.mock.calls[0]!.arguments[1]);
+  assert.equal(Buffer.byteLength(wire), limit + 2);
+  assert.ok(wire.endsWith(' ／plan"}'));
+  await assert.rejects(run(prompt + " ", AbortSignal.timeout(5000), rules.length), /review_input_too_large/);
+  assert.equal(sent.mock.callCount(), 1);
 });
 
 test("Agy requires plan, uses a private sandbox and omits fallback credentials", async t => {

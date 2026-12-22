@@ -648,6 +648,76 @@ for (const direction of ["upstream", "downstream"]) test("oversize " + direction
   assert.ok(cli.frames.every(f => f.jsonrpc === "2.0"));
 });
 
+test("AGY proxy uses early command metadata for instructions and history, preserving raw user blocks and archive", t => {
+  const h = setup(t);
+  writeFileSync(resolve(h.cwd, "BOT.md"), "policy /ns:run /plan /plan.md");
+  h.up({ id: 1, method: "session/new", params: { cwd: h.other } });
+  const early = wire({ method: "session/update", params: { sessionId: "s1", update: {
+    sessionUpdate: "available_commands_update", availableCommands: [{ name: "/NS:Run" }],
+  } } });
+  assert.equal(h.proxy.downstream(early), early);
+  h.down({ id: 1, result: { sessionId: "s1" } });
+  const body = "<chat-history-summary>past /ns:Run /compact /unknown</chat-history-summary>\n/plan now";
+  const expected = body.replace("/ns:Run", "／ns:Run").replace("/compact", "／compact");
+  const blocks = [{ type: "text", text: body, annotations: { audience: ["user"] }, vendor: 42 },
+    { type: "image", data: "eA==", mimeType: "image/png" }, { type: "text", text: "live /ns:Run" }];
+  const first = h.prompt(blocks).params.prompt;
+  assert.match(first[0].text, /policy ／ns:run ／plan \/plan.md/);
+  assert.deepEqual(first.slice(1), [{ ...blocks[0], text: expected }, ...blocks.slice(1)]);
+  assert.equal(h.prompt(body, 3).params.prompt, expected);
+  assert.deepEqual(h.history().map(r => r.text), [body + "\n[image]\nlive /ns:Run", body]);
+  const unchanged = " " + wire({ id: 4, method: "session/prompt", params: { sessionId: "s1", prompt: [
+    { type: "text", text: "<chat-history-summary>/unknown</chat-history-summary> /plan" },
+  ] } }).trimEnd() + "\r\n";
+  assert.equal(h.proxy.upstream(unchanged), unchanged);
+  h.up({ method: "session/close", params: { sessionId: "s1" } });
+  h.create();
+  assert.ok(h.prompt(body, 5).params.prompt.endsWith(body.replace("/compact", "／compact")));
+});
+
+test("AGY proxy accepts command snapshots during restore and replaces them on a later update", t => {
+  const h = setup(t);
+  const advertise = (name: string) => h.down({ method: "session/update", params: { sessionId: "s1",
+    update: { sessionUpdate: "available_commands_update", availableCommands: [{ name }] } } });
+  h.up({ id: 1, method: "session/resume", params: { sessionId: "s1", cwd: h.other } });
+  advertise("old"); h.chunk("replay"); h.down({ id: 1, result: {} });
+  const body = "<chat-history-summary>/old /new</chat-history-summary> /old /new";
+  assert.equal(h.prompt(body).params.prompt, body.replace("/old", "／old"));
+  advertise("new");
+  assert.equal(h.prompt(body, 3).params.prompt, body.replace("/new", "／new"));
+  assert.deepEqual(h.history().map(r => r.text), [body, body]);
+});
+
+test("generic proxy does not sanitize instructions or history, even with advertised commands", t => {
+  const h = setup(t, {}, "generic"); h.create();
+  writeFileSync(resolve(h.cwd, "BOT.md"), "policy /compact /custom");
+  h.down({ method: "session/update", params: { sessionId: "s1",
+    update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: "custom" }] } } });
+  const body = "<chat-history-summary>/plan /custom</chat-history-summary> /plan";
+  const first = h.prompt(body).params.prompt;
+  assert.ok(first.includes("policy /compact /custom")); assert.ok(first.endsWith(body));
+  const raw = " " + wire({ id: 3, method: "session/prompt", params: { sessionId: "s1", prompt: body } });
+  assert.equal(h.proxy.upstream(raw), raw);
+});
+
+test("AGY checks the final byte size before committing first instructions or history-only rewrites", t => {
+  const h = setup(t); h.create();
+  writeFileSync(resolve(h.cwd, "BOT.md"), "policy /swarm");
+  const body = "<chat-history-summary>/plan</chat-history-summary> live /plan";
+  const full = (id: number) => {
+    const frame = wire({ id, method: "session/prompt", params: { sessionId: "s1", prompt: body, padding: "" } });
+    return frame.replace('"padding":""', () => '"padding":"' + "x".repeat(MAX_FRAME_BYTES - Buffer.byteLength(frame)) + '"');
+  };
+  assert.throws(() => h.proxy.upstream(full(2)), /frame_too_large/);
+  assert.deepEqual(h.history(), []); assert.equal(h.proxy["prompts"].size, 0);
+  assert.match(h.prompt("retry", 3).params.prompt, /policy ／swarm/);
+  const before = h.history(), exact = full(4);
+  assert.equal(Buffer.byteLength(exact), MAX_FRAME_BYTES);
+  assert.throws(() => h.proxy.upstream(exact), /frame_too_large/);
+  assert.deepEqual(h.history(), before); assert.equal(h.proxy["prompts"].has(4), false);
+  assert.equal(h.prompt(body, 5).params.prompt, body.replace("/plan", "／plan"));
+});
+
 test("ACP delta establishes first-turn baseline and emits each change once without archiving wrappers", t => {
   const h = setup(t), path = putSkill(h.cwd); h.create();
   assert.doesNotMatch(h.prompt("first").params.prompt, /Bot Skills Delta/);

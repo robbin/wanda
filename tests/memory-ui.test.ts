@@ -201,7 +201,7 @@ for (const locale of ["en", "zh"] as const) for (const tier of [1, 2] as const)
     assert.equal(call.payload.text, text(locale, tier === 1 ? "contextWarning1" : "contextWarning2", {
       used: tier === 1 ? "8.0k" : "9.5k", size: "10.0k", percent: tier === 1 ? "80.0" : "95.0",
     }));
-    const expected = memoryConsolidationPrompt(locale, resolve(h.cwd, "MEMORY.md"));
+    const expected = memoryConsolidationPrompt(locale, resolve(h.cwd, "MEMORY.md")).replace("/compact", "／compact");
     await Promise.all([h.callback(data, id, 1, "first", 10), h.callback(data, id, 1, "duplicate", 10)]);
     assert.equal(prompts(h).length, 1);
     assert.ok(JSON.stringify(prompts(h)[0]).includes(JSON.stringify(expected).slice(1, -1)));

@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { parseProxyOptions, ProxyArgumentError } from "./args.js";
 import { executorFailure, isRelayedToolUpdate } from "../backend/agy/quirks.js";
+import { PromptCommandRegistry } from "../backend/agy/prompt-sanitize.js";
 import { attachBrainMcp, buildBrainMcp, type StdioMcpServer } from "../backend/brain-mcp.js";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
@@ -65,8 +66,10 @@ export class AcpProxy {
   private readonly brain;
   private readonly brainMcp?: StdioMcpServer;
   private readonly generic: boolean;
+  private readonly promptCommands?: PromptCommandRegistry;
   constructor(private readonly config: BrainConfig, options?: { target?: "agy" | "generic" }) {
     this.generic = options?.target === "generic";
+    if (!this.generic) this.promptCommands = new PromptCommandRegistry();
     this.brain = { knowledgeRoot: config.knowledgeRoot, knowledgeSkills: config.knowledgeSkills, wandaHome: config.wandaHome,
       sharedContextEnabled: config.sharedContextEnabled, rosterEnabled: config.rosterEnabled, defaultCwd: config.defaultCwd,
       allowedRoots: config.allowedCwdRoots, stateFile: config.stateFile, historyArchiveEnabled: config.historyArchiveEnabled };
@@ -118,6 +121,7 @@ export class AcpProxy {
     if (!sessionKey(sessionId)) return frame;
     if (message.method === "session/close") {
       this.sessions.delete(sessionId);
+      this.promptCommands?.delete(sessionId);
       for (const [key, pending] of this.pending) if (pending.sessionId === sessionId) this.pending.delete(key);
       this.finishSessionPrompts(sessionId);
       return frame;
@@ -129,10 +133,30 @@ export class AcpProxy {
     if (Array.isArray(content) && (!content.length || !content.every(block => object(block) &&
       typeof block.type === "string" && (block.type !== "text" || typeof block.text === "string")))) return frame;
     const text = typeof content === "string" ? content : content.filter(b => b.type === "text").map(b => b.text).join("\n");
-    if (text.trim().startsWith("/") || (!this.generic && text.trim().startsWith("[System Auto-Recovery]"))) return frame;
+    // Keep the original blocks for archiving and rewrite only complete history references on the wire.
+    const commands = this.promptCommands;
+    let prompt = content;
+    if (commands && typeof content === "string") prompt = commands.sanitizeChatHistory(sessionId, content);
+    else if (commands && Array.isArray(content)) {
+      let blocks = content;
+      for (const [i, block] of content.entries()) {
+        if (block.type !== "text") continue;
+        const sanitized = commands.sanitizeChatHistory(sessionId, block.text);
+        if (sanitized === block.text) continue;
+        if (blocks === content) blocks = content.slice();
+        blocks[i] = { ...block, text: sanitized };
+      }
+      prompt = blocks;
+    }
+    const serialize = () => {
+      if (prompt === content) return frame;
+      const next = JSON.stringify({ ...message, params: { ...params, prompt } }) + (frame.endsWith("\r\n") ? "\r\n" : frame.endsWith("\n") ? "\n" : "");
+      if (Buffer.byteLength(next) > MAX_FRAME_BYTES) throw new Error("frame_too_large");
+      return next;
+    };
+    if (text.trim().startsWith("/") || (!this.generic && text.trim().startsWith("[System Auto-Recovery]"))) return serialize();
     const rawUserText = typeof content === "string" ? content : content.map(b =>
       b.type === "text" ? b.text : b.type === "image" ? "[image]" : "[attachment]").join("\n");
-    let forwarded = frame;
     const previousSkills = session.skillSnapshot;
     let currentSkills: SkillSnapshot | undefined;
     let instructionText: string | undefined;
@@ -152,13 +176,13 @@ export class AcpProxy {
       if (previousSkills && currentSkills) instructionText = formatSkillDeltaNotice(previousSkills, currentSkills);
     }
     if (instructionText) {
-      const firstText = Array.isArray(content) && content.find(block => block.type === "text");
-      const prompt = firstText && ("annotations" in firstText || "_meta" in firstText)
-        ? [{ type: "text", text: instructionText }, ...content]
-        : applySessionInstructions(content as string | PromptContentBlock[], instructionText);
-      forwarded = JSON.stringify({ ...message, params: { ...params, prompt } }) + (frame.endsWith("\r\n") ? "\r\n" : frame.endsWith("\n") ? "\n" : "");
-      if (Buffer.byteLength(forwarded) > MAX_FRAME_BYTES) throw new Error("frame_too_large");
+      instructionText = commands?.sanitize(sessionId, instructionText) ?? instructionText;
+      const firstText = Array.isArray(prompt) && prompt.find(block => block.type === "text");
+      prompt = firstText && ("annotations" in firstText || "_meta" in firstText)
+        ? [{ type: "text", text: instructionText }, ...prompt]
+        : applySessionInstructions(prompt as string | PromptContentBlock[], instructionText);
     }
+    const forwarded = serialize();
     onForward(() => {
       if (this.sessions.get(sessionId) !== session) return;
       session.instructionsPending = false;
@@ -176,10 +200,13 @@ export class AcpProxy {
     if (message?.jsonrpc !== "2.0") return frame;
     const params = object(message.params);
     if (message.method === "session/update" && sessionKey(params?.sessionId)) {
+      const update = object(params.update);
+      if (update?.sessionUpdate === "available_commands_update")
+        this.promptCommands?.observe(params.sessionId, update.availableCommands);
       // Replayed chunks carry only a session ID, even if a previous turn is still in flight.
       if (this.pending.size) for (const pending of this.pending.values())
         if (pending.restore && pending.sessionId === params.sessionId) return frame;
-      const id = this.current.get(params.sessionId), update = object(params.update), content = object(update?.content);
+      const id = this.current.get(params.sessionId), content = object(update?.content);
       const prompt = id === undefined ? undefined : this.prompts.get(id);
       if (prompt && update && (this.generic || !isRelayedToolUpdate(update)) && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")) {
         for (const name of extractSkillNamesFromToolUpdate(this.config.defaultCwd, update, this.config.allowedCwdRoots, this.config.knowledgeRoot,
