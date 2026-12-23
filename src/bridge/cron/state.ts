@@ -11,16 +11,16 @@ export const modelSchema = z.strictObject({
 });
 export type CronModel = z.infer<typeof modelSchema>;
 const jobState = z.object({
-  lastRunAt: timestamp.optional(), lastTriggeredSlot: z.string().max(512).optional(), atCompletedValue: timestamp.optional(),
+  lastRunAt: timestamp.optional(), atCompletedValue: timestamp.optional(),
+  lastTriggeredSlot: z.string().max(512).optional(), lastTriggeredZone: z.string().max(128).optional(), lastTriggeredMinute: z.int().optional(),
   lastStatus: z.enum(["ok", "silent", "error", "timeout", "cancelled", "topic_not_found"]).optional(),
   consecutiveFailures: z.int().nonnegative().optional(), lastErrorNotifiedAt: timestamp.optional(),
-  approvedHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 const broadcast = z.strictObject({
   jobId: idSchema, jobName: z.string(), deliveredAt: timestamp, chatKey: z.string(), summary: z.string(),
   messageIds: z.array(z.int().positive()).max(100),
 });
-// Strip obsolete v1 fields on the next write. Old approvals never grant unattended execution.
+// Strip obsolete v1 fields on the next write.
 const schema = z.object({ version: z.literal(1), jobs: z.record(idSchema, jobState),
   modelOverride: modelSchema.optional(), recentBroadcasts: z.array(broadcast).max(30).default([]) });
 export type CronJobState = z.infer<typeof jobState>;

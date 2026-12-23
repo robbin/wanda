@@ -13,7 +13,7 @@ import type { AcpConfigOption, ElicitationResult, PermissionOutcome,
 import { type GroupStopOptions } from "../process-group.js";
 import { type ProcessFingerprint } from "../../core/process-fingerprint.js";
 import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
-import { brainMcpOptions, buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
+import { sessionBrain, brainMcpOptions, buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
 import { buildSandboxedFsMcp } from "../sandboxed-fs-mcp.js";
 import { SANDBOXED_FS_MCP_SERVER_NAME, SANDBOXED_FS_TOOLS } from "../../policy/sandboxed-fs-tools.js";
 import { INTERNAL_POLICY_COMMAND, POLICY_REPORT, piMcpServerAllowed, piPolicyArgs, piToolAllowed, requiresPiProfileIsolation } from "./capabilities.js";
@@ -27,7 +27,7 @@ import { redact } from "../../logger.js";
 import { MAX_FRAME_BYTES, typedJsonl, type TypedFrame } from "../jsonl.js";
 import { captureEmptyPiSession, createPiSessionSeed, ensurePiSessionDirectory, findPiSession, listPiSessions,
   piSessionDirectory, validPiSessionSeed, type PiSession } from "./sessions.js";
-import { BackendRpcError, PI_CAPABILITIES, type AcpCallOptions, type AgentBackend,
+import { BackendRpcError, PI_CAPABILITIES, type AcpCallOptions, type SessionOpenOptions, type AgentBackend,
   type CompactResult, type ModelSelectionInput, type SessionUsageStats, type SteerResult } from "../types.js";
 
 interface Turn {
@@ -119,7 +119,8 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     if (!p?.alive) throw new DeliveryError(false, "backend_unavailable");
     return p;
   }
-  private launch(cwd: string, args: string[], approvalMode: ApprovalMode, isolated: boolean, sessionId?: string): ProcessSession {
+  private launch(cwd: string, args: string[], approvalMode: ApprovalMode, options: SessionOpenOptions, sessionId?: string): ProcessSession {
+    const isolated = !!options.ephemeral && !options.interactive;
     if (this.disposed) throw new Error("client_disposed");
     if (this.processes.size >= (this.options.maxSessions ?? 32)) throw new Error("pi_pool_full");
     const env = buildBackendChildEnv(this.options.env, this.options.runtimeRouting);
@@ -132,9 +133,11 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     delete env.WANDA_PI_CAPABILITY_POLICY; delete env.WANDA_PI_SANDBOXED_FS_MCP; delete env.WANDA_FS_POLICY;
     const policy = this.capabilityPolicy;
     if (policy && this.options.noTools) throw new Error("pi_capability_policy_mismatch");
-    const brain = !this.options.noTools && this.brain && mcpServerAllowed(policy, "wanda-brain") && buildBrainMcp(this.brain);
+    const mount = sessionBrain(this.brain, options, "pi");
+    const brain = !this.options.noTools && mount && mcpServerAllowed(policy, "wanda-brain") && buildBrainMcp(mount);
     const wantsFs = !this.options.noTools && policy?.filesystem && mcpServerAllowed(policy, SANDBOXED_FS_MCP_SERVER_NAME);
-    const fs = wantsFs && buildSandboxedFsMcp(policy.filesystem!, { stateFile: this.options.stateFile, defaultCwd: cwd });
+    const fs = wantsFs && buildSandboxedFsMcp(policy.filesystem!, { stateFile: this.options.stateFile, defaultCwd: cwd,
+      scheduleRoot: isolated ? mount?.defaultCwd ?? cwd : undefined });
     if (wantsFs && !fs && policy.failClosed) throw new Error("pi_filesystem_unavailable");
     const servers: string[] = [];
     for (const server of [brain, fs]) {
@@ -322,16 +325,16 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     const p = this.get(sessionId);
     return resolveModelSelection(p.state?.model, p.models, input);
   }
-  async newSession(cwd: string, options?: AcpCallOptions & { ephemeral?: boolean; approvalMode?: string; interactive?: boolean }) {
+  async newSession(cwd: string, options?: SessionOpenOptions) {
     return this.open(cwd, undefined, options);
   }
-  async resumeSession(sessionId: string, cwd: string) {
+  async resumeSession(sessionId: string, cwd: string, options?: SessionOpenOptions) {
     if (this.sessions.has(sessionId) || this.restoring.has(sessionId)) throw new Error("pi_session_in_use");
     this.restoring.add(sessionId);
     try {
       // A graceful close may still be flushing this same transcript. Never overlap writers.
       await Promise.all([...this.processes].filter(p => p.sessionId === sessionId && p.closing).map(p => p.closing));
-      return await this.open(cwd, sessionId);
+      return await this.open(cwd, sessionId, options);
     } finally { this.restoring.delete(sessionId); }
   }
   private async verifyPolicy(p: ProcessSession, options: AcpCallOptions = {}) {
@@ -379,7 +382,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       }
     }
   }
-  private async open(cwd: string, sessionId?: string, options: AcpCallOptions & { ephemeral?: boolean; approvalMode?: string; interactive?: boolean } = {}) {
+  private async open(cwd: string, sessionId?: string, options: SessionOpenOptions = {}) {
     if (options.signal?.aborted) throw new Error("rpc_aborted");
     await this.ensureConnected();
     const found = sessionId !== undefined ? findPiSession(this.sessionDir, sessionId, cwd) : undefined;
@@ -404,7 +407,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       const sessionFile = found?.file ?? seedFile;
       if (sessionFile) args.push("--session", sessionFile);
       // Ephemeral storage is independent of unattended approval policy: /bg has a human.
-      p = this.launch(cwd, args, mode, options.ephemeral === true && options.interactive !== true, sessionId);
+      p = this.launch(cwd, args, mode, options, sessionId);
       const [state, models, levels, menu] = await Promise.all(
         ["get_state", "get_available_models", "get_available_thinking_levels", "get_commands"]
           .map(type => this.request(p!, type, {}, options).promise));

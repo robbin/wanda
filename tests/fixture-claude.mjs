@@ -66,11 +66,15 @@ for await (const raw of createInterface({ input: process.stdin })) {
     }
     const tools = arg("--tools").split(",").filter(Boolean);
     if (scenario === "review-tools") tools.push("Read");
-    const servers = args.includes("--mcp-config") ? Object.keys(JSON.parse(readFileSync(arg("--mcp-config"), "utf8")).mcpServers) : [];
+    const mounted = args.includes("--mcp-config") ? JSON.parse(readFileSync(arg("--mcp-config"), "utf8")).mcpServers : {};
+    const servers = Object.keys(mounted);
     const denied = args.includes("--disallowedTools") ? arg("--disallowedTools").split(",") : [];
     const mcp_servers = servers.map(name => ({ name: scenario === "wrong" ? "wanda_brain" : name, status: "connected" }));
     for (const server of servers) {
       const names = server === "wanda-fs" ? ["fs_read", "fs_list", "fs_search", "fs_write", "fs_edit"] : ["memory_read"];
+      const cron = mounted[server].env?.WANDA_CRON_TOOLS;
+      if (cron) names.push("cron_list");
+      if (cron === "full") names.push("cron_upsert", "cron_delete");
       for (const name of names) {
         const id = "mcp__" + server + "__" + name;
         if (!denied.includes(id) && !(scenario === "missing-tool" && name === "fs_search")) tools.push(id);
@@ -149,6 +153,14 @@ for await (const raw of createInterface({ input: process.stdin })) {
       ask("mcp__wanda-brain__memory_read", {}, fs);
       ask("WebSearch", { query: "test" }, fs);
       ask("mcp__external__fs_read", { path: "notes" }, { mcp_server: { name: "external", source: "dynamic" } });
+      continue;
+    }
+    if (current === "cron-gates") {
+      const brain = { mcp_server: { name: "wanda-brain", source: "dynamic" } };
+      const target = { id: "daily", expectedVersion: "missing" };
+      ask("mcp__wanda-brain__cron_list", {}, brain);
+      ask("mcp__wanda-brain__cron_upsert", { ...target, enabled: true }, brain);
+      ask("mcp__wanda-brain__cron_delete", target, brain);
       continue;
     }
     if (current === "permissions") {

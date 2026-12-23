@@ -51,6 +51,13 @@ What `wanda/core` provides:
 - Session & backend orchestration: `createSessionClient`, `StateStore`, `SessionManager`, `singleCardOptions`, `turnText` / `rawTurnText`, `encodeChatKey` / `parseChatKey`.
 - Brain assets & file safety: `loadLongTermMemory`, `inspectMemoryHealth`, `listMemoryBackups`, `inspectMemoryBackup`, `queryHistory`, `ReviewService` / `autoReview`, `seedSkillManager`, `knowledgeCapture`, `saveUpload`, `prepareOutboundFile`, `extractOutboundFiles`.
 
+Optional Cron integration:
+
+- `SessionManagerOptions.cronTools` defaults to `"none"`. With Brain MCP enabled, opt in using `cronTools: "readonly"` for `cron_list` or `"full"` to add `cron_upsert` and `cron_delete`. Provide a nonempty `allowedIds: Set<number>` of permitted destinations. For new jobs, supply a trusted `cronDestination: { chatId, threadId? }` if appropriate. Do not derive it from model output or pass channel credentials. `channelInstructions.includeCron` only controls guidance; it grants no access.
+- The shared types are `CronTools`, `CronToolName`, `CronToolOptions` and `CronDestination`. Match `agentBackend` to the runner for correct mode defaults. `cronEnabled` reports whether automatic scheduling is active; it does not grant write access.
+- `wanda/core` exports `CRON_LIST_TOOL`, `CRON_UPSERT_TOOL`, `CRON_DELETE_TOOL` and `runCronTool(options, name, args)`, with `CronHostOptions`, `CronListInput`, `CronUpsertInput`, `CronDeleteInput` and `CronToolResult`. The direct helper uses `allowedRoots` (the session option is `allowedCwdRoots`). It operates on local files, not a live scheduler. Read the file version with `cron_list` and pass it as `expectedVersion` for every write. On `file_changed`, reload and review the change.
+- Hosts calling the helper directly own authorization and confirmation. With `SessionManager`, render the effective job from the approval event and accept only a one-time decision in `default`. Unattended sessions get at most read-only Cron access. Telegram opts in; the Paseo plugin, `acp-proxy` and standalone `wanda mcp` do not. Mounting these tools does not start timers or deliver messages.
+
 What the third-party channel owns:
 
 - Platform transport (receiving/sending messages, formatting, media upload/download).

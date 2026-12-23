@@ -1,7 +1,7 @@
 // Shared with the directly loaded Pi extension. A guardrail, not an OS sandbox.
 import { isPlainObject as isRecord } from "../core/values.js";
 import { DISCOVERY_TOOL_NAMES, SHELL_TOOL_NAMES, type CapabilityTool } from "./capability-policy.js";
-import { BRAIN_TOOLS, isBrainTool, type BrainToolName } from "./brain-tools.js";
+import { BRAIN_TOOLS, confirmInDefault, isBrainTool, type BrainToolName } from "./brain-tools.js";
 import { isSensitivePath } from "./sensitive-paths.js";
 import { DYNAMIC, FAIL_CLOSED_CMD, parseShellSegments, unwrapCommand, type LexedSegment, type ParseBudget } from "./shell-lexer.js";
 
@@ -47,6 +47,11 @@ const protectedWrites = new RegExp([
   /(?:^|\/)(?:MEMORY|BOT)\.md$/,
   /(?:^|\/)\.(?:zshrc|zprofile|zshenv|zlogin|bashrc|bash_profile|bash_login|profile)$/,
 ].map(pattern => pattern.source).join("|"), "i");
+
+// Check before any unattended auto-approval, including native tools and shell redirects.
+export function targetsSchedule(value: unknown): boolean {
+  return typeof value === "string" && /(?:^|[^\w.-])schedules\.json(?:$|[^\w.-])/i.test(value);
+}
 
 export function isSensitiveCredentialPath(value?: string): boolean {
   return !!value && isSensitivePath(value.trim());
@@ -457,6 +462,7 @@ function classifyMcp(call: Record<string, unknown>): ToolPermissionClassificatio
   if (server.toLowerCase() !== "wanda-brain") return ordinary("mcp_tool");
   if (server !== "wanda-brain") return gate("spoofed_brain_server");
   if (!isBrainTool(tool)) return gate("unknown_brain_tool", { category: "tool_approval", subreason: "unknown_tool" });
+  if (confirmInDefault(tool)) return { ...gate("brain_confirm", { category: "tool_approval" }), brainTool: tool };
   const read = BRAIN_TOOLS[tool].readOnly;
   return { ...ordinary(read ? "brain_read" : "brain_write", read), brainTool: tool };
 }
@@ -491,6 +497,21 @@ function acpTargets(call: Record<string, unknown>) {
     }
   }
   return { commands, paths, extraPaths };
+}
+
+// Reuse ACP target extraction; prompts and file contents are not file targets.
+export function acpScheduleWrite(call: Record<string, unknown>, isSchedule: (path: string) => boolean) {
+  if (isRecord(call.rawInput) && call.rawInput.ServerName === "wanda-fs" &&
+      ["fs_write", "fs_edit"].includes(String(call.rawInput.ToolName))) {
+    const args = call.rawInput.Arguments;
+    return !isRecord(args) || typeof args.path !== "string" || isSchedule(args.path);
+  }
+  const name = lower(call.name), kind = lower(call.kind);
+  if (FILE_READ_TOOL_NAMES.has(name) && !["delete", "edit", "move"].includes(kind)) return false;
+  const targets = acpTargets(call);
+  if (typeof targets === "string") return WRITE_TOOL_NAMES.has(name) || DELETE_TOOL_NAMES.has(name);
+  return targets.commands.some(({ value }) => targetsSchedule(value)) ||
+    [...targets.paths, ...targets.extraPaths].some(({ value }) => isSchedule(value));
 }
 
 const toolIdentifier = (value: unknown): value is string => typeof value === "string" && /^[\w.:-]{1,128}$/.test(value);

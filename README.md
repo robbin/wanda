@@ -76,7 +76,7 @@ Read [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) for the full design philosophy, 
 - Four-layer memory & SQLite FTS5 history recall: four-layer personal asset boundaries (`shared/USER.md`, frozen `BOT.md` + 16 KiB `MEMORY.md`, active/dormant `memory/<topic>.md` with sleep/wake/merge, and `KNOWLEDGE_ROOT`) loaded with L0–L2 three-tier progressive disclosure and atomic pre-write backups; redacted monthly `history/YYYY-MM.jsonl` stays the plain-text source of truth while a private rebuildable SQLite FTS5 cache powers instant `wanda-brain` MCP recall and compact `/history` Q&A cards, paired with topic-aware anti-entropy `/review` proposals. ([Architecture](./docs/memory-architecture.md) · [Details](./docs/reference.md#long-term-memory-and-local-history))
 - Native knowledge base & LLM Wiki tools: optionally mount `KNOWLEDGE_ROOT` for five millisecond local MCP primitives (`knowledge_overview`, `knowledge_search` via `rg`, `knowledge_links`, `knowledge_health`, `knowledge_capture`), zero-token `/note` capture, and silent weekly vault audits. ([Usage Guide](./docs/usage-guide.md) · [Details](./docs/reference.md#long-term-memory-and-local-history))
 - Self-evolving skill lifecycle: proposal-first Bot skills under `.agents/skills/`, supporting `scripts/` and `references/`, usage telemetry, read-only `/skills audit`, one-tap approvals, and multi-file snapshot rollback. ([Details](./docs/reference.md#skill-manager))
-- Cron & Heartbeat: one-tap confirmation, `preflight` filters, delivery retries and direct replies to broadcasts. Tap a job in `/cron` to inspect or control it. `/cron model` picks a bot-wide subscription model and effort on the same provider. [Details](./docs/reference.md#scheduled-tasks-and-heartbeat)
+- Cron & Heartbeat: ask Wanda to create, edit or delete a job in Telegram. In `default`, confirm the change once. Valid edits to `schedules.json` take effect directly according to `enabled`. Use `/cron` to inspect, enable, disable, run or cancel jobs. Jobs support `preflight` filters, delivery retries and replies to broadcasts. `/cron model` picks a bot-wide subscription model and effort on the same provider. [Details](./docs/reference.md#scheduled-tasks-and-heartbeat)
 - Paseo / ACP shared brain (Agent Mode): one-command `wanda paseo sync --all --install-plugin --reload` integration—`agy` bots run via `wanda acp-proxy` (automatically using named `better-paseo-antigravity` slots when installed, or generic ACP otherwise), while Claude Code, Codex and Pi Agent bots share the single bundled [`paseo-wanda-brain`](./plugins/paseo-wanda-brain/README.md) hook plugin so desktop and Telegram sessions share `BOT.md`, `MEMORY.md`, skills, and history without Telegram credentials. ([Paseo Setup Guide](./docs/paseo.md) · [Templates](./templates/paseo/paseo.config.providers.example.json))
 
 ## Quick Start
@@ -162,7 +162,7 @@ CODEX_EFFORT=
 CODEX_APPROVAL_MODE=default
 ```
 
-Blank model and effort use CLI defaults. `/mode auto` disables approval and sandboxing. Codex Cron defaults to read-only; unattended full access requires explicit `mode: "full"` or `mode: "auto"` and confirmation of the current definition.
+Blank model and effort use CLI defaults. `/mode auto` disables approval and sandboxing. Codex Cron defaults to read-only. Both `mode: "full"` and legacy `mode: "auto"` grant unattended full access, but scheduled agents cannot change schedules.
 
 ### 4. Verify and Start
 
@@ -245,7 +245,7 @@ pnpm build && pnpm start    # or `pnpm dev`
 | `/commands` | | List native commands advertised by the active session (e.g. `/swarm`, `/plan`) |
 | `/memory`, `/history`, `/review` | `[subcommand]` | Inspect `MEMORY.md`, search local archives, or review/approve memory proposals |
 | `/skills` | `[audit \| name \| draft \| use \| proposals \| history \| rollback]` | Browse, invoke, propose, approve, audit, or roll back Bot & optional `KNOWLEDGE_ROOT` skills; eligible skills also register in Telegram's `/` menu as direct `/<skill> [task]` shortcuts |
-| `/cron` | `[show \| on \| off \| run \| cancel \| model]` | Inspect, confirm or control schedules and set the shared model |
+| `/cron` | `[show \| on \| off \| run \| cancel \| model]` | Inspect and control schedules or set the shared model |
 | `/help` | | Show command help |
 
 Sending plain text while a turn is running steers the active task. Use `/queue` for follow-ups instead: successful turns drain FIFO; cancellation, errors, tool-loop aborts and disconnects pause the queue. `/new`, `/resume`, deletion, provider switching and restart clear it. A running queue blocks idle hibernation; a paused one does not.

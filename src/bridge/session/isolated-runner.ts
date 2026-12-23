@@ -9,6 +9,7 @@ import {
 } from "../../backend/types.js";
 import type { CardStatus } from "../../i18n.js";
 import { log, redactSecrets, redactStreamingSecrets } from "../../logger.js";
+import { cronDestination, mountedCron } from "./runtime.js";
 import { buildSessionInstructions } from "./instructions.js";
 import type { SessionEnvironment, SessionRuntimes } from "./runtime.js";
 import { parseNonInteractiveOutput } from "../agent-output.js";
@@ -18,7 +19,7 @@ import type { BackgroundTaskInfo, IsolatedTaskResult } from "./types.js";
 export type { BackgroundTaskInfo, IsolatedTaskResult } from "./types.js";
 
 export interface IsolatedRun {
-  active: boolean; client: AgentBackend; sessionId?: string; chatKey?: string; bgTaskId?: string;
+  active: boolean; cwd: string; client: AgentBackend; sessionId?: string; chatKey?: string; bgTaskId?: string;
   readOnly: boolean; approvalMode: ApprovalMode; modeVerified: boolean;
   guard: ToolLoopGuard; hint(action: ToolLoopAction): void; autoApprovePermissions: boolean;
   text: string; maxOutputChars: number; textTruncated: boolean;
@@ -132,7 +133,7 @@ export class IsolatedRunner {
     const interrupted = new Promise<void>(resolve => { interrupt = resolve; });
     const rpcController = new AbortController();
     const rpcOptions = { signal: rpcController.signal, resetOnTimeout: false };
-    const run: IsolatedRun = { active: true, modeVerified: false, client, chatKey: side?.info.chatKey, bgTaskId: side && !side.readOnly ? side.info.id : undefined,
+    const run: IsolatedRun = { active: true, cwd, modeVerified: false, client, chatKey: side?.info.chatKey, bgTaskId: side && !side.readOnly ? side.info.id : undefined,
       readOnly: side ? side.readOnly : approvalMode === "plan", approvalMode, guard: new ToolLoopGuard(), hint: action => {
       if (probing || !sessionId || !run.active || !caps.steer) return;
 
@@ -186,7 +187,9 @@ export class IsolatedRunner {
         if (this.host.runtimes.cwd(cwd) !== cwd) throw new Error("isolated_cwd_changed");
         await client.ensureConnected(); check();
         if (this.host.runtimes.cwd(cwd) !== cwd) throw new Error("isolated_cwd_changed");
-        const session = await this.env.checkedClient(client).newSession(cwd, { ...rpcOptions, ephemeral: true, ...(side ? { interactive: true } : {}), ...(guarded ? { approvedFull } : {}),
+        const session = await this.env.checkedClient(client).newSession(cwd, { ...rpcOptions, ephemeral: true,
+          ...(side ? { interactive: true, cronDestination: cronDestination(this.env.config, side.info.chatKey) } : {}),
+          ...(!side || side.readOnly ? { cronTools: "readonly" as const } : {}), ...(guarded ? { approvedFull } : {}),
           ...(guarded && effort ? { deferEffort: true } : {}), approvalMode, onLateResult: result => {
           // Cleanup only needs the id; missing/invalid optional metadata must not leak an orphan.
           const parsed = sessionSchema.pick({ sessionId: true }).safeParse(result);
@@ -206,7 +209,7 @@ export class IsolatedRunner {
         if (probing) return;
         const instructions = buildSessionInstructions({
           ...this.host.runtimes.memoryOptions(),
-          sessionCwd: cwd,
+          sessionCwd: cwd, cronTools: mountedCron(this.env.config, !side || side.readOnly),
           indexLocalSkills: indexesLocalSkills(caps),
           contextOnly: side?.readOnly,
           ...(this.env.config.channel ? { channel: this.env.config.channel } : {}),

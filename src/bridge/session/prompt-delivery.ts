@@ -10,6 +10,7 @@ import { saveUpload, UPLOAD_FAILED } from "../uploads.js";
 import type { AsyncOutputBuffer } from "./async-output.js";
 import type { FailedInputs } from "./failed-inputs.js";
 import { buildHandoff } from "./handoff.js";
+import { mountedCron } from "./runtime.js";
 import { applySessionInstructions, buildSessionInstructions } from "./instructions.js";
 import type { InteractionCoordinator } from "./interactions.js";
 import type { SessionLifecycle } from "./lifecycle.js";
@@ -145,7 +146,7 @@ export class PromptDelivery {
     let nextSkills;
     if (inject) {
       const { text, customSkipped, sharedUserSkipped, sharedUserTruncated, memorySkipped, memoryTruncated, topicMemorySkipped, knowledgeIndexSkipped, skillSnapshot } = buildSessionInstructions({
-        ...this.host.runtimes.memoryOptions(), captureSkillSnapshot: true,
+        ...this.host.runtimes.memoryOptions(), captureSkillSnapshot: true, cronTools: mountedCron(this.env.config),
         indexLocalSkills: indexesLocalSkills(this.env.client().capabilities),
         sessionCwd: r.state.activeSessionCwd ?? r.state.defaultCwd,
         firstUserText: originalText,

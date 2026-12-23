@@ -61,7 +61,7 @@ While chats are archived automatically into `history/YYYY-MM.jsonl`, turning raw
 ### 3. Quick Capture & Structural Gardening for Mounted Knowledge Vaults
 
 - With `KNOWLEDGE_ROOT` configured, any session can inspect vault layout, search notes, and check backlinks across working directories via `knowledge_overview`, `knowledge_search`, and `knowledge_links`; on mobile, `/note` saves quick captures directly to the inbox at zero token cost (alongside `knowledge_capture`).
-- Add an optional weekly `heartbeat: true` Cron job calling `knowledge_health` (see the [full reference](./reference.md#scheduled-tasks-and-heartbeat)) to stay silent with `[[NO_NOTIFY]]` when clean and notify only when broken links, malformed frontmatter, or sync conflicts appear.
+- In Telegram, try: “Every Sunday at 9 a.m., check my vault with `knowledge_health`. Only notify me about broken links, malformed frontmatter or sync conflicts.” Ask for `mode: "plan"` and `heartbeat: true` so a clean check can return `[[NO_NOTIFY]]`. In `default`, check the timezone and destination on the card and confirm once. Use `/cron` to see the next run or pause the job. You can also [edit schedules.json locally](./reference.md#scheduled-tasks-and-heartbeat).
 
 ## Recommended Daily Loop
 

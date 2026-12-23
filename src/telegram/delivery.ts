@@ -100,16 +100,19 @@ export function createDelivery(bot: Bot, config: TelegramBotConfig, manager: Ses
     return abortable(bot.api.editMessageText(parseChatKey(chatKey).chatId, messageId, text, options,
       signal as unknown as Parameters<typeof bot.api.editMessageText>[4]), signal);
   });
-  const send = (chatKey: string, text: string, keyboard?: InlineKeyboard, extraSignal?: AbortSignal) => withShutdownSignal(extraSignal, signal =>
-    telegramRetry(() => sendText(chatKey, text, { reply_markup: keyboard }, signal), undefined, signal));
-  const sendChunks = async (chatKey: string, text: string, keyboard?: InlineKeyboard, split = splitText, signal?: AbortSignal) => {
+  const send = (chatKey: string, text: string, keyboard?: InlineKeyboard, extraSignal?: AbortSignal, beforeSend?: () => void) => withShutdownSignal(extraSignal, signal =>
+    telegramRetry(() => {
+      beforeSend?.();
+      return sendText(chatKey, text, { reply_markup: keyboard }, signal);
+    }, undefined, signal));
+  const sendChunks = async (chatKey: string, text: string, keyboard?: InlineKeyboard, split = splitText, signal?: AbortSignal, beforeSend?: () => void) => {
     let id = 0;
     const chunks = split(redactSecrets(text));
     for (let index = 0; index < chunks.length; index++)
-      id = (await send(chatKey, chunks[index]!, index === chunks.length - 1 ? keyboard : undefined, signal)).message_id;
+      id = (await send(chatKey, chunks[index]!, index === chunks.length - 1 ? keyboard : undefined, signal, beforeSend)).message_id;
     return id;
   };
-  const sendPlainChunks = (chatKey: string, text: string, keyboard?: InlineKeyboard, signal?: AbortSignal) => sendChunks(chatKey, text, keyboard, splitPlainText, signal);
+  const sendPlainChunks = (chatKey: string, text: string, keyboard?: InlineKeyboard, signal?: AbortSignal, beforeSend?: () => void) => sendChunks(chatKey, text, keyboard, splitPlainText, signal, beforeSend);
   const reply = (ctx: Context, text: string, keyboard?: InlineKeyboard) => sendChunks(key(ctx), text, keyboard);
   const errorText = (error: unknown, locale: Locale) => {
     if (isSessionUnavailable(error)) return t(locale, UiErrorCode.SessionUnavailable);

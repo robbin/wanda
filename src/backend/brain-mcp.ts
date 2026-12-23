@@ -1,16 +1,29 @@
+import { cronMount } from "../policy/brain-tools.js";
 import { isPlainObject as object } from "../core/values.js";
 import { existsSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { isAbsolute } from "node:path";
-import type { BrainMcpOptions } from "./types.js";
+import { delimiter, isAbsolute } from "node:path";
+import type { BrainMcpOptions, SessionOpenOptions, AgentBackendKind } from "./types.js";
 import { log } from "../logger.js";
 
 export type { BrainMcpOptions } from "./types.js";
 // Callers may supply a structurally compatible runtime config. Never retain it in a backend.
 export function brainMcpOptions({ defaultCwd, stateFile, allowedCwdRoots, mcpEnabled, historyArchiveEnabled,
-  knowledgeRoot, knowledgeInbox, rgBinary, knowledgeSkills, wandaHome, sharedContextEnabled, rosterEnabled }: BrainMcpOptions): BrainMcpOptions {
+  knowledgeRoot, knowledgeInbox, rgBinary, knowledgeSkills, wandaHome, sharedContextEnabled, rosterEnabled,
+  cronTools, agentBackend, allowedIds, cronEnabled, cronDestination }: BrainMcpOptions): BrainMcpOptions {
   return { defaultCwd, stateFile, allowedCwdRoots: [...allowedCwdRoots], mcpEnabled, historyArchiveEnabled,
+    ...(cronMount(cronTools) !== "none" && allowedIds?.size ? { cronTools, agentBackend, allowedIds: new Set(allowedIds), cronEnabled,
+      ...(cronDestination ? { cronDestination: { chatId: cronDestination.chatId, threadId: cronDestination.threadId } } : {}) } : {}),
     knowledgeRoot, knowledgeInbox, ...(rgBinary ? { rgBinary } : {}), knowledgeSkills: knowledgeSkills?.slice(), wandaHome, sharedContextEnabled, rosterEnabled };
+}
+
+// Never widen a host's mount. Derive a new snapshot for each session, not a global mode switch.
+export function sessionBrain(brain: BrainMcpOptions | undefined, options: SessionOpenOptions, agentBackend: AgentBackendKind) {
+  if (!brain || !brain.cronTools || brain.cronTools === "none") return brain;
+  const unattended = options.ephemeral && !options.interactive;
+  return brainMcpOptions({ ...brain, agentBackend,
+    cronTools: options.cronTools === "none" ? "none" : unattended || options.cronTools === "readonly" ? "readonly" : brain.cronTools,
+    cronDestination: unattended ? undefined : options.cronDestination ?? brain.cronDestination });
 }
 
 export interface StdioMcpServer { name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }
@@ -30,7 +43,20 @@ export function buildBrainMcp(config: BrainMcpOptions): StdioMcpServer | undefin
   if (config.mcpEnabled === false) return;
   const command = stdioMcpCommand("entry");
   if (!command) return;
-  return { name: "wanda-brain", ...command, env: [
+  const env: StdioMcpServer["env"] = [];
+  const mount = cronMount(config.cronTools);
+  if (mount !== "none" && config.allowedIds?.size) {
+    command.args.push("--cron");
+    const destination = mount === "full" && config.cronDestination;
+    const data = {
+      agentBackend: config.agentBackend ?? "agy", allowedIds: [...config.allowedIds], cronEnabled: config.cronEnabled !== false,
+      // Validate bare preflight commands like the scheduler without restoring PATH in the child.
+      commandPath: (process.env.PATH ?? "").split(delimiter).filter(isAbsolute).join(delimiter),
+      ...(destination && { cronDestination: { chatId: destination.chatId, threadId: destination.threadId } }),
+    };
+    env.push({ name: "WANDA_CRON_TOOLS", value: mount }, { name: "WANDA_CRON_CONFIG", value: JSON.stringify(data) });
+  }
+  return { name: "wanda-brain", ...command, env: [...env,
       { name: "DEFAULT_CWD", value: config.defaultCwd }, { name: "ALLOWED_CWD_ROOTS", value: config.allowedCwdRoots.join(",") },
       { name: "STATE_FILE", value: config.stateFile }, { name: "HISTORY_ARCHIVE_ENABLED", value: String(config.historyArchiveEnabled !== false) },
       { name: "WANDA_MCP_ENABLED", value: "true" },

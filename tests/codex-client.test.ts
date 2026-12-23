@@ -144,6 +144,25 @@ for (const mode of ["default", "plan", "auto"] as const)
     assert.equal(replies[8].code, -32601);
   });
 
+test("Codex scopes Cron mounts and one-shot MCP callbacks to the requesting thread", async t => {
+  const h = setup(t), cards: unknown[] = [];
+  h.client.configureBrain({ ...h.brain, cronTools: "full", allowedIds: new Set([1]) });
+  h.client.onPermissionRequest(req => {
+    cards.push(req.toolCall.name);
+    void h.client.respondPermission(req.rpcId, { outcome: "selected", optionId: "allow" });
+  });
+  for (const ephemeral of [true, false]) {
+    const { sessionId } = await h.client.newSession(h.cwd, { ephemeral, approvedFull: true });
+    const params = h.calls("thread/start").at(-1);
+    assert.equal(params.config["mcp_servers.wanda-brain"].env.WANDA_CRON_TOOLS, ephemeral ? "readonly" : "full");
+    assert.equal(params.approvalPolicy, "untrusted");
+    await h.client.prompt(sessionId, "cron-gates").promise;
+    const write = ephemeral ? "decline" : "accept";
+    assert.deepEqual(h.replies().slice(-4).map(r => r.action), ["accept", write, write, "decline"]);
+  }
+  assert.deepEqual(cards, ["mcp__wanda-brain__cron_upsert", "mcp__wanda-brain__cron_delete"]);
+});
+
 test("plan auto-allows only unambiguous read/list/search actions under a safe cwd", t => {
   const { brain, cwd } = setup(t), index = new PatchIndex();
   const file = resolve(cwd, "readme.txt"), read = { type: "read", path: file };
@@ -378,7 +397,7 @@ test("saved guarded mode overrides an auto profile before new, resume and backgr
   assert.equal(h.calls("turn/start")[0].sandboxPolicy.type, "readOnly");
 });
 
-test("Codex manager fences legacy auto, inherits /bg, forces /btw plan, and only approved full or auto Cron gets never", async t => {
+test("Codex manager fences legacy auto, inherits /bg, forces /btw plan, and only explicit full or auto Cron gets never", async t => {
   const h = setup(t), store = new StateStore(h.stateFile);
   store.set("1", { preferredMode: "auto", defaultCwd: h.cwd, updatedAt: new Date().toISOString() });
   const manager = new SessionManager(h.client, store, { ...h.brain, cancelTimeoutMs: 2000, quietNoticeMs: 0 });
@@ -403,7 +422,7 @@ test("Codex manager fences legacy auto, inherits /bg, forces /btw plan, and only
   assert.equal(scheduler.setEnabled(full.id, true, "stale"), false);
   assert.equal(scheduler.triggerJob(full.id), "started");
   await until(() => !scheduler.listJobs().jobs[0]?.running);
-  assert.equal(h.calls("turn/start").at(-1).sandboxPolicy.type, "readOnly");
+  assert.equal(h.calls("turn/start").at(-1).sandboxPolicy.type, "dangerFullAccess");
   for (const job of view) {
     assert.ok(scheduler.setEnabled(job.id, true));
     assert.equal(scheduler.triggerJob(job.id), "started");

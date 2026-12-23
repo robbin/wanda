@@ -2,6 +2,9 @@ import type { PermissionRequest } from "../../backend/types.js";
 import { containsHighRiskSecret } from "../../core/text-redaction.js";
 import { isPlainObject as isRecord } from "../../core/values.js";
 import { redact } from "../../logger.js";
+import { cronInput } from "../../cron-tool-input.js";
+import { cronStore, safeCronDefinition, type CronHostOptions, type CronUpsertInput } from "../cron/tools.js";
+import { isFullCronMode } from "../cron/definition.js";
 import type { PendingApproval } from "./types.js";
 
 const budget = 1400;
@@ -37,6 +40,39 @@ function summaryWindow(title: string, body: string, focus?: number): Display {
   const visible = lines.slice(start, end).join("\n");
   return { text: prefix + visible.slice(0, budget).toWellFormed(), truncated: focus === undefined || size > budget,
     ...(focus === undefined ? {} : { omittedBefore: start, omittedAfter: lines.length - end }) };
+}
+
+// Review the effective job, not the caller's description or just the changed fields.
+// Keep each field on one line and reserve space for risks even for very long prompts.
+export function cronApprovalDisplay(name: "cron_upsert" | "cron_delete", args: unknown, host: CronHostOptions): Display | undefined {
+  const input = cronInput(name, args);
+  if (!input) return;
+  const { id, expectedVersion, ...patch } = input as CronUpsertInput;
+  try {
+    const store = cronStore(host);
+    const { job, created } = store.preview(id, expectedVersion, name === "cron_delete" ? undefined : patch);
+    if (!job) return;
+    const j = safeCronDefinition(job), p = j.preflight;
+    let truncated = p?.args?.includes("…") ?? false;
+    const field = (value: string, limit: number) => {
+      const text = approvalLabel(value, limit + 1);
+      if (text.length <= limit && !text.endsWith("…")) return text;
+      truncated = true;
+      return text.slice(0, limit - 1).toWellFormed() + "…";
+    };
+    const action = name === "cron_delete" ? "Delete" : created ? "Create" : "Update";
+    const lines = [
+      `${name} · ${action} ${id} · ${field(j.name, 80)}`,
+      `enabled: ${j.enabled}${host.cronEnabled === false ? " (scheduler paused)" : ""} · mode: ${isFullCronMode(j.mode) ? "full — unattended actions" : "plan"}`,
+      `trigger: ${field(j.cron ?? j.at ?? "every " + j.everyMinutes + " min", 128)} · timezone: ${j.timezone ?? "local"}`,
+      `chatId: ${j.chatId} · threadId: ${j.threadId ?? "none"} · timeout: ${j.timeoutSeconds}s · heartbeat: ${j.heartbeat}`,
+      `cwd: ${field(j.cwd, 160)}`,
+      ...(p ? [`preflight: local execution · noAgent: ${p.noAgent} · timeout: ${p.timeoutSeconds}s`,
+        `command: ${field(p.command, 160)} · args: ${field(JSON.stringify(p.args ?? []), 200)}`] : ["preflight: none"]),
+      `prompt: ${field(j.prompt, 320) || "(none)"}`,
+    ];
+    return { text: lines.join("\n"), truncated };
+  } catch { return; } // Changed, inaccessible or invalid definitions cannot be confirmed.
 }
 
 export function approvalDisplay({ toolCall, summary: prepared, commandLineCount }: PermissionRequest,

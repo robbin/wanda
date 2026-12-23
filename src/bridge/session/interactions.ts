@@ -3,10 +3,14 @@ import {
   type AgentBackend,
   type ElicitationRequest, type ElicitationResult, type PermissionRequest,
 } from "../../backend/types.js";
-import { approvalDisplay, approvalLabel } from "./approval-display.js";
-import { brainToolEnabled } from "../../policy/brain-tools.js";
+import { isDeepStrictEqual } from "node:util";
+import { scheduleTarget } from "../../backend/approval-safety.js";
+import { isPlainObject } from "../../core/values.js";
+import { cronDestination } from "./runtime.js";
+import { approvalDisplay, approvalLabel, cronApprovalDisplay } from "./approval-display.js";
+import { allowInIsolated, brainToolEnabled, confirmInDefault, isCronTool } from "../../policy/brain-tools.js";
 import { capabilityDenial } from "../../policy/capability-policy.js";
-import { acpCapabilityTool, classifyAcpPermissionToolCall, isApprovalMode } from "../../policy/permission-policy.js";
+import { acpCapabilityTool, classifyAcpPermissionToolCall, isApprovalMode, acpScheduleWrite } from "../../policy/permission-policy.js";
 import type { CardStatus } from "../../i18n.js";
 import { redact, redactSecrets } from "../../logger.js";
 import { parseQuestionForm, questionTextTarget, type PendingQuestion, type QuestionForm } from "./questions.js";
@@ -209,7 +213,17 @@ export class InteractionCoordinator {
       return !rule.sensitive && (plan ? rule.allowInPlan : rule.allowInDefault) &&
         (!rule.brainTool || brainToolEnabled(rule.brainTool, this.env.config));
     };
+    const acp = client.trackAcpPermission || client.capabilities.kind === "agy";
+    const { name, rawInput, args } = req.toolCall;
+    const tool = acp ? classify().brainTool : typeof name === "string" && /^mcp__wanda[-_]brain__(\w+)$/.exec(name)?.[1];
+    if (acp && [rawInput, args].some(v => isPlainObject(v) && isCronTool(v.ToolName) && v.ServerName === "wanda-brain")) {
+      if (!isCronTool(tool) || !isPlainObject(rawInput) ||
+          isPlainObject(args) && args.Arguments !== undefined && !isDeepStrictEqual(args.Arguments, rawInput.Arguments)) return reply();
+    }
+    if (isCronTool(tool) && (!brainToolEnabled(tool, this.env.config) || !option ||
+        isolated && !isolated.bgTaskId && !allowInIsolated(tool))) return reply();
     if (isolated && !isolated.bgTaskId) {
+      if (acp && !classify().brainTool && acpScheduleWrite(req.toolCall, path => scheduleTarget(path, isolated.cwd))) return reply();
       if (isolated.autoApprovePermissions) return reply(option ?? req.options.find(o => o.kind === "allow_always" && o.optionId.trim() &&
         req.options.filter(other => other.optionId === o.optionId).length === 1));
       return reply(isolated.readOnly && allowed(true) ? option : undefined);
@@ -217,6 +231,7 @@ export class InteractionCoordinator {
     const chatKey = isolated?.chatKey ?? match![0];
     const mode = isolated?.approvalMode ?? r?.session?.options.find(o => o.id === "mode")?.currentValue ?? r?.state.preferredMode ?? "default";
     if (!isApprovalMode(mode)) return reply();
+    if (confirmInDefault(tool) && mode === "plan") return reply();
     if (client.trackAcpPermission && option && (mode === "auto" || allowed(mode === "plan"))) {
       client.trackAcpPermission(req, true);
       r?.tracker.approvedTool(req.toolCall);
@@ -231,14 +246,17 @@ export class InteractionCoordinator {
       if (pending.some(a => a.request.rpcId === req.rpcId)) return;
       if (pending.length >= 64) { void client.respondPermission(req.rpcId, { outcome: "cancelled" }).catch(() => {}); return; }
     }
+    const risk = (acp ? classify().risk : req.risk) ?? { category: "tool_approval" };
+    const config = this.env.config;
+    const display = confirmInDefault(tool) ? cronApprovalDisplay(tool, acp && isPlainObject(rawInput) ? rawInput.Arguments : rawInput,
+      { ...config, agentBackend: client.capabilities.kind, allowedRoots: config.allowedCwdRoots, cronDestination: cronDestination(config, chatKey) })
+      : approvalDisplay(req, client.capabilities.kind === "pi" ? undefined : risk.line);
+    if (!display) return reply();
     client.trackAcpPermission?.(req, false);
     let token: string;
     do { token = randomBytes(4).toString("hex"); } while (this.approvals.has(token));
     // Keep raw targets, hidden fields and wire identifiers private. Preserve indices
     // and only expose choices already proven unique across the original request.
-    const acp = client.trackAcpPermission || client.capabilities.kind === "agy";
-    const risk = (acp ? classify().risk : req.risk) ?? { category: "tool_approval" };
-    const display = approvalDisplay(req, client.capabilities.kind === "pi" ? undefined : risk.line);
     const options = req.options.map(() => ({ optionId: "", name: "", kind: "" }));
     for (const { option, index } of choices) options[index] = {
       optionId: String(index), name: approvalLabel(option.name, 100), kind: option.kind!,

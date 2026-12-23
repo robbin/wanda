@@ -41,6 +41,7 @@ export function registerBotCallbacks(deps: BotCallbacksDeps): void {
     const data = ctx.callbackQuery!.data!, chatKey = key(ctx);
     const ack = (text: string) => telegramRetry(() => ctx.answerCallbackQuery({ text }));
     if (/^(?:bg:c:[a-f0-9]{4}|qu:(?:[lrc]|d:[a-f0-9]{8}))$/.test(data)) return deps.busyUi.handleCallback(ctx, data);
+    if (data.startsWith("ca:")) return ack(ct(ctx, "menuExpired"));
     if (data.startsWith("fr:")) return deps.retryUi.handleCallback(ctx, data, ack);
     if (data.startsWith("cwd:")) return cwdUi.handleCallback(ctx, data.slice(4), ack);
     if (data.startsWith("pv:")) {

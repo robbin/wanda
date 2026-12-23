@@ -268,7 +268,7 @@
           <div class="card">
             <div class="card-num">06</div>
             <h3>讓分身各司其職，定時提醒</h3>
-            <p>寫作、生活、研究都能交給不同的分身。各自獨立執行，也能共用你的基本資料。安排晨間摘要或定期檢查時，重要變更都會先請你確認。</p>
+            <p>寫作、生活、研究分身各自運作，共用你的基本資料。在 Telegram 安排晨間摘要，或直接在本機編輯 <span class="inline-code">schedules.json</span>，已啟用的任務就會依排程執行。</p>
           </div>
         </div>
       </div>
@@ -290,7 +290,7 @@
           <div class="card">
             <div class="card-num">原則 02</div>
             <h3>重要變更先確認</h3>
-            <p>離線檢視記憶、修改技能或設定自動執行的排程時，Wanda 都會先列出變更，等你核准後才套用。</p>
+            <p>記憶整理提案和技能修改都由你審核。預設模式下，在對話中修改排程只需確認一次。無人值守的 Agent 不能更改排程設定。</p>
           </div>
           <div class="card">
             <div class="card-num">原則 03</div>
@@ -399,7 +399,7 @@
           </details>
           <details class="faq-item">
             <summary>Bot 會擅自修改電腦上的檔案或記憶嗎？<span class="faq-plus">+</span></summary>
-            <p>驗證資訊存放在工作區外的 <span class="inline-code">~/.wanda/.env</span>（權限 <span class="inline-code">0600</span>）。高風險操作、記憶整理提案、技能修改與自動排程都要先經你核准。改寫記憶前會自動備份。啟用兩階段快照後，<span class="inline-code">wanda-fs</span> 會先保存原文，等寫入成功才清理舊快照。這些防護措施不等同於作業系統層級的沙箱。</p>
+            <p>驗證資訊存放在工作區外的 <span class="inline-code">~/.wanda/.env</span>（權限 <span class="inline-code">0600</span>）。記憶整理提案與技能修改須經你核准。預設模式下，Wanda 在執行高風險操作或修改排程前會徵求同意。你在本機直接修改的排程設定會立即生效。改寫記憶前會自動備份。啟用兩階段快照後，<span class="inline-code">wanda-fs</span> 會先保存原文，等寫入成功才清理舊快照。這些防護措施不等同於作業系統層級的沙箱。</p>
           </details>
           <details class="faq-item">
             <summary>和整合式平台或代管的 Bot 有什麼不同？<span class="faq-plus">+</span></summary>

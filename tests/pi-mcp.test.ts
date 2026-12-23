@@ -51,6 +51,17 @@ test("Pi requires exactly three direct name segments and one registered identity
   assert.equal(piCapabilityTool("mcp__doc__index_list", ["doc"])?.mcpServer, "doc");
 });
 
+test("Pi RPC narrows unattended mounts without changing the foreground destination", async t => {
+  const h = piSetup(t);
+  h.client.configureBrain({ ...h.config, cronTools: "full", allowedIds: new Set([1]) });
+  for (const ephemeral of [true, false]) {
+    await h.client.newSession(h.cwd, { ephemeral, cronDestination: { chatId: 1, threadId: 7 } });
+    const { env } = JSON.parse(h.launches.at(-1)!.env.WANDA_PI_BRAIN_MCP!);
+    assert.equal(env.WANDA_CRON_TOOLS, ephemeral ? "readonly" : "full");
+    assert.deepEqual(JSON.parse(env.WANDA_CRON_CONFIG).cronDestination, ephemeral ? undefined : { chatId: 1, threadId: 7 });
+  }
+});
+
 test("Pi snapshots stdio servers and admits only policy-approved direct names at handshake and mode changes", async t => {
   const server = structuredClone(docs), piMcpServers = [server, other];
   const h = piSetup(t, { piMcpServers, capabilityPolicy: { ...policy, allowedTools: ["read"] },

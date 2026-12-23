@@ -519,6 +519,7 @@ test("core-runtime exports expected headless runtime surface", () => {
     "acquireInstanceLock", "instanceLockPath", "InstanceLockError",
     "log", "registerSecret", "redact", "redactSecrets", "readWandaVersion",
     "APPROVAL_MODES", "isApprovalMode", "DEFAULT_BACKEND", "AGENT_BACKENDS", "backendCli", "createSessionClient",
+    "CRON_LIST_TOOL", "CRON_UPSERT_TOOL", "CRON_DELETE_TOOL", "runCronTool",
     "StateStore", "SessionManager", "MEMORY_FLUSH_PROMPT", "turnText", "rawTurnText", "encodeChatKey", "parseChatKey",
     "seedSkillManager", "loadLongTermMemory", "MAX_MEMORY_BYTES", "queryHistory", "knowledgeCapture",
     "extractOutboundFiles", "prepareOutboundFile", "OutboundFileError",

@@ -3,11 +3,17 @@ import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { canonicalPath, within } from "../core/paths.js";
 import { isProtectedStatePath } from "../policy/state-paths.js";
 import type { BrainMcpOptions } from "./brain-mcp.js";
-import { assessShellCommand, isSensitiveReadPath, isSensitiveWritePath, pathRisk, type ApprovalRiskReason, type ShellAssessment } from "../policy/permission-policy.js";
+import { targetsSchedule, assessShellCommand, isSensitiveReadPath, isSensitiveWritePath, pathRisk, type ApprovalRiskReason, type ShellAssessment } from "../policy/permission-policy.js";
 
 function inScope(path: string, cwd: string, brain?: BrainMcpOptions): boolean {
   return within(path, canonicalPath(cwd)) || !!brain?.knowledgeRoot && within(path, canonicalPath(brain.knowledgeRoot)) ||
     !!brain?.allowedCwdRoots.some(root => within(path, canonicalPath(root)));
+}
+
+export function scheduleTarget(path: string, cwd: string) {
+  if (targetsSchedule(path)) return true;
+  try { return targetsSchedule(realpathSync.native(resolve(cwd, path))); }
+  catch (e) { return (e as NodeJS.ErrnoException).code !== "ENOENT"; }
 }
 
 export function assessPath(path: string, base: string, kind: "read" | "write" | "cwd", states: string[], brain?: BrainMcpOptions): ApprovalRiskReason | undefined {

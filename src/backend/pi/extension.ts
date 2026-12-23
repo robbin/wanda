@@ -8,10 +8,10 @@ import { INTERNAL_POLICY_COMMAND, PI_TOOL_NAME, POLICY_REPORT, piCapabilityTool,
   piMcpServerAllowed, piToolAllowed, requiresPiProfileIsolation } from "./capabilities.js";
 import { approvedPiMcpServers, stdioConfig, type PiMcpServerConfig, type StdioConfig } from "./mcp.js";
 export { PI_TOOL_NAME } from "./capabilities.js";
-import { BRAIN_TOOLS, brainToolEnabled, type BrainToolName } from "../../policy/brain-tools.js";
+import { allowInIsolated, confirmInDefault, cronMount, isCronTool, BRAIN_TOOLS, brainToolEnabled, type BrainToolName } from "../../policy/brain-tools.js";
 import {
   APPROVAL_MODES, type ApprovalMode, isApprovalMode, migrateApprovalMode,
-  assessShellCommand, type ApprovalRiskReason, pathRisk, isSensitiveFsWritePath, isSensitiveReadPath, isSensitiveWritePath,
+  targetsSchedule, assessShellCommand, type ApprovalRiskReason, pathRisk, isSensitiveFsWritePath, isSensitiveReadPath, isSensitiveWritePath,
 } from "../../policy/permission-policy.js";
 
 export const APPROVAL_PREFIX = "[WANDA_APPROVAL] ";
@@ -191,6 +191,58 @@ function summary(input: unknown, toolName?: string): Record<string, string> {
   return fields;
 }
 
+export function piCronTool(name: string) {
+  const tool = /^mcp__wanda_brain__(\w+)$/.exec(name)?.[1];
+  return isCronTool(tool) ? tool : undefined;
+}
+
+// Validate structured fields without interpreting IANA names (e.g. Asia/Tokyo)
+// as credential prefixes. The host validates the complete merged job before review.
+function cronReviewString(key: string, value: string) {
+  if (value.length > 500) return false;
+  switch (key) {
+    case "id": return /^[a-z0-9](?:[a-z0-9_-]{0,46}[a-z0-9])?$/.test(value);
+    case "mode": return value === "full" || value === "plan";
+    case "at": return /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(value) && Number.isFinite(Date.parse(value));
+    case "cron": return /^[\d*/, -]+$/.test(value) && value.trim().split(/ +/).length === 5;
+    case "timezone":
+      if (!/^[A-Za-z][A-Za-z0-9_+/-]{0,127}$/.test(value)) return false;
+      try { new Intl.DateTimeFormat("en", { timeZone: value }); return true; } catch { return false; }
+    case "cwd": return summarizeField(value, key) === value;
+    default: return false;
+  }
+}
+
+// Carry only a bounded review projection over Pi's private UI channel. Publication
+// still uses the original arguments; never shorten a destination or script path.
+function cronFrame(toolName: string, input: unknown) {
+  if (!isRecord(input)) return;
+  const patch: Record<string, unknown> = {};
+  for (const key of Object.keys(input)) {
+    const value = ownValue(input, key);
+    if ((key === "prompt" || key === "name") && typeof value === "string") {
+      patch[key] = summarizeField(value, key === "name" ? "title" : key);
+    } else if (key === "preflight" && isRecord(value)) {
+      const command = ownString(value, "command"), args = ownValue(value, "args");
+      const noAgent = ownValue(value, "noAgent"), timeoutSeconds = ownValue(value, "timeoutSeconds");
+      if (!command || summarizeField(command, "command") !== command ||
+          noAgent !== undefined && typeof noAgent !== "boolean" || timeoutSeconds !== undefined && typeof timeoutSeconds !== "number") return;
+      const list = args === undefined || Array.isArray(args) && !args.length ? [] : Array.isArray(args) ? stringValues(args) : undefined;
+      if (!list) return;
+      const safeArgs = list.map((arg, i) => /token|secret|password|key|auth|cookie|credential/i.test(list[i - 1] ?? "")
+        ? REDACTED : summarizeField(arg, "arg"));
+      if (JSON.stringify(safeArgs).length > 1200) safeArgs.splice(1, safeArgs.length, "…");
+      patch[key] = { command, args: safeArgs, noAgent, timeoutSeconds };
+    } else if (key === "expectedVersion" && typeof value === "string" && /^(missing|[a-f0-9]{64})$/.test(value)) patch[key] = value;
+    else if (typeof value === "string" && cronReviewString(key, value) ||
+        ["preflight", "name", "prompt", "enabled", "everyMinutes", "heartbeat", "timeoutSeconds", "chatId", "threadId", "cwd", "mode", "cron", "at", "timezone"].includes(key)
+        && (value === null || typeof value === "number" || typeof value === "boolean")) patch[key] = value;
+    else return;
+  }
+  const frame = APPROVAL_PREFIX + JSON.stringify({ toolName, summary: patch, risk: { category: "tool_approval" } });
+  if (frame.length <= 4096) return frame;
+}
+
 // Account for JSON escaping, including lone surrogates. Only shorten already masked fields.
 function approvalFrame(toolName: string, summary: Record<string, string>, risk: ApprovalRiskReason): string {
   const encode = () => APPROVAL_PREFIX + JSON.stringify({ toolName, summary, risk });
@@ -229,7 +281,7 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
   const brainReadTools = new Set<string>();
   const brainWriteTools = new Set<string>();
   if (config) {
-    const enabled = { historyArchiveEnabled: config.env?.HISTORY_ARCHIVE_ENABLED !== "false", knowledgeRoot: config.env?.KNOWLEDGE_ROOT };
+    const enabled = { cronTools: cronMount(config.env?.WANDA_CRON_TOOLS), historyArchiveEnabled: config.env?.HISTORY_ARCHIVE_ENABLED !== "false", knowledgeRoot: config.env?.KNOWLEDGE_ROOT };
     for (const name of Object.keys(BRAIN_TOOLS) as BrainToolName[]) {
       if (!brainToolEnabled(name, enabled)) continue;
       const tools = BRAIN_TOOLS[name].readOnly ? brainReadTools : brainWriteTools;
@@ -282,9 +334,16 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
           tool.mcpServer === SANDBOXED_FS_MCP_SERVER_NAME && !fsTools.has(toolName))
         return { block: true, reason: "Blocked by capability policy." };
     }
+    const cron = piCronTool(toolName);
+    const target = () => ownString(input, "path") ?? ownString(input, "file_path");
+    if (cron && (!brainReadTools.has(toolName) && !brainWriteTools.has(toolName) || isolated && !allowInIsolated(cron)))
+      return { block: true, reason: "Schedule tool unavailable." };
+    if (isolated && ((WRITE_TOOLS.has(toolName) || fsTools.get(toolName) === false) &&
+        (targetsSchedule(ownString(input, "path")) || targetsSchedule(ownString(input, "file_path"))) ||
+        SHELL_TOOLS.has(toolName) && targetsSchedule(ownString(input, "command"))))
+      return { block: true, reason: "Schedule changes denied in isolated tasks." };
     if (mode === "auto") return;
     if (fsTools.get(toolName)) return;
-    const target = () => ownString(input, "path") ?? ownString(input, "file_path");
     const read = BASE_READ_ONLY_TOOLS.has(toolName) || brainReadTools.has(toolName);
     let risk: ApprovalRiskReason = { category: "malformed_request" };
     if (read) try {
@@ -308,7 +367,8 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
         const result = assessShellCommand(ownString(input, "command"));
         if (!result.sensitive) return;
         risk = result.risk;
-      } else if (brainWriteTools.has(toolName) || EXTERNAL_MCP_TOOL_PATTERN.test(toolName)) return;
+      } else if (confirmInDefault(cron)) risk = { category: "tool_approval" };
+      else if (brainWriteTools.has(toolName) || EXTERNAL_MCP_TOOL_PATTERN.test(toolName)) return;
       else if (!policy?.disableUntrustedExtensions && !policy?.allowedTools) {
         const hit = extensionRisk(toolName, input);
         if (!hit) return;
@@ -320,8 +380,9 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
     if (ctx.hasUI) try {
       let fields: Record<string, string> = {};
       try { fields = summary(input, toolName); } catch { /* Never serialize uninspectable input. */ }
-      const choice = await ctx.ui.select(
-        approvalFrame(toolName, fields, risk), ["allow_once", "deny"]);
+      const frame = confirmInDefault(cron) ? cronFrame(toolName, input) : approvalFrame(toolName, fields, risk);
+      if (!frame) return { block: true, reason: "Schedule change cannot be reviewed safely." };
+      const choice = await ctx.ui.select(frame, ["allow_once", "deny"]);
       if (revision === requestedRevision && choice === "allow_once") return;
     } catch { /* A failed dialog never grants access. */ }
     return { block: true, reason: "Denied by user." };

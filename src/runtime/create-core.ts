@@ -1,4 +1,4 @@
-import { DEFAULT_BACKEND } from "../backend/types.js";
+import { DEFAULT_BACKEND, type CronToolOptions } from "../backend/types.js";
 import { reviewPrompt, reviewSourceEnvironment } from "../backend/review.js";
 import { ReviewService } from "../bridge/review/review.js";
 import { SessionManager, sessionManagerOptions } from "../bridge/session/manager.js";
@@ -12,12 +12,12 @@ import { createSessionClient } from "../session-client.js";
 
 /** Assemble only. The host owns startup, scheduling, signals and shutdown order. */
 export function createCore(config: CoreRuntimeConfig, routing: RuntimeBotRouting, env: NodeJS.ProcessEnv,
-  { channel = "headless" }: { channel?: string } = {}) {
+  { channel = "headless", cron }: { channel?: string; cron?: CronToolOptions } = {}) {
   const kind = config.agentBackend ?? DEFAULT_BACKEND;
   const store = new StateStore(config.stateFile, systemLocale(env));
   const client = createSessionClient(kind, config, routing, env);
   const manager = new SessionManager(client, store, {
-    ...sessionManagerOptions(config), channel,
+    ...sessionManagerOptions({ ...config, ...cron }), channel,
     uploadDirName: channel === "telegram" ? undefined : CORE_UPLOAD_DIR_NAME,
   });
   const memory = manager.memoryOptions();

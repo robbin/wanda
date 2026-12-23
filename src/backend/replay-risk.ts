@@ -1,8 +1,7 @@
+import { BRAIN_TOOLS, isBrainTool } from "../policy/brain-tools.js";
 import { unwrapMcpTool, type AgentBackendKind } from "./types.js";
 
 export type ReplayRisk = "readonly" | "side_effect" | "unknown";
-const brainReads = new Set(["memory_read", "memory_list", "session_search", "knowledge_search", "knowledge_overview", "knowledge_links", "knowledge_health"]);
-const brainWrites = new Set(["memory_write", "knowledge_capture"]);
 const reads: Record<AgentBackendKind, Set<string>> = {
   agy: new Set(["read_file", "view_file", "view_file_outline", "view_code_item", "list_dir", "find_by_name", "grep_search", "search_web", "read_resource", "list_resources", "read_url_content", "view_content_chunk"]),
   pi: new Set(["read", "grep", "find", "ls", "tool_search"]),
@@ -40,9 +39,8 @@ export function classifyReplayRisk(backendKind: AgentBackendKind, update: Readon
     }
     tool = mcp.tool;
   } else {
-    const prefix = backendKind === "pi" ? "mcp__wanda_brain__" : backendKind === "claude" ? "mcp__wanda-brain__" : undefined;
+    const prefix = backendKind === "pi" ? "mcp__wanda_brain__" : backendKind === "claude" || backendKind === "codex" ? "mcp__wanda-brain__" : undefined;
     if (prefix && name.startsWith(prefix)) tool = name.slice(prefix.length);
   }
-  if (tool && brainReads.has(tool)) return "readonly";
-  return tool && brainWrites.has(tool) ? "side_effect" : "unknown";
+  return !isBrainTool(tool) ? "unknown" : BRAIN_TOOLS[tool].readOnly ? "readonly" : "side_effect";
 }

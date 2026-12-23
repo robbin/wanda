@@ -90,11 +90,13 @@ test("unbound defaults, prompt bytes, skill listing and state version retain the
   assert.equal(h.manager.snapshot("1").state.defaultCwd, h.cwd);
   const defaultConfig = loadBrainConfig({}, h.root, { readOnly: true });
   assert.equal(defaultConfig.defaultCwd, resolve(h.root, ".wanda/workspace"));
-  for (const [channel, bytes, hash] of [
-    ["telegram", 5499, "9dea535665f089fa2a1d98874bba64005cbba9b360dee5be406e8d7192b0a06e"],
-    ["acp", 3748, "f2e320edef0082ee9b188a8452b718beb3e303f43e02f6e2613e6deb5d051b0f"],
+  for (const [channel, cronTools, bytes, hash] of [
+    ["telegram", "full", 5321, "c6d7fd8c3df55d6624f539ebc84c9495ec5c0e57133e4748e23d849605ac9c2c"],
+    ["telegram", "readonly", 4604, "9c01979a56605544c0890fa08bca48a1792e7f391e62cf1ee1443e84674e184a"],
+    ["telegram", "none", 4583, "7f01666e21222ae9ff575c2b5e4c7d48b511e959bec4b8126e48e60ff60aed6a"],
+    ["acp", undefined, 3748, "f2e320edef0082ee9b188a8452b718beb3e303f43e02f6e2613e6deb5d051b0f"],
   ] as const) {
-    const prompt = buildSessionInstructions({ defaultCwd: "/wanda/workspace", stateFile: "/wanda/state/state.json", allowedRoots: ["/wanda"], channel }).text;
+    const prompt = buildSessionInstructions({ defaultCwd: "/wanda/workspace", stateFile: "/wanda/state/state.json", allowedRoots: ["/wanda"], channel, cronTools }).text;
     assert.equal(Buffer.byteLength(prompt), bytes); assert.equal(createHash("sha256").update(prompt).digest("hex"), hash);
   }
   skill(h.cwd, "private"); skill(h.other, "external");

@@ -6,13 +6,15 @@ English | [简体中文](./permissions.zh-CN.md) · [Back to README](../README.m
 
 Use `/mode` to switch and `/status` to check the effective mode, even before a session starts. A saved preference takes precedence over the backend's initial setting (`PI_APPROVAL_MODE`, `CLAUDE_APPROVAL_MODE` or `CODEX_APPROVAL_MODE`, all initially `default`).
 
-| Mode | Safe reads and mounted read-only Brain tools | Ordinary edits, commands, Brain writes and external MCP | High-risk actions |
+| Mode | Safe reads and mounted read-only Brain tools | Ordinary edits, commands, memory/knowledge writes and external MCP | High-risk actions and Cron writes |
 | --- | --- | --- | --- |
 | `default` | Allow | Allow | Ask once per call |
 | `auto` | Allow | Allow | Allow, including destructive operations |
 | `plan` | Allow | Deny without a card | Deny without a card |
 
-The table applies to tools the backend exposes. Protocol and identity checks still apply in `auto`. Use `default` for everyday work; you do not need full access to edit code. Switching modes expires outstanding approvals. Approval cards offer only one-time decisions, not persistent grants.
+The table applies to interactive sessions and tools the backend exposes. Protocol and identity checks still apply in `auto`. Use `default` for everyday work; you do not need full access to edit code. Switching modes expires outstanding approvals. Approval cards offer only one-time decisions, not persistent grants.
+
+On all four backends, `cron_list` is read-only. Each `cron_upsert` or `cron_delete` in `default` needs one confirmation. The card shows the job after merging the patch, or the current job for deletion. Check the trigger, destination, prompt, execution mode and any `preflight` command. Approval covers that write only. `plan` denies it without a card; interactive `auto` delegates the write without prompting. Neither mode bypasses the destination allowlist or file version check.
 
 Cards show why the tool needs approval and, when known, the operation and command line number. Long summaries are redacted before truncation. When line numbers still match, the card shows the lines around the flagged command. If the arguments conflict or the summary omits details you need, deny the request and ask for a clearer command.
 
@@ -57,7 +59,7 @@ The same policy applies after idle reconnects, to background and scheduled tasks
 
 - Remove `PERMISSION_POLICY=strict` from `.env`. It no longer prompts for ordinary edits, commands or MCP calls in `default`. High-risk actions still require confirmation. Choose `/mode plan` for read-only work.
 - The old `accept-edits` setting and saved session preferences map to `default`. No manual state editing is needed.
-- Cron `auto` now grants full access. Review each existing job with `/cron show <id>` and approve it again for the current backend. Existing `full` approvals remain valid.
+- Before upgrading to v3.3, inspect `schedules.json`, especially jobs with `full`, `auto` or a preflight script. Valid jobs with `enabled: true` (also the default when omitted) are eligible to run even if never previously approved. Set `enabled: false` on anything you want to keep paused. No approval migration is required.
 
 ## Filesystem and backend boundaries
 
@@ -84,7 +86,7 @@ Active registrations use a private profile, disable project approval and reject 
 
 ### Controlled file tools on Pi and Claude
 
-With `filesystem.enforceRoots: true`, specify at least one absolute path in `allowedRoots`. A filesystem policy disables native file tools. Allow the separate `wanda-fs` server for bounded UTF-8 reads (`fs_read`), listings (`fs_list`) and literal searches (`fs_search`). Atomic writes (`fs_write`) and exact replacements (`fs_edit`) are unavailable in `plan` and in unattended tasks without approved `auto` access. In `default`, sensitive writes (including `BOT.md`, `MEMORY.md`, `schedules.json` and `.agents/skills/*/SKILL.md`) require one-time approval. Disabling the server does not restore native file tools.
+With `filesystem.enforceRoots: true`, specify at least one absolute path in `allowedRoots`. A filesystem policy disables native file tools. Allow the separate `wanda-fs` server for bounded UTF-8 reads (`fs_read`), listings (`fs_list`) and literal searches (`fs_search`). Atomic writes (`fs_write`) and exact replacements (`fs_edit`) are unavailable in `plan` and in unattended tasks without full execution access. Even with full access, unattended tasks cannot write `schedules.json` through `wanda-fs`. In `default`, sensitive writes (including `BOT.md`, `MEMORY.md`, `schedules.json` and `.agents/skills/*/SKILL.md`) require one-time approval. Disabling the server does not restore native file tools.
 
 Relative paths start at the session working directory. Each operation checks containment and blocks symlinks, multiply linked files, non-regular files, sensitive files and protected state. `deniedPaths` hides whole subtrees and `readOnlyPaths` prevents writes. These checks also apply in `auto`.
 
@@ -106,7 +108,7 @@ On every `system/init`, Wanda checks that all advertised tools are allowed, that
 
 ## Codex approval boundaries
 
-Codex checks patch sources, move destinations and shell working directories. Deletions require confirmation in `default`. If the bounded patch index evicts metadata, the card warns that targets are unverified. Known invalid or reused associations are denied. In `plan`, Codex uses a read-only sandbox with networking off. Only verified shell reads, listings and searches without unknown actions, sensitive paths or output redirection qualify. External MCP and interactive forms are denied. `auto` uses native `never`; unexpected approval requests still undergo protocol checks.
+Codex checks patch sources, move destinations and shell working directories. Deletions require confirmation in `default`. If the bounded patch index evicts metadata, the card warns that targets are unverified. Known invalid or reused associations are denied. In `plan`, Codex uses a read-only sandbox with networking off. Only verified shell reads, listings and searches without unknown actions, sensitive paths or output redirection qualify. External MCP and interactive forms are denied. Interactive `auto` uses native `never`; unexpected approval requests still undergo protocol checks. An unattended full-access thread with a read-only Cron mount uses `untrusted` so Wanda can check reported patch targets without asking the user.
 
 ## High-risk actions in `default`
 
@@ -160,7 +162,8 @@ Three explicit denials stop the current turn on all four backends. A manual allo
 Each isolated task verifies its actual mode before sending the prompt. If the backend cannot confirm the requested mode, the task fails.
 
 - `/btw` always uses `plan`. `/bg` runs on the current client and inherits the chat's mode. Its cards are labeled with the task ID.
-- Cron never asks for interactive approval. agy and Pi default to `full` (including manual runs); Claude and Codex default to `plan` and require confirmation of the current definition for `full`. On every backend, `auto` also grants full access and requires fresh backend-specific approval after upgrading. Existing `full` approvals are unchanged.
-- New or changed definitions cannot run automatically before confirmation. Use `/cron show <id>` to review the full-access warning and destination. Manual runs without a required approval use `plan`, as do legacy non-full modes. Preflight scripts run separately from tool permissions.
+- Local edits to `schedules.json` take effect according to `enabled`. `/cron show <id>` inspects a job; `/cron on <id>` enables it. Neither is a second approval step.
+- Scheduled and manual Cron runs use isolated sessions without interactive approval. agy and Pi default to `full`; Claude and Codex default to `plan`. On every backend, `full` and legacy `auto` grant unattended full access. Other supported modes run as `plan`. Preflight scripts run locally even in `plan`; inspect their contents separately.
+- Unattended agents must not change schedules, even in `full` or `auto`. At most `cron_list` is mounted. The Brain server rejects direct write calls, `wanda-fs` protects the schedule file, and Wanda denies intercepted native writes to it before auto-approval.
 
-These are guardrails, not an OS sandbox. Trusted extensions, scripts and MCP servers can act with your OS account's permissions. Separate confirmations for applying skill proposals, review changes and schedule definitions still matter.
+These are guardrails, not an OS sandbox. Trusted extensions, scripts and MCP servers can act with your OS account's permissions. Apply skill and review proposals only after checking the proposed changes.

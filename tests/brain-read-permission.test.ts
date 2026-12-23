@@ -47,6 +47,51 @@ function approvalFor(h: ReturnType<typeof setup>, rpcId: string): PendingApprova
   return undefined;
 }
 
+test("agy Cron writes use only allow_once and show the merged job, never raw arguments", async t => {
+  const h = setup(t, { cron: { cronTools: "full", allowedIds: new Set([1]) } });
+  await h.manager.prompt("1", "hold");
+  await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
+  const sessionId = h.manager.snapshot("1").state.activeSessionId!;
+  const args = { id: "daily", expectedVersion: "missing", prompt: "password=PRIVATE", everyMinutes: 15 };
+  const call = mcpToolCall("wanda-brain", "cron_upsert", args);
+  const always = { kind: "allow_always", name: "Always", optionId: "always" };
+  await sendPermission(h, sessionId, "write", call, [always, ...DEFAULT_OPTIONS]);
+  await until(() => approvalFor(h, "write"));
+  const approval = approvalFor(h, "write")!;
+  assert.match(approval.text, /cron_upsert.*daily/);
+  assert.match(approval.text, /full.*unattended/);
+  assert.doesNotMatch(JSON.stringify(approval), /PRIVATE|always/i);
+  assert.equal(await h.manager.approve("1", approval.token, 0), false);
+  assert.equal(await h.manager.approve("1", approval.token, 1), true);
+  await until(() => replyFor(h, "write"));
+  assert.deepEqual(replyFor(h, "write")!.result, { outcome: { outcome: "selected", optionId: "allow" } });
+  await sendPermission(h, sessionId, "read", mcpToolCall("wanda-brain", "cron_list"));
+  await sendPermission(h, sessionId, "always", call, [always]);
+  await sendPermission(h, sessionId, "conflict", { ...call, args: { ...call.args, Arguments: { ...args, mode: "plan" } } });
+  await until(() => replyFor(h, "read") && replyFor(h, "always") && replyFor(h, "conflict"));
+  assert.deepEqual(replyFor(h, "read")!.result, { outcome: { outcome: "selected", optionId: "allow" } });
+  for (const id of ["always", "conflict"]) assert.deepEqual(replyFor(h, id)!.result, { outcome: { outcome: "cancelled" } });
+  await h.manager.cancel("1");
+});
+
+for (const mode of ["auto", "plan"] as const) test(`agy Cron ${mode} never selects allow_always`, async t => {
+  const h = setup(t, { cron: { cronTools: "full", allowedIds: new Set([1]) } });
+  await h.manager.ensureSession("1");
+  await h.manager.setConfig("1", "mode", mode);
+  await h.manager.prompt("1", "hold");
+  await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
+  const sessionId = h.manager.snapshot("1").state.activeSessionId!;
+  const call = mcpToolCall("wanda-brain", "cron_delete", { id: "daily", expectedVersion: "missing" });
+  const always = { kind: "allow_always", name: "Always", optionId: "always" };
+  await sendPermission(h, sessionId, "delete", call, [always, ...DEFAULT_OPTIONS]);
+  await sendPermission(h, sessionId, "always", call, [always]);
+  await until(() => replyFor(h, "delete") && replyFor(h, "always"));
+  assert.deepEqual(replyFor(h, "delete")!.result, { outcome: mode === "auto" ? { outcome: "selected", optionId: "allow" } : { outcome: "cancelled" } });
+  assert.deepEqual(replyFor(h, "always")!.result, { outcome: { outcome: "cancelled" } });
+  assert.equal(approvalFor(h, "delete"), undefined);
+  await h.manager.cancel("1");
+});
+
 test("wanda-brain read-only tools auto-approve with allow_once without emitting approval cards", async t => {
   const h = setup(t, { knowledgeWorkspace: true });
   await h.manager.prompt("1", "hold");

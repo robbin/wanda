@@ -1,7 +1,9 @@
 import type { ElicitationRequest, ElicitationResult, PermissionRequest } from "../types.js";
 import { containsHighRiskSecret } from "../../core/text-redaction.js";
 import { redact } from "../../logger.js";
-import { APPROVAL_PREFIX, PI_TOOL_NAME, SUMMARY_FIELDS } from "./extension.js";
+import { cronInput } from "../../cron-tool-input.js";
+import { confirmInDefault } from "../../policy/brain-tools.js";
+import { piCronTool, APPROVAL_PREFIX, PI_TOOL_NAME, SUMMARY_FIELDS } from "./extension.js";
 import { APPROVAL_RISK_CATEGORIES, APPROVAL_RISK_SUBREASONS, isApprovalOperation, type ApprovalRiskReason } from "../../policy/permission-policy.js";
 import type { TypedFrame } from "../jsonl.js";
 
@@ -44,9 +46,16 @@ export function decodePiDialog(frame: TypedFrame, sessionId: string): PiDialog |
     const allowedSummaryKeys: readonly string[] = capture
       ? [...SUMMARY_FIELDS, "mode", "title", "contentLength"]
       : SUMMARY_FIELDS;
-    if (!summary || Object.entries(summary).some(([k, v]) => !allowedSummaryKeys.includes(k) || typeof v !== "string" || v.length > (k === "command" ? 1000 : 500))) return;
-    const rawInput = Object.fromEntries(Object.entries(summary).map(([k, v]) => [k,
-      k === "title" && containsHighRiskSecret(String(v)) ? "[REDACTED]" : clean(String(v), k === "title" ? 80 : k === "command" ? 1000 : 500)]));
+    const cron = piCronTool(data.toolName);
+    let rawInput: Record<string, unknown> | undefined;
+    if (confirmInDefault(cron)) {
+      rawInput = cronInput(cron, summary);
+      if (!rawInput) return;
+    } else {
+      if (!summary || Object.entries(summary).some(([k, v]) => !allowedSummaryKeys.includes(k) || typeof v !== "string" || v.length > (k === "command" ? 1000 : 500))) return;
+      rawInput = Object.fromEntries(Object.entries(summary).map(([k, v]) => [k,
+        k === "title" && containsHighRiskSecret(String(v)) ? "[REDACTED]" : clean(String(v), k === "title" ? 80 : k === "command" ? 1000 : 500)]));
+    }
     const kind = ["bash", "powershell"].includes(data.toolName) ? "execute" : ["write", "edit"].includes(data.toolName) ? "edit" : "other";
     return { kind: "permission", choices: frame.options, request: { rpcId: frame.id, sessionId, risk,
       ...(capture ? { summary: Object.entries(rawInput).map(([key, value]) => key + ": " + value).join("\n") } : {}),

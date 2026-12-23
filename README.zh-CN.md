@@ -76,7 +76,7 @@ Wanda 官方聚焦 Telegram（Bot 模式）与 Paseo（Agent 模式），不在�
 - 四层记忆边界与 SQLite FTS5 极速历史检索：围绕 `shared/USER.md`、首轮冻结 `BOT.md` 与 16 KiB `MEMORY.md`、支持休眠/唤醒/合并的 `memory/<topic>.md` 与 `KNOWLEDGE_ROOT` 四层个人资产边界，采用 L0–L2 三级渐进加载与改前原子轻备份；月度脱敏归档 `history/YYYY-MM.jsonl` 为唯一明文事实源，后台维护私有可重建 SQLite FTS5 检索缓存，驱动极薄本地 stdio MCP（`wanda-brain`）与 `/history` 紧凑问答卡片毫秒直出，配合支持主题分流、零模型过期清理与一键审批的防熵增 `/review`。（[记忆架构](./docs/memory-architecture.zh-CN.md) · [查看细则](./docs/reference.zh-CN.md#长期记忆与本地历史检索)）
 - 原生知识库与 LLM Wiki 工具：可选挂载 `KNOWLEDGE_ROOT`，通过本地 MCP 内置 `rg`（ripgrep）驱动的五大毫秒级原语（`knowledge_overview`、`knowledge_search`、`knowledge_links`、`knowledge_health`、`knowledge_capture`），配合 `/note` 零 Token 速记与周度静默健康体检。（[工作流指南](./docs/usage-guide.zh-CN.md) · [查看细则](./docs/reference.zh-CN.md#长期记忆与本地历史检索)）
 - 技能自进化闭环：`.agents/skills/` 提案先行与一键审批、配套 `scripts/` 与 `references/` 联动、使用遥测、本地只读 `/skills audit`及多文件快照回滚。（[查看细则](./docs/reference.zh-CN.md#技能自维护skill-manager)）
-- 定时任务与 Heartbeat：一键确认、`preflight` 前置过滤、投递失败重试和回复播报续聊。在 `/cron` 中点选任务查看详情或执行操作，用 `/cron model` 为所有任务统一选择订阅通道下同一供应商的模型和思考强度。[查看细则](./docs/reference.zh-CN.md#定时任务与主动触达cron--heartbeat)
+- 定时任务与 Heartbeat：在 Telegram 里直接告诉 Wanda 要创建、修改或删除什么任务，`default` 下每次写入只确认一次。手改 `schedules.json` 后，有效定义按 `enabled` 生效。用 `/cron` 查看、启停、试跑或取消任务，支持 `preflight` 前置过滤、投递重试和回复播报续聊。用 `/cron model` 为所有任务统一选择订阅通道下同一供应商的模型和思考强度。[查看细则](./docs/reference.zh-CN.md#定时任务与主动触达cron--heartbeat)
 - Paseo / ACP 共享大脑（Agent 模式）：`wanda paseo sync --all --install-plugin --reload` 一键接入桌面端——`agy` Bot 走 `wanda acp-proxy`（装有 `better-paseo-antigravity` 时自动启用命名加固槽位，未装时自动降级原生 ACP），Claude Code、Codex 与 Pi Agent 统一复用内置钩子插件 [`paseo-wanda-brain`](./plugins/paseo-wanda-brain/README.zh-CN.md)，与手机 Telegram 无缝共享记忆、技能与历史且不接触 Telegram 凭据。（[Paseo 接入指南](./docs/paseo.zh-CN.md) · [配置模板](./templates/paseo/paseo.config.providers.example.json)）
 
 ## 快速开始
@@ -162,7 +162,7 @@ CODEX_EFFORT=
 CODEX_APPROVAL_MODE=default
 ```
 
-模型和推理等级留空时沿用 CLI 默认值。`/mode auto` 会关闭审批和沙箱。Codex 定时任务省略模式时只读；只有明确写出 `mode: "full"` 或 `mode: "auto"` 并确认当前定义才会获得无人值守全权限。
+模型和推理等级留空时沿用 CLI 默认值。`/mode auto` 会关闭审批和沙箱。Codex 定时任务默认只读。`mode: "full"` 和旧版 `mode: "auto"` 均授予无人值守全权限，但定时 Agent 不得修改调度定义。
 
 ### 4. 自检与启动
 
@@ -245,7 +245,7 @@ pnpm build && pnpm start    # 调试可直接 pnpm dev
 | `/commands` | | 查看当前会话公布的原生命令（如 `/swarm`、`/plan`） |
 | `/memory`、`/history`、`/review` | `[子命令]` | 本地只读查看 `MEMORY.md`、检索历史归档或复盘审批记忆提案 |
 | `/skills` | `[audit \| name \| draft \| use \| proposals \| history \| rollback]` | 查看、调用、起草、审批、巡检或回滚 Bot 及可选 `KNOWLEDGE_ROOT` 知识库技能；符合规则的技能也会自动注册到 Telegram `/` 菜单并支持 `/<技能名> [任务]` 直达调用 |
-| `/cron` | `[show \| on \| off \| run \| cancel \| model]` | 查看、确认或控制定时任务，设置统一模型 |
+| `/cron` | `[show \| on \| off \| run \| cancel \| model]` | 查看和控制定时任务，设置统一模型 |
 | `/help` | | 查看全部命令与使用说明 |
 
 任务运行中直接发送普通文字即可插话纠偏（steer）。需要后续执行时使用 `/queue`：正常完成后按顺序出队；取消、报错、工具循环中止或断连后暂停并保留。`/new`、`/resume`、删除、切换 provider 及重启会清空队列。未暂停的队列阻止空闲休眠，暂停队列则不阻止。
@@ -295,7 +295,7 @@ wanda mcp
 ## 安全边界与开发测试
 
 - 严格私聊白名单：群组消息与非白名单用户均静默忽略。
-- 非操作系统沙箱：底层 Agent CLI 以本机当前用户权限运行，点击权限审批或授权无人值守定时任务前请审慎核对。
+- 非操作系统沙箱：底层 Agent CLI 以本机当前用户权限运行，请审慎核对权限请求和定时任务定义。
 - 一 profile 一进程隔离运行状态、环境变量、凭据配置与故障半径；同一操作系统用户下并非文件系统沙箱。
 - 手动和定时复盘都需要明确批准，并校验目标版本。Telegram `/review` 直接展示单条差异或多条编号列表，可在详情卡片上批准或拒绝；CLI 使用 8 位提案 ID。交互会话内显式指令允许通过 `memory_write` 协作直写，具备乐观版本锁、安全扫描与连续失败熔断，兼顾单人使用流畅度。
 - 自动复盘默认关闭（`REVIEW_AUTO_ENABLED=false`），使用所选后端。agy 采用临时工作区、`plan`、`--sandbox`、无 MCP 与拒绝审批；Pi 禁用工具、扩展、MCP、技能与上下文发现，stdin 输入提示词，最小环境保留 `HOME` 复用 `auth.json`，不注入任意 API 密钥。两者均为纵深防护，不是 OS 强隔离。

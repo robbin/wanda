@@ -51,6 +51,13 @@ import {
 - 会话与后端编排：`createSessionClient`、`StateStore`、`SessionManager`、`singleCardOptions`、`turnText` / `rawTurnText`、`encodeChatKey` / `parseChatKey`。
 - 大脑资产与文件安全：`loadLongTermMemory`、`inspectMemoryHealth`、`listMemoryBackups`、`inspectMemoryBackup`、`queryHistory`、`ReviewService` / `autoReview`、`seedSkillManager`、`knowledgeCapture`、`saveUpload`、`prepareOutboundFile`、`extractOutboundFiles`。
 
+可选的 Cron 接入：
+
+- `SessionManagerOptions.cronTools` 默认是 `"none"`。启用 Brain MCP 后，宿主可显式传入 `cronTools: "readonly"` 挂载 `cron_list`，或用 `"full"` 增加 `cron_upsert`、`cron_delete`。须提供非空的投递白名单 `allowedIds: Set<number>`。创建任务时可用可信的 `cronDestination: { chatId, threadId? }` 指定默认目标，不从模型输出推断，也不传渠道凭据。`channelInstructions.includeCron` 只控制提示词，不授予权限。
+- 共用类型为 `CronTools`、`CronToolName`、`CronToolOptions` 和 `CronDestination`。`agentBackend` 应与实际执行后端一致，以便正确推导默认模式。`cronEnabled` 表示是否开启自动调度，不授予写权限。
+- `wanda/core` 导出 `CRON_LIST_TOOL`、`CRON_UPSERT_TOOL`、`CRON_DELETE_TOOL` 和 `runCronTool(options, name, args)`，对应类型为 `CronHostOptions`、`CronListInput`、`CronUpsertInput`、`CronDeleteInput`、`CronToolResult`。直接调用时使用 `allowedRoots`（会话选项名为 `allowedCwdRoots`）。该函数操作本地文件，不查询实时调度器。每次写入都要将 `cron_list` 返回的文件版本作为 `expectedVersion` 传入；遇到 `file_changed` 须重读并重新核对。
+- 直接调用函数时，由宿主负责授权和确认。使用 `SessionManager` 时，渠道应展示审批事件中的实际任务定义，在 `default` 下仅接受单次决定。无人值守会话最多只能读取调度。Telegram 已显式挂载，Paseo 插件、`acp-proxy` 和独立的 `wanda mcp` 默认不挂载。挂载工具不会启动定时器或投递消息。
+
 第三方渠道项目自行负责的部分：
 
 - 平台侧传输层（消息收发、排版适配、媒体上传下载）。

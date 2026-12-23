@@ -81,14 +81,14 @@ export function createFileSender({ bot, manager, send, tr }: Pick<TelegramUiHost
     invalidPath: "outboundInvalidPath", notFound: "outboundNotFound", notFile: "outboundNotFile",
     notAllowed: "outboundNotAllowed", blocked: "outboundBlocked", empty: "outboundEmpty", tooLarge: "outboundTooLarge",
   } as const satisfies Record<OutboundFileErrorCode, MessageKey>;
-  return (chatKey: string, requests: OutboundFileRequest[], truncated: number, baseCwd?: string, strictTopic = false, signal?: AbortSignal) => withShutdownSignal(signal, async signal => {
+  return (chatKey: string, requests: OutboundFileRequest[], truncated: number, baseCwd?: string, strictTopic = false, signal?: AbortSignal, beforeSend?: () => void) => withShutdownSignal(signal, async signal => {
     checkAbort(signal);
     if (isTopicDeleted(chatKey)) return;
     baseCwd ??= manager.outboundBaseCwd(chatKey);
     let failed = false;
     // Check each API attempt, including retries/fallbacks after an in-flight upload.
     const tracked = async <T>(upload: () => Promise<T>) => {
-      assertTopicOpen(chatKey);
+      beforeSend?.(); assertTopicOpen(chatKey);
       const result = await upload();
       bumpActivity(chatKey);
       return result;
@@ -101,6 +101,7 @@ export function createFileSender({ bot, manager, send, tr }: Pick<TelegramUiHost
     };
     const reportOutboundFailure = async (label: string, error: unknown): Promise<"stop" | "continue"> => {
       checkAbort(signal);
+      beforeSend?.();
       if (isTopicDeleted(chatKey) || error instanceof DeletedTopicError) return "stop";
       if (isThreadNotFoundError(error)) { if (strictTopic) throw error; log("topic_not_found"); return "stop"; }
       const blocked = error instanceof OutboundFileError;
@@ -110,7 +111,7 @@ export function createFileSender({ bot, manager, send, tr }: Pick<TelegramUiHost
       try {
         await send(chatKey, tr(chatKey, "outboundError", {
           label, reason: tr(chatKey, reason),
-        }), undefined, signal);
+        }), undefined, signal, beforeSend);
       } catch (noticeError) {
         checkAbort(signal);
         if (isTopicDeleted(chatKey) || noticeError instanceof DeletedTopicError) return "stop";
@@ -177,7 +178,7 @@ export function createFileSender({ bot, manager, send, tr }: Pick<TelegramUiHost
     }
     if (await flushPhotos() === "stop") return;
     checkAbort(signal);
-    if (truncated > 0 && !isTopicDeleted(chatKey)) await send(chatKey, tr(chatKey, "outboundTruncated", { count: truncated }), undefined, signal);
+    if (truncated > 0 && !isTopicDeleted(chatKey)) await send(chatKey, tr(chatKey, "outboundTruncated", { count: truncated }), undefined, signal, beforeSend);
     if (strictTopic && failed) throw new Error("cron_file_delivery_failed");
   });
 }

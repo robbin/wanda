@@ -63,7 +63,7 @@
 ### 3. 挂载知识库后的日常速记与结构体检
 
 - 配置 `KNOWLEDGE_ROOT` 后，无需切 `cwd` 即可在任意会话用 `knowledge_overview`、`knowledge_search`、`knowledge_links` 查阅目录与双向链接；手机端随手灵感可直接发 `/note`（零 Token 本地直写收件箱）或让 Agent 调用 `knowledge_capture`。
-- 可在 `schedules.json` 配一条每周只读巡检任务调用 `knowledge_health` 并开启 `heartbeat: true`（详见 [完整参考手册](./reference.zh-CN.md#定时任务与主动触达cron--heartbeat)），无断链、损坏 frontmatter 或同步冲突时返回 `[[NO_NOTIFY]]` 保持静默，有异常才推送摘要。
+- 可以在 Telegram 里说：“每周日早上 9 点用 `knowledge_health` 检查知识库，只在有断链、frontmatter 损坏或同步冲突时通知我。”指定 `mode: "plan"` 和 `heartbeat: true`，检查正常时返回 `[[NO_NOTIFY]]` 保持静默。在 `default` 下核对卡片上的时区和投递目标，确认一次即可。用 `/cron` 查看下次运行时间或停用任务，也可[在本机编辑 schedules.json](./reference.zh-CN.md#定时任务与主动触达cron--heartbeat)。
 
 ## 推荐的日常闭环节奏
 

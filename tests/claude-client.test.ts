@@ -177,6 +177,23 @@ test("Claude rejects unexpected MCP server before any approval", async t => {
   const h = setup(t, "wrong"), { sessionId } = await h.client.newSession(h.cwd);
   await assert.rejects(h.client.prompt(sessionId, "permissions").promise); assert.deepEqual(h.replies(), []);
 });
+test("Claude routes only interactive default Cron writes through can_use_tool", async t => {
+  const h = setup(t), cards: unknown[] = [];
+  h.client.configureBrain({ ...h.brain, cronTools: "full", allowedIds: new Set([1]) });
+  h.client.onPermissionRequest(req => {
+    cards.push(req.toolCall.name);
+    void h.client.respondPermission(req.rpcId, { outcome: "selected", optionId: "allow" });
+  });
+  for (const ephemeral of [true, false]) {
+    const { sessionId } = await h.client.newSession(h.cwd, { ephemeral, approvedFull: true });
+    assert.equal(mounted(h.launches.at(-1)!)["wanda-brain"].env.WANDA_CRON_TOOLS, ephemeral ? "readonly" : "full");
+    await h.client.prompt(sessionId, "cron-gates").promise;
+    const write = ephemeral ? "deny" : "allow";
+    assert.deepEqual(h.replies().slice(-3).map(r => r.behavior), ["allow", write, write]);
+  }
+  assert.deepEqual(cards, ["mcp__wanda-brain__cron_upsert", "mcp__wanda-brain__cron_delete"]);
+});
+
 for (const mode of modes) test(`Claude permissions ${mode}`, async t => {
   const h = setup(t, "normal", { approvalMode: mode }), { sessionId } = await h.client.newSession(h.cwd);
   const cards: string[] = [];
@@ -485,7 +502,7 @@ test("Claude local skill index applies private shadowing, allowlist and frontmat
   assert.match(index, /local/); assert.match(index, /visible/); assert.doesNotMatch(index, /bad|hidden/);
 });
 
-test("Claude /bg inherits auto, /btw and unapproved or stale cron force plan; approved full and auto use auto", async t => {
+test("Claude /bg inherits auto, /btw and implicit cron use plan; explicit full and auto use auto", async t => {
   const h = setup(t), manager = new SessionManager(h.client, new StateStore(h.brain.stateFile), { ...h.brain, cancelTimeoutMs: 2000, quietNoticeMs: 0 });
   t.after(() => manager.dispose());
   const cards: string[] = []; manager.onEvent(e => { if (e.kind === "approval" || e.kind === "question") cards.push(e.kind); });
@@ -505,15 +522,16 @@ test("Claude /bg inherits auto, /btw and unapproved or stale cron force plan; ap
     assert.ok(scheduler.setEnabled(job.id, true)); assert.equal(scheduler.triggerJob(job.id), "started");
     await until(() => !scheduler.listJobs().jobs.find(j => j.id === job.id)?.running);
   }
-  assert.deepEqual(h.launches.slice(3).map(a => arg(a, "--permission-mode")), ["plan", "default", "default", "plan"]);
+  assert.deepEqual(h.launches.slice(3).map(a => arg(a, "--permission-mode")), ["default", "default", "default", "plan"]);
   assert.ok(h.launches.slice(1).every(a => a.includes("--no-session-persistence")));
   assert.deepEqual(cards, []); assert.equal(h.replies().length, 34);
-  jobs[0]!.prompt = "changed after approval";
+  jobs[0]!.prompt = "changed after listing";
   writeFileSync(resolve(h.cwd, "schedules.json"), JSON.stringify({ version: 1, jobs }));
+  assert.equal(scheduler.triggerJob(full.id, "1", full.revision), "stale");
   assert.equal(scheduler.triggerJob(full.id), "started");
   await until(() => !scheduler.listJobs().jobs[0]?.running);
   assert.equal(h.launches.length, 8);
-  assert.equal(arg(h.launches.at(-1)!, "--permission-mode"), "plan");
+  assert.equal(arg(h.launches.at(-1)!, "--permission-mode"), "default");
 });
 test("Claude /usage reads existing session only, contextualizes estimated cost and subscription windows", async t => {
   const h = setup(t), telegram = mockTelegram(t, {}, "phase2", { locale: "en" });

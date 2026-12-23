@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { redact } from "../../logger.js";
+import { BRAIN_TOOLS, confirmInDefault } from "../../policy/brain-tools.js";
 import { buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
 import type { AccountRateLimits, AcpConfigOption, PromptContentBlock } from "../types.js";
 import { APPROVAL_MODES as modes, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
@@ -58,7 +59,11 @@ export function inputBlocks(content: string | PromptContentBlock[]) {
 export function threadConfig(brain?: BrainMcpOptions): Fields | undefined {
   const mcp = brain && buildBrainMcp(brain);
   if (!mcp) return;
-  return { [`mcp_servers.${mcp.name}`]: { command: mcp.command, args: mcp.args, env: Object.fromEntries(mcp.env.map(e => [e.name, e.value])) } };
+  // Ask the native server for a callback on every schedule mutation, including after mode changes.
+  const tools = brain?.cronTools === "full" ? Object.fromEntries(Object.keys(BRAIN_TOOLS)
+    .filter(confirmInDefault).map(name => [name, { approval_mode: "prompt" }])) : undefined;
+  return { [`mcp_servers.${mcp.name}`]: { command: mcp.command, args: mcp.args,
+    env: Object.fromEntries(mcp.env.map(e => [e.name, e.value])), ...(tools && { tools }) } };
 }
 const windowSchema = z.object({ usedPercent: z.number().nonnegative(), windowDurationMins: z.number().int().positive().nullish(),
   resetsAt: z.number().int().nonnegative().max(253402300799).nullish() });

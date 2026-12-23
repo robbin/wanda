@@ -6,8 +6,8 @@ import { resolve } from "node:path";
 import { safeLogs } from "../src/commands/service/execute.js";
 import { loadConfig } from "../src/config.js";
 import { CronScheduler, type CronDelivery } from "../src/bridge/cron/scheduler.js";
-import { hash, canonicalReview } from "../src/core/canonical-hash.js";
-import { jobHash, schedules, toCronExecutionMode } from "../src/bridge/cron/definition.js";
+import { ScheduleStore } from "../src/bridge/cron/store.js";
+import { definitionRevision, schedules, toCronExecutionMode } from "../src/bridge/cron/definition.js";
 import { SessionManager, type IsolatedTaskOptions, type IsolatedTaskResult } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import type { AgentBackend } from "../src/backend/types.js";
@@ -24,14 +24,16 @@ function files(t: TestContext) {
   return { root, cwd, stateFile, options, path, put };
 }
 const basic = { id: "daily", cron: "* * * * *", prompt: "Check" };
-test("only auto requires renewed approval; historical non-full modes execute read-only", t => {
+test("revisions bind normalized definitions, backend and target; legacy modes retain execution semantics", t => {
   const h = files(t);
   h.put(["full", "auto", "plan", "default", "accept-edits"].map(mode => ({ ...basic, id: mode, mode })));
   for (const agentBackend of ["agy", "pi", "claude", "codex"] as const) {
     const { jobs } = schedules({ ...h.options, agentBackend });
     for (const job of jobs) {
-      const previous = hash(canonicalReview({ agentBackend, job }));
-      assert.equal(jobHash(job, agentBackend, undefined) === previous, job.mode !== "auto");
+      const revision = definitionRevision(job, agentBackend);
+      assert.equal(definitionRevision({ ...job }, agentBackend), revision);
+      assert.notEqual(definitionRevision(job, agentBackend, "/bin/echo"), revision);
+      assert.notEqual(definitionRevision({ ...job, enabled: false }, agentBackend), revision);
       assert.equal(toCronExecutionMode(job.mode), ["full", "auto"].includes(job.mode) ? job.mode : "plan");
     }
   }
@@ -62,11 +64,12 @@ function scheduling(t: TestContext, concurrency = 1, enabled = true, deliver?: C
   } };
   const scheduler = new CronScheduler(config, manager, deliver ?? (async (_j, result) => { deliveries.push(result); return result.status; }), { now: () => now });
   t.after(() => scheduler.stop());
-  const approveAll = () => { for (const job of scheduler.listJobs().jobs) assert.ok(scheduler.setEnabled(job.id, true)); };
-  return { ...h, config, manager, starts, finishes, deliveries, scheduler, approveAll, setTime: (value: string | number) => { now = new Date(value); } };
+  return { ...h, config, manager, starts, finishes, deliveries, scheduler, setTime: (value: string | number) => { now = new Date(value); } };
 }
 // Drive the actual callback with a separate wall clock (including sleep and DST jumps).
 function wakeups(t: TestContext) {
+  // Exercise the stat-only fallback independently of native notifications and their debounce.
+  t.mock.method(fs, "watch", () => { throw new Error("watch unavailable"); });
   const timers = t.mock.method(globalThis, "setTimeout"), cleared = t.mock.method(globalThis, "clearTimeout");
   return (delay?: number) => {
     const live = timers.mock.calls.filter(c => !cleared.mock.calls.some(d => d.arguments[0] === c.result));
@@ -80,7 +83,7 @@ function wakeups(t: TestContext) {
 }
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
-test("disabled cron starts no timer; unchanged empty and unapproved tables only stat both files", async t => {
+test("disabled cron starts no timer; unchanged empty and disabled tables only stat both files", async t => {
   const disabled = scheduling(t, 1, false), h = scheduling(t);
   h.put([]); h.scheduler.setModel({ model: "test" });
   const wake = wakeups(t), opens = t.mock.method(fs, "openSync"), stats = t.mock.method(fs, "lstatSync");
@@ -91,16 +94,53 @@ test("disabled cron starts no timer; unchanged empty and unapproved tables only 
   wake(300_000)(); wake(300_000)();
   assert.equal(opens.mock.callCount(), 2);
   assert.deepEqual(stats.mock.calls.map(c => c.arguments[0]), [h.path, resolve(h.root, "state/cron-state.json"), h.path, resolve(h.root, "state/cron-state.json")]);
-  h.put([basic]); wake(300_000)();
+  h.put([{ ...basic, enabled: false }]); wake(300_000)();
   const reads = opens.mock.callCount();
   wake(300_000)(); assert.equal(opens.mock.callCount(), reads);
   await h.scheduler.stop(); wake();
 });
 
+test("watch wakes an idle scheduler on create, atomic replacement and removal, and closes on stop", async t => {
+  const h = scheduling(t), store = new ScheduleStore(h.options);
+  h.scheduler.start();
+  assert.ok(h.scheduler["watcher"]);
+  store.upsertJob("daily", { prompt: "first", cron: basic.cron }, "missing");
+  await until(() => h.starts.length === 1);
+  h.finishes.shift()!(); await until(() => !h.scheduler.listJobs().jobs[0]?.running);
+  store.upsertJob("second", { prompt: "second", cron: basic.cron }, store.read().version);
+  await until(() => h.starts.length === 2);
+  assert.equal(h.starts[1]!.id, "second");
+  h.finishes.shift()!(); await until(() => !h.scheduler.listJobs().jobs[1]?.running);
+  fs.unlinkSync(h.path);
+  await until(() => h.scheduler["plan"]?.idle && !h.scheduler["plan"]?.schedules);
+  const watcher = h.scheduler["watcher"]!;
+  watcher.emit("change", "rename", "ignored.tmp");
+  assert.equal(h.scheduler["debounce"], undefined);
+  watcher.emit("change", "rename", "schedules.json");
+  const pending = h.scheduler["debounce"]!;
+  assert.equal(pending.hasRef(), false);
+  watcher.emit("change", "change", "schedules.json");
+  assert.notEqual(h.scheduler["debounce"], pending);
+  await h.scheduler.stop();
+  assert.equal(h.scheduler["watcher"], undefined);
+  assert.equal(h.scheduler["debounce"], undefined);
+  assert.equal(h.scheduler["timer"], undefined);
+});
+
+test("watch errors fall back to polling without disabling scheduling", async t => {
+  const h = scheduling(t);
+  h.scheduler.start();
+  h.scheduler["watcher"]!.emit("error", new Error("watch failed"));
+  assert.equal(h.scheduler["watcher"], undefined);
+  assert.ok(h.scheduler["timer"]);
+  h.put([basic]); h.scheduler.tick(); await settle();
+  assert.equal(h.starts.length, 1);
+});
+
 test("on/off/run/cancel replace a single deadline; completion re-arms an exact at wake", async t => {
   const h = scheduling(t), wake = wakeups(t);
   h.put([{ id: "once", at: "2026-01-01T00:00:25Z", prompt: "one" }]);
-  h.scheduler.start(); wake(300_000);
+  h.scheduler.start(); wake(25_000);
   assert.ok(h.scheduler.setEnabled("once", true)); wake(25_000);
   assert.ok(h.scheduler.setEnabled("once", false)); wake(300_000);
   assert.ok(h.scheduler.setEnabled("once", true)); wake(25_000);
@@ -115,7 +155,7 @@ test("on/off/run/cancel replace a single deadline; completion re-arms an exact a
 });
 
 test("cancelling queued scheduled work does not requeue it on a concurrent completion", async t => {
-  const h = scheduling(t); h.put([basic, { ...basic, id: "second" }]); h.approveAll();
+  const h = scheduling(t); h.put([basic, { ...basic, id: "second" }]);
   h.scheduler.start(); await settle();
   assert.ok(h.scheduler.cancelJob("second")); assert.equal(h.scheduler.cancelJob("second"), false);
   h.finishes.shift()!(); await settle();
@@ -126,7 +166,7 @@ const blocker = { id: "blocker", at: "2027-01-01T00:00:00Z", prompt: "hold" };
 const dueOnce = { id: "once", at: "2026-01-01T00:00:00Z", prompt: "once" };
 
 test("cancelled queued at stays consumed through the grace window and restart", async t => {
-  const h = scheduling(t); h.put([blocker, dueOnce]); h.approveAll();
+  const h = scheduling(t); h.put([blocker, dueOnce]);
   h.scheduler.triggerJob("blocker"); h.scheduler.start(); await settle();
   assert.ok(h.scheduler.listJobs().jobs[1]!.queued);
   assert.ok(h.scheduler.cancelJob("once"));
@@ -148,7 +188,7 @@ test("cancelled queued at stays consumed through the grace window and restart", 
 });
 
 test("cancelled queued interval waits a full interval from cancellation", async t => {
-  const h = scheduling(t); h.put([blocker, { id: "repeat", everyMinutes: 3, prompt: "repeat" }]); h.approveAll();
+  const h = scheduling(t); h.put([blocker, { id: "repeat", everyMinutes: 3, prompt: "repeat" }]);
   h.scheduler.triggerJob("blocker"); h.scheduler.start(); await settle();
   h.setTime("2026-01-01T00:03:00Z"); h.scheduler.tick();
   assert.ok(h.scheduler.listJobs().jobs[1]!.queued);
@@ -164,7 +204,7 @@ test("cancelled queued interval waits a full interval from cancellation", async 
 });
 
 test("queued cron cancellation consumes only its original wall slot even with explicit ticks", async t => {
-  const h = scheduling(t); h.put([blocker, { ...basic, timezone: "UTC" }]); h.approveAll();
+  const h = scheduling(t); h.put([blocker, { ...basic, timezone: "UTC" }]);
   h.scheduler.triggerJob("blocker"); h.scheduler.tick(); await settle();
   assert.ok(h.scheduler.cancelJob("daily"));
   assert.equal(h.scheduler.listJobs().jobs[1]!.lastTriggeredSlot, "2026-01-01T00:00");
@@ -176,7 +216,7 @@ test("queued cron cancellation consumes only its original wall slot even with ex
 });
 
 test("scheduled cancellation between pump and execute consumes the trigger without starting", async t => {
-  const h = scheduling(t); h.put([dueOnce]); h.approveAll();
+  const h = scheduling(t); h.put([dueOnce]);
   h.scheduler.start();
   assert.ok(h.scheduler.cancelJob("once")); await settle();
   h.setTime("2026-01-01T00:01:00Z"); h.scheduler.tick(); await settle();
@@ -185,7 +225,7 @@ test("scheduled cancellation between pump and execute consumes the trigger witho
 });
 
 test("cancelling a running scheduled interval preserves its already claimed start", async t => {
-  const h = scheduling(t); h.put([{ id: "repeat", everyMinutes: 2, prompt: "repeat" }]); h.approveAll();
+  const h = scheduling(t); h.put([{ id: "repeat", everyMinutes: 2, prompt: "repeat" }]);
   h.setTime("2026-01-01T00:02:00Z"); h.scheduler.start(); await settle();
   h.setTime("2026-01-01T00:03:15Z"); assert.ok(h.scheduler.cancelJob("repeat")); await settle();
   const job = h.scheduler.listJobs().jobs[0]!;
@@ -195,7 +235,7 @@ test("cancelling a running scheduled interval preserves its already claimed star
 });
 
 for (const queued of [false, true]) test("manual cancellation leaves the automatic interval intact: queued=" + queued, async t => {
-  const h = scheduling(t); h.put([blocker, { id: "repeat", everyMinutes: 3, prompt: "repeat" }]); h.approveAll();
+  const h = scheduling(t); h.put([blocker, { id: "repeat", everyMinutes: 3, prompt: "repeat" }]);
   h.setTime("2026-01-01T00:03:00Z"); h.scheduler.start(); await settle();
   h.finishes.shift()!(); await settle();
   h.setTime("2026-01-01T00:04:30Z");
@@ -211,7 +251,7 @@ for (const queued of [false, true]) test("manual cancellation leaves the automat
 });
 
 test("failed queued cancellation persistence is reported and retried before dispatch", async t => {
-  const h = scheduling(t); h.put([blocker, dueOnce]); h.approveAll();
+  const h = scheduling(t); h.put([blocker, dueOnce]);
   h.scheduler.triggerJob("blocker"); h.scheduler.start(); await settle();
   const write = t.mock.method(h.scheduler["state"], "update", () => { throw new Error("write failed"); });
   assert.throws(() => h.scheduler.cancelJob("once"), /write failed/);
@@ -223,19 +263,212 @@ test("failed queued cancellation persistence is reported and retried before disp
   assert.equal(h.scheduler.listJobs().jobs[1]!.lastStatus, "cancelled");
 });
 
-test("cancelling a stale queue entry cannot consume a newly approved job with the same id", async t => {
-  const h = scheduling(t); h.put([blocker, dueOnce]); h.approveAll();
+test("cancelling a stale queue entry cannot consume a replacement job with the same id", async t => {
+  const h = scheduling(t); h.put([blocker, dueOnce]);
   h.scheduler.triggerJob("blocker"); h.scheduler.start(); await settle();
+  const stale = h.scheduler.listJobs().jobs[1]!.runId;
+  assert.ok(stale);
   h.put([blocker, { ...dueOnce, prompt: "replacement" }]);
   assert.ok(h.scheduler.setEnabled("once", true));
-  assert.ok(h.scheduler.cancelJob("once"));
+  assert.equal(h.scheduler.cancelJob("once", stale), false);
   h.finishes.shift()!(); await settle();
   assert.equal(h.starts[1]!.prompt, "replacement");
   assert.equal(h.starts[1]!.source, "scheduled");
 });
 
+for (const change of ["reschedule", "recreate"] as const)
+  test("stale queued work releases its ID for a due replacement: " + change, async t => {
+    const h = scheduling(t);
+    const first = { ...basic, cron: "0 * * * *", timezone: "UTC" };
+    h.put([blocker, first]); h.scheduler.triggerJob("blocker"); h.scheduler.tick(); await settle();
+    const queued = h.scheduler.listJobs().jobs[1]!;
+    assert.ok(queued.queued && queued.runId);
+    h.setTime("2026-01-01T00:01Z");
+    if (change === "recreate") {
+      h.put([blocker]); h.scheduler.tick();
+      assert.equal(h.scheduler.listJobs().jobs.length, 1);
+    }
+    h.put([blocker, { ...first, prompt: "updated", cron: "1 * * * *" }]);
+    h.scheduler.tick();
+    const replacement = h.scheduler.listJobs().jobs[1]!;
+    assert.ok(replacement.queued && replacement.runId);
+    assert.notEqual(replacement.runId, queued.runId);
+    assert.equal(h.scheduler.cancelJob("daily", queued.runId), false);
+    h.setTime("2026-01-01T00:02Z");
+    h.finishes.shift()!(); await settle();
+    assert.deepEqual(h.starts.map(o => o.prompt), ["hold", "updated"]);
+    const running = h.scheduler.listJobs().jobs[1]!;
+    assert.equal(running.runId, replacement.runId);
+    assert.equal(running.queued, false);
+    assert.equal(running.lastTriggeredSlot, "2026-01-01T00:01");
+  });
+
+test("a future replacement has no phantom queue flag even before the watcher fires", async t => {
+  const h = scheduling(t); h.put([blocker, dueOnce]);
+  h.scheduler.triggerJob("blocker"); h.scheduler.tick(); await settle();
+  const queued = h.scheduler.listJobs().jobs[1]!;
+  assert.ok(queued.queued && queued.runId);
+  h.put([blocker, { ...dueOnce, at: "2026-01-01T01:00:00Z" }]);
+  const future = h.scheduler.listJobs().jobs[1]!;
+  assert.equal(future.runId, undefined); assert.equal(future.queued, false);
+  h.scheduler.tick();
+  assert.equal(h.scheduler.cancelJob("once", queued.runId), false);
+  h.finishes.shift()!(); await settle();
+  assert.deepEqual(h.starts.map(o => o.id), ["blocker"]);
+  assert.equal(h.scheduler.listJobs().jobs[1]!.lastRunAt, undefined);
+});
+
+test("disabling a started job affects only future runs, not delivery or status", async t => {
+  const h = scheduling(t); h.put([basic]);
+  h.scheduler.start(); await settle();
+  assert.equal(h.starts[0]?.source, "scheduled");
+  assert.ok(h.scheduler.setEnabled("daily", false));
+  h.finishes.shift()!(); await settle();
+  const job = h.scheduler.listJobs().jobs[0]!;
+  assert.equal(job.enabled, false);
+  assert.equal(job.lastRunAt, "2026-01-01T00:00:00.000Z");
+  assert.equal(job.lastStatus, "ok");
+  assert.deepEqual(h.deliveries.map(d => d.text), ["done"]);
+  h.setTime("2026-01-01T00:01Z"); h.scheduler.tick(); await settle();
+  assert.equal(h.starts.length, 1);
+});
+
+test("a disabled job still exposes its started run for cancellation", async t => {
+  const h = scheduling(t); h.put([basic]);
+  h.scheduler.start(); await settle();
+  const runId = h.scheduler.listJobs().jobs[0]!.runId;
+  assert.ok(runId);
+  assert.ok(h.scheduler.setEnabled("daily", false));
+  assert.equal(h.scheduler.listJobs().jobs[0]!.runId, runId);
+  assert.ok(h.scheduler.cancelJob("daily", runId)); await settle();
+  assert.equal(h.starts[0]!.signal!.aborted, true);
+  assert.equal(h.deliveries.length, 0);
+  assert.equal(h.scheduler.listJobs().jobs[0]!.lastStatus, "cancelled");
+});
+
+test("rescheduling and renaming a started run keeps its original delivery and records completion", async t => {
+  const h = scheduling(t, 1, true, async (job, _, ctx) => {
+    assert.equal(job.name, "daily");
+    assert.equal(job.prompt, basic.prompt);
+    ctx.messageIds!.push(123);
+    return "ok";
+  });
+  h.put([basic]); h.scheduler.tick(); await settle();
+  const runId = h.scheduler.listJobs().jobs[0]!.runId;
+  assert.ok(runId);
+  h.put([{ id: "daily", name: "Updated", prompt: "new", everyMinutes: 10 }]); h.scheduler.tick();
+  assert.equal(h.scheduler.listJobs().jobs[0]!.runId, runId);
+  h.finishes.shift()!(); await settle();
+  const job = h.scheduler.listJobs().jobs[0]!;
+  assert.equal(job.lastStatus, "ok");
+  assert.equal(job.nextRunAt, "2026-01-01T00:10:00.000Z");
+  assert.equal(h.scheduler.lookupReply("1", 123)?.jobName, "daily");
+});
+
+for (const target of [{ chatId: 2 }, { threadId: 8 }]) test("changed destination suppresses delivery without losing run identity: " + JSON.stringify(target), async t => {
+  const h = scheduling(t); h.options.allowedIds.add(2); h.put([basic]);
+  h.scheduler.tick(); await settle();
+  const runId = h.scheduler.listJobs().jobs[0]!.runId;
+  assert.ok(runId);
+  h.put([{ ...basic, ...target }]); h.scheduler.tick();
+  assert.equal(h.scheduler.listJobs().jobs[0]!.runId, runId);
+  h.finishes.shift()!(); await settle();
+  assert.equal(h.deliveries.length, 0);
+  assert.equal(h.scheduler.listJobs().jobs[0]!.lastStatus, "ok");
+  h.scheduler.triggerJob("daily"); await settle();
+  const next = h.scheduler.listJobs().jobs[0]!.runId;
+  assert.ok(next); h.put([basic]);
+  assert.ok(h.scheduler.cancelJob("daily", next)); await settle();
+  assert.equal(h.scheduler.listJobs().jobs[0]!.lastStatus, "cancelled");
+});
+
+test("stale cancel controls cannot abort a new manual run but its own control survives edits", async t => {
+  const h = scheduling(t); h.put([basic]);
+  h.scheduler.triggerJob("daily"); await settle();
+  const first = h.scheduler.listJobs().jobs[0]!.runId;
+  assert.ok(first);
+  h.finishes.shift()!(); await settle();
+  h.scheduler.triggerJob("daily"); await settle();
+  const second = h.scheduler.listJobs().jobs[0]!.runId;
+  assert.ok(second); assert.notEqual(first, second);
+  assert.equal(h.scheduler.cancelJob("daily", first), false);
+  h.put([{ ...basic, prompt: "changed" }]);
+  assert.equal(h.scheduler.listJobs().jobs[0]!.runId, second);
+  assert.ok(h.scheduler.cancelJob("daily", second)); await settle();
+  assert.equal(h.starts[1]!.signal!.aborted, true);
+  assert.equal(h.deliveries.length, 1);
+});
+
+test("only a scan of a valid table prunes slots; identical recreation retires the old run", async t => {
+  const h = scheduling(t); h.put([basic]);
+  h.scheduler.tick(); await settle();
+  const path = resolve(h.root, "state/cron-state.json"), claimed = fs.readFileSync(path);
+  h.put([]); assert.deepEqual(h.scheduler.listJobs().jobs, []);
+  assert.deepEqual(fs.readFileSync(path), claimed);
+  fs.writeFileSync(h.path, ""); h.scheduler.tick();
+  fs.unlinkSync(h.path); h.scheduler.tick();
+  assert.deepEqual(fs.readFileSync(path), claimed);
+  h.put([]); h.scheduler.tick();
+  assert.deepEqual(JSON.parse(fs.readFileSync(path, "utf8")).jobs, {});
+  h.put([basic]);
+  h.scheduler["state"].patch("daily", { lastStatus: "timeout", consecutiveFailures: 3 });
+  h.finishes.shift()!(); await settle();
+  assert.equal(h.scheduler.listJobs().jobs[0]!.lastStatus, "timeout");
+  assert.equal(h.deliveries.length, 0);
+});
+
+test("a deletion seen between scans retires even an identical same-ID manual replacement", async t => {
+  const h = scheduling(t, 1, false); h.put([basic]);
+  h.scheduler.triggerJob("daily"); await settle();
+  const runId = h.scheduler.listJobs().jobs[0]!.runId;
+  assert.ok(runId);
+  h.put([]); assert.deepEqual(h.scheduler.listJobs().jobs, []);
+  h.put([basic]);
+  assert.equal(h.scheduler.listJobs().jobs[0]!.runId, undefined);
+  assert.equal(h.scheduler.cancelJob("daily", runId), false);
+  h.finishes.shift()!(); await settle();
+  assert.equal(h.deliveries.length, 0);
+  assert.equal(h.scheduler.listJobs().jobs[0]!.lastStatus, undefined);
+});
+
+test("deletion and recreation during delivery cannot inherit status or broadcast from the old run", async t => {
+  const h = scheduling(t, 1, true, async (_, __, ctx) => {
+    ctx.messageIds!.push(123);
+    h.put([]); h.scheduler.tick();
+    h.put([{ ...basic, prompt: "replacement" }]);
+    return "ok";
+  });
+  h.put([basic]); h.scheduler.tick(); await settle();
+  h.finishes.shift()!(); await settle();
+  assert.equal(h.scheduler.listJobs().jobs[0]!.lastStatus, undefined);
+  assert.equal(h.scheduler.lookupReply("1", 123), undefined);
+});
+
+test("a newer claim is not overwritten even when the effective definition is identical", async t => {
+  const h = scheduling(t); h.put([basic]);
+  h.scheduler.tick(); await settle();
+  const next = { lastRunAt: "2026-01-01T00:01:00Z", lastStatus: "timeout" as const };
+  h.scheduler["state"].patch("daily", next);
+  h.finishes.shift()!(); await settle();
+  const job = h.scheduler.listJobs().jobs[0]!;
+  assert.equal(job.lastRunAt, next.lastRunAt);
+  assert.equal(job.lastStatus, next.lastStatus);
+});
+
+test("retrying a failed cancellation skips a replaced definition", async t => {
+  const h = scheduling(t); h.put([blocker, dueOnce]);
+  h.scheduler.triggerJob("blocker"); h.scheduler.tick(); await settle();
+  const write = t.mock.method(h.scheduler["state"], "update", () => { throw new Error("write failed"); });
+  assert.throws(() => h.scheduler.cancelJob("once"), /write failed/);
+  write.mock.restore();
+  h.put([blocker, { ...dueOnce, prompt: "replacement" }]); h.scheduler.tick();
+  h.finishes.shift()!(); await settle();
+  assert.equal(h.starts[1]!.prompt, "replacement");
+  assert.equal(h.scheduler.listJobs().jobs[1]!.lastStatus, undefined);
+});
+
 test("interval wake uses the actual start, skips missed periods and recalculates after sleep", async t => {
-  const h = scheduling(t); h.put([{ id: "interval", everyMinutes: 1, prompt: "check" }]); h.approveAll();
+  const h = scheduling(t); h.put([{ id: "interval", everyMinutes: 1, prompt: "check" }]);
   const wake = wakeups(t);
   h.setTime("2026-01-01T00:00:17Z"); h.scheduler.start();
   const fire = wake(43_000);
@@ -247,8 +480,8 @@ test("interval wake uses the actual start, skips missed periods and recalculates
 test("far cron caches its next slot, defers preflight and rejects a replaced script at the deadline", async t => {
   const h = scheduling(t), script = resolve(h.cwd, "check.mjs");
   fs.writeFileSync(script, "");
-  h.put([{ ...basic, cron: "5 0 * * *", timezone: "UTC", preflight: { command: "./check.mjs" } }]); h.approveAll();
-  const wake = wakeups(t), validate = t.mock.method(h.scheduler, "preflightTarget");
+  h.put([{ ...basic, cron: "5 0 * * *", timezone: "UTC", preflight: { command: "./check.mjs" } }]);
+  const wake = wakeups(t), validate = t.mock.method(ScheduleStore.prototype, "identity");
   const parts = t.mock.method(Intl.DateTimeFormat.prototype, "formatToParts");
   h.scheduler.start(); const searches = parts.mock.callCount();
   assert.ok(searches > 0);
@@ -262,20 +495,18 @@ test("far cron caches its next slot, defers preflight and rejects a replaced scr
   assert.equal(h.scheduler.listJobs().jobs[0]!.lastRunAt, undefined);
 });
 
-test("scheduled wakes invalidate changed, unreadable, corrupt or deleted files without reusing consent", async t => {
+test("scheduled wakes reject unreadable or corrupt files and recover without approval", async t => {
   const h = scheduling(t), state = resolve(h.root, "state/cron-state.json");
   const job = { ...basic, cron: "1 0 * * *", timezone: "UTC" };
-  h.put([job]); h.approveAll(); const wake = wakeups(t); h.scheduler.start();
+  h.put([job]); h.scheduler.setModel({}); const wake = wakeups(t); h.scheduler.start();
   fs.chmodSync(h.path, 0); wake(60_000)(); assert.equal(h.scheduler["plan"], undefined);
   fs.chmodSync(h.path, 0o600); fs.writeFileSync(h.path, "{"); wake(60_000)();
-  h.setTime("2026-01-01T00:01Z"); h.put([{ ...job, prompt: "changed" }]); wake(60_000)();
+  h.setTime("2026-01-01T00:01Z");
   h.put([job]); fs.writeFileSync(state, "{"); wake(60_000)(); assert.equal(fs.readFileSync(state, "utf8"), "{");
-  fs.unlinkSync(state); wake(60_000)(); await settle(); wake(300_000);
+  fs.unlinkSync(state); fs.unlinkSync(h.path); wake(60_000)();
   assert.equal(h.starts.length, 0);
-  h.setTime("2026-01-01T00:00Z"); h.approveAll();
-  fs.unlinkSync(h.path); wake(60_000)();
-  h.put([job]); h.setTime("2026-01-01T00:01Z"); wake(300_000)(); await settle();
-  assert.equal(h.starts.length, 0); assert.equal(h.scheduler.listJobs().jobs[0]!.approved, false);
+  h.put([{ ...job, prompt: "changed" }]); wake(300_000)(); await settle();
+  assert.equal(h.starts[0]!.prompt, "changed");
 });
 
 test("an idle polling hint is never the write baseline for state changes", t => {
@@ -296,7 +527,7 @@ test("an idle polling hint is never the write baseline for state changes", t => 
 test("rate limiting reorders the wake before delivery finishes; manual success clears backoff", async t => {
   const delivery = Promise.withResolvers<"ok">();
   const h = scheduling(t, 2, true, () => delivery.promise);
-  h.put([basic, { id: "once", prompt: "test", at: "2026-01-01T00:00:20Z" }]); h.approveAll();
+  h.put([basic, { id: "once", prompt: "test", at: "2026-01-01T00:00:20Z" }]);
   t.mock.method(h.manager, "runIsolatedTask", async (o: IsolatedTaskOptions): Promise<IsolatedTaskResult> =>
     ({ status: o.source === "manual" ? "ok" : "error", errorKind: o.source === "manual" ? undefined : "rate_limited",
       text: "", cwd: o.cwd, durationMs: 1 }));
@@ -307,14 +538,56 @@ test("rate limiting reorders the wake before delivery finishes; manual success c
 });
 
 test("a failed scheduled state write backs off instead of spinning on a still-due slot", async t => {
-  const h = scheduling(t); h.put([basic]); h.approveAll(); const wake = wakeups(t);
+  const h = scheduling(t); h.put([basic]); const wake = wakeups(t);
   const patch = t.mock.method(h.scheduler["state"], "patch", () => { throw new Error("write failed"); });
   h.scheduler.start(); await settle(); wake(60_000);
   assert.equal(patch.mock.callCount(), 1); assert.equal(h.starts.length, 0);
 });
 
+for (const [from, to] of [["Asia/Shanghai", "UTC"], ["UTC", "Asia/Shanghai"]] as const)
+  test(`cron zone change ${from} -> ${to} dedupes the real minute across restart, not the next hour`, async t => {
+    const h = scheduling(t), hourly = { ...basic, cron: "0 * * * *" };
+    h.put([{ ...hourly, timezone: from }]);
+    h.setTime("2026-12-23T09:00:00Z"); h.scheduler.tick(); await settle();
+    h.finishes.shift()!(); await settle();
+    const previous = h.scheduler.listJobs().jobs[0]!;
+    assert.equal(previous.lastTriggeredZone, from);
+    assert.equal(previous.lastTriggeredSlot, from === "UTC" ? "2026-12-23T09:00" : "2026-12-23T17:00");
+    // A manual run must not erase the actual minute of the automatic claim.
+    h.setTime("2026-12-23T09:01Z"); h.scheduler.triggerJob("daily"); await settle();
+    h.finishes.shift()!(); await settle(); await h.scheduler.stop();
+    h.put([{ ...hourly, timezone: to }]);
+    let now = new Date("2026-12-23T09:00:45Z");
+    const again = new CronScheduler(h.config, h.manager, async () => "ok", { now: () => now });
+    t.after(() => again.stop());
+    again.tick(); await settle(); assert.equal(h.starts.length, 2);
+    now = new Date("2026-12-23T10:00Z"); again.tick(); await settle();
+    assert.equal(h.starts.length, 3);
+    assert.equal(again.listJobs().jobs[0]!.lastTriggeredZone, to);
+  });
+
+test("legacy Shanghai slots do not suppress UTC after a timezone edit", async t => {
+  const h = scheduling(t); h.put([{ ...basic, cron: "0 * * * *", timezone: "UTC" }]);
+  h.scheduler["state"].patch("daily", { lastRunAt: "2026-12-23T09:00:00Z", lastTriggeredSlot: "2026-12-23T17:00" });
+  h.setTime("2026-12-23T09:00:20Z"); h.scheduler.tick(); await settle();
+  assert.equal(h.starts.length, 0);
+  h.setTime("2026-12-23T10:00Z"); h.scheduler.tick(); await settle();
+  assert.equal(h.starts.length, 1);
+  assert.equal(h.scheduler.listJobs().jobs[0]!.lastTriggeredZone, "UTC");
+});
+
+test("legacy unzoned slots dedupe a repeated DST hour and acquire zone context on the next claim", async t => {
+  const h = scheduling(t); h.put([{ ...basic, timezone: "America/New_York" }]);
+  h.scheduler["state"].patch("daily", { lastRunAt: "2025-11-02T05:30:00Z", lastTriggeredSlot: "2025-11-02T01:30" });
+  for (const time of ["05:30", "06:15", "06:30", "06:31"]) {
+    h.setTime("2025-11-02T" + time + "Z"); h.scheduler.tick(); await settle();
+    assert.equal(h.starts.length, time === "06:31" ? 1 : 0);
+  }
+  assert.equal(h.scheduler.listJobs().jobs[0]!.lastTriggeredZone, "America/New_York");
+});
+
 test("a wake matches only the current minute and deduplicates repeated DST slots after clock changes", async t => {
-  const h = scheduling(t); h.put([{ ...basic, cron: "30 1 * * *", timezone: "America/New_York" }]); h.approveAll();
+  const h = scheduling(t); h.put([{ ...basic, cron: "30 1 * * *", timezone: "America/New_York" }]);
   const wake = wakeups(t);
   h.setTime("2025-11-02T05:29:47Z"); h.scheduler.start();
   h.setTime("2025-11-02T05:31Z"); wake(13_000)(); await settle(); assert.equal(h.starts.length, 0);
@@ -324,7 +597,7 @@ test("a wake matches only the current minute and deduplicates repeated DST slots
 });
 
 test("same-minute persisted dedupe, current-minute only after sleep, restart", async t => {
-  const h = scheduling(t); h.put([basic]); h.approveAll(); h.scheduler.tick(); h.scheduler.tick(); await until(() => h.starts.length === 1);
+  const h = scheduling(t); h.put([basic]); h.scheduler.tick(); h.scheduler.tick(); await until(() => h.starts.length === 1);
   h.finishes.shift()!(); await until(() => !h.scheduler.listJobs().jobs[0]!.running);
   h.scheduler.tick(); assert.equal(h.starts.length, 1); await h.scheduler.stop();
   const again = new CronScheduler(h.config, h.manager, async (_j, r) => r.status, { now: () => new Date("2026-01-01T00:00:45Z") });
@@ -334,13 +607,13 @@ test("same-minute persisted dedupe, current-minute only after sleep, restart", a
 });
 test("everyMinutes skips missed intervals, cron does not replay unmatched past minutes", async t => {
   const h = scheduling(t); h.put([{ id: "interval", everyMinutes: 2, prompt: "Check" }, { ...basic, cron: "5 0 * * *" }]);
-  h.approveAll(); h.scheduler.tick(); assert.equal(h.starts.length, 0); h.setTime("2026-01-01T00:01Z"); h.scheduler.tick(); assert.equal(h.starts.length, 0);
+  h.scheduler.tick(); assert.equal(h.starts.length, 0); h.setTime("2026-01-01T00:01Z"); h.scheduler.tick(); assert.equal(h.starts.length, 0);
   h.setTime("2026-01-01T08:00Z"); h.scheduler.tick(); await until(() => h.starts.length === 1);
   h.finishes.shift()!(); await until(() => h.deliveries.length === 1); h.scheduler.tick(); assert.equal(h.starts.length, 1);
 });
 test("at grace, expired/completed views and manual override while disabled", async t => {
   const h = scheduling(t); h.put([{ id: "once", at: "2025-12-31T23:55:00Z", prompt: "once" }, { id: "old", at: "2025-12-31T23:54:59Z", prompt: "old" }]);
-  h.approveAll(); h.scheduler.tick(); await until(() => h.starts.length === 1);
+  h.scheduler.tick(); await until(() => h.starts.length === 1);
   assert.equal(h.scheduler.listJobs().jobs[0]!.completed, true); assert.equal(h.scheduler.listJobs().jobs[1]!.expired, true);
   h.finishes.shift()!(); await until(() => h.deliveries.length === 1); h.scheduler.tick(); assert.equal(h.starts.length, 1);
   assert.equal(h.scheduler.setEnabled("old", false), true); assert.equal(h.scheduler.triggerJob("old"), "started"); await until(() => h.starts.length === 2);
@@ -351,7 +624,7 @@ test("manual testing does not consume a future at trigger or its persisted compl
   assert.equal(h.starts[0]!.source, "manual");
   h.finishes.shift()!(); await until(() => !h.scheduler.listJobs().jobs[0]!.running);
   assert.equal(h.scheduler.listJobs().jobs[0]!.completed, false);
-  h.approveAll(); h.setTime("2026-01-01T01:00:00Z"); h.scheduler.tick(); await until(() => h.starts.length === 2);
+  h.setTime("2026-01-01T01:00:00Z"); h.scheduler.tick(); await until(() => h.starts.length === 2);
   assert.equal(h.starts[1]!.source, "scheduled"); assert.equal(h.scheduler.listJobs().jobs[0]!.completed, true);
   h.finishes.shift()!(); await until(() => !h.scheduler.listJobs().jobs[0]!.running);
   h.scheduler.tick(); h.setTime("2026-01-01T01:01:00Z"); h.scheduler.tick();
@@ -360,7 +633,7 @@ test("manual testing does not consume a future at trigger or its persisted compl
 test("FIFO, busy dedupe, concurrency 1–3, cancel queued/active and stop await", async t => {
   for (const max of [1, 2, 3]) {
     const h = scheduling(t, max); h.put(Array.from({ length: 5 }, (_, i) => ({ ...basic, id: "job" + i })));
-    h.approveAll(); h.scheduler.tick(); await until(() => h.starts.length === max);
+    h.scheduler.tick(); await until(() => h.starts.length === max);
     assert.equal(h.scheduler.listJobs().jobs.filter(j => j.queued).length, 5 - max);
     assert.equal(h.scheduler.triggerJob("job0"), "busy"); assert.equal(h.scheduler.triggerJob("job4"), "busy");
     assert.equal(h.scheduler.cancelJob("job4"), true); assert.equal(h.scheduler.cancelJob("job4"), false);
@@ -398,18 +671,33 @@ function isolated(t: TestContext) {
     onElicitationRequest: f => { questions.push(f); return () => {}; }, onDisconnect: f => { disconnects.push(f); return () => {}; },
   };
   const store = new StateStore(h.stateFile);
-  const manager = new SessionManager(client, store, { defaultCwd: h.cwd, allowedCwdRoots: [h.root], stateFile: h.stateFile, cancelTimeoutMs: 10, quietNoticeMs: 0 });
+  const manager = new SessionManager(client, store, { defaultCwd: h.cwd, allowedCwdRoots: [h.root], stateFile: h.stateFile,
+    cronTools: "full", allowedIds: new Set([1]), cancelTimeoutMs: 10, quietNoticeMs: 0 });
   // The fake client has no socket/process handle; keep the fixture alive while production timers are unref'ed.
   const keepAlive = setInterval(() => {}, 1000);
   t.after(async () => { try { await manager.dispose(); } finally { clearInterval(keepAlive); } });
   const options: IsolatedTaskOptions = { id: "daily", name: "Daily", cwd: h.cwd, prompt: "check", source: "scheduled", mode: "full", timeoutSeconds: 30 };
   return { ...h, store, manager, client, calls, options, finish: () => finish({ stopReason: "end_turn" }),
     update: (text: string, kind = "agent_message_chunk") => updates.forEach(f => f("isolated" + nextId, { sessionUpdate: kind, content: { type: "text", text } })),
-    permission: (kinds: string[]) => permissions.forEach(f => f({ rpcId: 1, sessionId: "isolated" + nextId, toolCall: { rawInput: {} }, options: kinds.map((kind, i) => ({ optionId: "o" + i, kind, name: kind })) })),
+    permission: (kinds: string[], toolCall: PermissionRequest["toolCall"] = { rawInput: {} }) => permissions.forEach(f => f({ rpcId: 1, sessionId: "isolated" + nextId, toolCall, options: kinds.map((kind, i) => ({ optionId: "o" + i, kind, name: kind })) })),
     question: () => questions.forEach(f => f({ rpcId: 2, sessionId: "isolated" + nextId, mode: "form", message: "Question", requestedSchema: {} })),
     disconnect: () => disconnects.forEach(f => f("test")),
   };
 }
+test("unattended full denies scheduling and native schedule writes before agy auto approval", async t => {
+  const h = isolated(t), run = h.manager.runIsolatedTask(h.options);
+  await until(() => h.calls.some(c => c.kind === "prompt"));
+  const prompt = String(h.calls.find(c => c.kind === "prompt")!.value);
+  assert.match(prompt, /cron_list is read-only/); assert.doesNotMatch(prompt, /cron_upsert/);
+  for (const ToolName of ["cron_delete", "cron_upsert", "cron_list"])
+    h.permission(["allow_always", "allow_once"], { name: "call_mcp_tool", rawInput: { ServerName: "wanda-brain", ToolName, Arguments: {} } });
+  h.permission(["allow_once"], { name: "write_to_file", rawInput: { TargetFile: resolve(h.cwd, "schedules.json") } });
+  assert.deepEqual(h.calls.filter(c => c.kind === "permission").map(c => c.value), [
+    { outcome: "cancelled" }, { outcome: "cancelled" }, { outcome: "selected", optionId: "o1" }, { outcome: "cancelled" },
+  ]);
+  h.finish(); await run;
+});
+
 test("full prefers allow_once, falls back allow_always, never guesses; non-full declines; no interactive elicitation", async t => {
   const h = isolated(t);
   for (const mode of ["full", "auto"] as const) {
@@ -440,7 +728,7 @@ test("isolated results never substitute a reaction for text or hide file request
 
 test("cron strips reactions before delivery even for results outside the isolated runner", async t => {
   const h = scheduling(t);
-  h.put([basic]); h.approveAll();
+  h.put([basic]);
   h.manager.runIsolatedTask = async o => ({ status: "ok", text: "[[react:👍]]", cwd: o.cwd, durationMs: 1 });
   h.scheduler.tick();
   await until(() => h.deliveries.length === 1);
@@ -522,7 +810,7 @@ test("guarded same-profile concurrent startup executes a due at task exactly onc
   const { runGuardedRuntime } = await import("../src/index.js");
   const { RestartGuard } = await import("../src/runtime/restart-guard.js");
   const { EventEmitter } = await import("node:events");
-  const h = scheduling(t); h.put([{ id: "once", at: "2026-01-01T00:00:00Z", prompt: "once" }]); h.approveAll();
+  const h = scheduling(t); h.put([{ id: "once", at: "2026-01-01T00:00:00Z", prompt: "once" }]);
   let finish!: () => void;
   const first = runGuardedRuntime(async hooks => {
     hooks.shutdown(() => h.scheduler.stop()); h.scheduler.tick();
@@ -540,18 +828,18 @@ test("guarded same-profile concurrent startup executes a due at task exactly onc
   again.tick(); await new Promise(r => setImmediate(r)); assert.equal(h.starts.length, 1); await again.stop();
 });
 
-test("reject per-job targets and data dependencies; changes invalidate approval and stale buttons", async t => {
+test("reject per-job targets and data dependencies; changes invalidate stale buttons but enabled jobs run", async t => {
   const h = scheduling(t);
   for (const field of ["backend", "model", "provider", "effort", "approvalScope", "backendDefaults", "contextFrom", "mirrorToSession"]) {
     h.put([{ ...basic, [field]: "x" }]); assert.throws(() => schedules(h.options), field);
   }
-  h.put([basic]); h.approveAll();
-  const before = h.scheduler.listJobs().jobs[0]!.approvedHash;
-  h.put([{ ...basic, prompt: "changed" }]); h.scheduler.tick();
-  assert.equal(h.scheduler.setEnabled("daily", true, before), false);
-  await new Promise(resolve => setImmediate(resolve)); assert.equal(h.starts.length, 0);
-  assert.equal(h.scheduler.listJobs().jobs[0]?.approved, false);
-  h.put([]); h.scheduler.tick(); h.put([basic]); assert.equal(h.scheduler.listJobs().jobs[0]?.approved, false);
+  h.put([basic]);
+  const before = h.scheduler.listJobs().jobs[0]!.revision;
+  h.put([{ ...basic, prompt: "changed" }]);
+  assert.equal(h.scheduler.setEnabled("daily", false, before), false);
+  assert.equal(h.scheduler.triggerJob("daily", "1", before), "stale");
+  h.scheduler.tick(); await settle();
+  assert.equal(h.starts[0]!.prompt, "changed");
 });
 
 test("Cron diagnostics classify local files once per failure without printing schedules or state", t => {
@@ -594,10 +882,11 @@ test("Cron diagnostics classify local files once per failure without printing sc
 });
 
 test("unsafe schedule links and corrupt state never execute or overwrite files", t => {
-  const h = scheduling(t); h.put([basic]); h.approveAll();
+  const h = scheduling(t); h.put([basic]);
   const state = resolve(h.root, "state/cron-state.json");
+  fs.mkdirSync(resolve(state, ".."), { recursive: true });
   fs.writeFileSync(state, "{broken"); h.scheduler.tick();
-  assert.throws(() => h.scheduler.setEnabled("daily", true)); assert.equal(fs.readFileSync(state, "utf8"), "{broken");
+  assert.throws(() => h.scheduler.listJobs()); assert.equal(fs.readFileSync(state, "utf8"), "{broken");
   const linked = resolve(h.cwd, "linked"); fs.renameSync(h.path, linked); fs.symlinkSync(linked, h.path);
   assert.throws(() => schedules(h.options)); fs.unlinkSync(h.path); fs.linkSync(linked, h.path);
   assert.throws(() => schedules(h.options)); assert.equal(h.starts.length, 0);
@@ -614,26 +903,24 @@ test("Cron without overrides inherits the destination topic's model and effort w
 });
 
 for (const backend of ["claude", "codex"] as const) for (const mode of [undefined, "full"])
-  test("cron consent binds backend: agy -> " + backend + " / " + (mode ?? "implicit"), async t => {
-    const h = scheduling(t); h.put([{ ...basic, mode }]); h.approveAll();
-    const key = h.scheduler.listJobs().jobs[0]!.approvalKey;
+  test("cron revision binds backend; execution follows effective mode: " + backend + " / " + (mode ?? "implicit"), async t => {
+    const h = scheduling(t); h.put([{ ...basic, mode }]);
+    const key = h.scheduler.listJobs().jobs[0]!.revision;
     h.scheduler.setModel({ model: "other" });
-    assert.equal(h.scheduler.listJobs().jobs[0]!.approved, true);
+    assert.equal(h.scheduler.listJobs().jobs[0]!.revision, key);
     const next = new CronScheduler({ ...h.config, agentBackend: backend }, h.manager, async (_, r) => r.status);
     t.after(() => next.stop());
-    assert.equal(next.listJobs().jobs[0]!.approved, false);
+    assert.notEqual(next.listJobs().jobs[0]!.revision, key);
     assert.equal(next.setEnabled("daily", true, key), false);
-    next.tick(); await new Promise(r => setImmediate(r)); assert.equal(h.starts.length, 0);
-    next.triggerJob("daily"); await until(() => h.starts.length === 1);
-    assert.equal(h.starts[0]!.approvedFull, false);
-    assert.equal(next.setEnabled("daily", true), true);
-    assert.equal(next.listJobs().jobs[0]!.approved, true);
+    next.tick(); await settle();
+    assert.equal(h.starts[0]!.mode, mode ?? "plan");
+    assert.equal(h.starts[0]!.approvedFull, mode === "full");
   });
 
 test("queued at expires while waiting; manual run remains available", async t => {
   const h = scheduling(t);
   h.put([basic, { id: "once", at: "2026-01-01T00:00:00Z", prompt: "once" }]);
-  h.approveAll(); h.scheduler.tick(); await until(() => h.starts.length === 1);
+  h.scheduler.tick(); await until(() => h.starts.length === 1);
   assert.ok(h.scheduler.listJobs().jobs[1]!.queued);
   h.setTime("2026-01-01T00:05:01Z"); h.finishes.shift()!();
   await until(() => !h.scheduler.listJobs().jobs.some(j => j.queued || j.running));

@@ -62,13 +62,13 @@ export interface TelegramUiHost {
   argument: (ctx: Context) => string;
   safe: (handler: (ctx: Context) => Promise<unknown>) => (ctx: Context) => Promise<void>;
   reply: (ctx: Context, text: string, keyboard?: InlineKeyboard) => Promise<number>;
-  send: (chatKey: string, text: string, keyboard?: InlineKeyboard, extraSignal?: AbortSignal) => Promise<{ message_id: number }>;
+  send: (chatKey: string, text: string, keyboard?: InlineKeyboard, extraSignal?: AbortSignal, beforeSend?: () => void) => Promise<{ message_id: number }>;
   sendText: (chatKey: string, text: string, options?: { parse_mode?: "HTML"; reply_markup?: InlineKeyboard }, extraSignal?: AbortSignal) => Promise<{ message_id: number }>;
   deleteMessage: (chatKey: string, messageId: number, extraSignal?: AbortSignal) => Promise<boolean>;
   editText: (chatKey: string, messageId: number, text: string, options?: { parse_mode?: "HTML"; reply_markup?: InlineKeyboard | { inline_keyboard: never[] } }, extraSignal?: AbortSignal) => Promise<unknown>;
-  sendPlainChunks: (chatKey: string, text: string, keyboard?: InlineKeyboard, signal?: AbortSignal) => Promise<number>;
+  sendPlainChunks: (chatKey: string, text: string, keyboard?: InlineKeyboard, signal?: AbortSignal, beforeSend?: () => void) => Promise<number>;
   sendFormatted: typeof formatted;
-  sendFiles: (chatKey: string, requests: OutboundFileRequest[], truncated: number, baseCwd?: string, strictTopic?: boolean, extraSignal?: AbortSignal) => Promise<void>;
+  sendFiles: (chatKey: string, requests: OutboundFileRequest[], truncated: number, baseCwd?: string, strictTopic?: boolean, extraSignal?: AbortSignal, beforeSend?: () => void) => Promise<void>;
   ordered: <T>(chatKey: string, action: () => Promise<T>, options?: { signal?: AbortSignal; priority?: "best-effort" | "normal" }) => Promise<T>;
   deliver: (action: () => Promise<unknown>, priority?: "best-effort" | "normal") => boolean;
   withShutdownSignal: <T>(input: AbortSignalLike | undefined, action: (signal: AbortSignal) => Promise<T>) => Promise<T>;

@@ -42,7 +42,8 @@ async function runBot(hooks: RuntimeHooks, launch: LaunchContext): Promise<void>
   if (hooks.stopping()) return;
   seedSkillManager({ defaultCwd: config.defaultCwd, allowedRoots: config.allowedCwdRoots,
     stateFile: config.stateFile, autoSeedSkillManager: config.autoSeedSkillManager });
-  const core = createCore(config, routing, launch.env, { channel: "telegram" });
+  const core = createCore(config, routing, launch.env, { channel: "telegram",
+    cron: { cronTools: "full", allowedIds, cronEnabled: config.cronEnabled, agentBackend: kind } });
   const { client, manager, review, skillProposals } = core;
   const telegram = createTelegramBot(telegramConfig, manager, () => ({ version, pid: manager.client.pid,
     connected: manager.client.connected ?? false }), { review, skillProposals });

@@ -6,7 +6,7 @@ export const commandRegistry = {
   bg: { en: "[task/list/cancel] Independent background tasks", zh: "[任务/list/cancel] 独立后台任务", "zh-TW": "[任務/list/cancel] 獨立背景任務", local: true, reserved: true },
   provider: { en: "[api|sub] View or switch the global frontend provider", zh: "[api|sub] 查看或切换全局前台模式", "zh-TW": "[api|sub] 檢視或切換全域前景模式", local: false, reserved: true },
   review: { en: "[list/run/show] Review memory proposals and decide on the card", zh: "[list/run/show] 复盘记忆，在卡片上批准或拒绝提案", "zh-TW": "[list/run/show] 回顧記憶，在卡片上核准或拒絕提案", local: true, reserved: true },
-  cron: { en: "[show/on/off/run/cancel/model] [id] Scheduled tasks (approval required)", zh: "[show/on/off/run/cancel/model] [id] 定时任务管理（自动执行需确认）", "zh-TW": "[show/on/off/run/cancel/model] [id] 排程任務管理（自動執行需確認）", local: true, reserved: true },
+  cron: { en: "[show/on/off/run/cancel/model] [id] Manage scheduled tasks", zh: "[show/on/off/run/cancel/model] [id] 管理定时任务", "zh-TW": "[show/on/off/run/cancel/model] [id] 管理排程任務", local: true, reserved: true },
   new: { en: "[force] [path] Start a new session", zh: "[force] [path] 开启新会话", "zh-TW": "[force] [path] 開啟新對話", local: false, reserved: true },
   model: { en: "[keyword] Switch model", zh: "[关键词] 切换模型", "zh-TW": "[關鍵字] 切換模型", local: false, reserved: true },
   effort: { en: "[level] Set thinking effort", zh: "[档位] 调整思考强度", "zh-TW": "[等級] 調整思考強度", local: false, reserved: true },

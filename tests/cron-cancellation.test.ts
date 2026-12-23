@@ -57,6 +57,72 @@ for (const cancellation of ["stop", "cancelJob"] as const)
       assert.ok(!h.calls.some(c => c.method === "sendDocument")); assert.equal(existsSync(resolve(h.cwd, "history")), false);
       await scheduler.stop(20);
     });
+
+test("a destination change while waiting behind another Telegram output prevents all sends", { timeout: 3000 }, async t => {
+  const gate = Promise.withResolvers<void>(); t.after(() => gate.resolve());
+  const h = mockTelegram(t, {}, "normal", { api: async (method, payload) => {
+    if (method === "sendMessage" && String(payload.text).includes("blocker")) await gate.promise;
+  } }), task = scheduled(h);
+  task.config.allowedIds.add(2);
+  const first = h.ui.deliverScheduledResult(task.job, { ...task.result, text: "blocker" },
+    { source: "scheduled", signal: new AbortController().signal });
+  await until(() => h.calls.length === 1);
+  const scheduler = new CronScheduler(task.config, { runIsolatedTask: async () => task.result }, h.ui.deliverScheduledResult);
+  t.after(() => scheduler.stop());
+  scheduler.triggerJob("daily");
+  const done = scheduler["active"].get("daily")!.done;
+  await until(() => h.ui.outputQueueStats().pending === 2);
+  // No scheduler scan: the output queue itself must check after admission.
+  writeFileSync(resolve(h.cwd, "schedules.json"), JSON.stringify({ version: 1, jobs: [{ ...task.job, chatId: 2 }] }));
+  gate.resolve(); await first; await done;
+  assert.deepEqual(h.calls.map(c => c.method), ["sendMessage"]);
+  assert.equal(scheduler.listJobs().jobs[0]!.lastStatus, "ok");
+  assert.equal(scheduler.lookupReply("1:22", 100), undefined);
+});
+
+for (const stage of ["chunk", "text-429", "before-files", "between-files", "file-429", "file-fallback", "error-chunk", "long-retry"] as const)
+  test(`Cron stops at the Telegram send boundary after removal or thread change: ${stage}`, { timeout: 3000 }, async t => {
+    const logs: string[] = []; t.mock.method(console, "log", (line: string) => logs.push(line));
+    const h = mockTelegram(t, {}, "normal"), task = scheduled(h);
+    const fileStage = ["between-files", "file-429", "file-fallback"].includes(stage);
+    const remove = stage === "before-files" || stage === "between-files" || stage === "text-429";
+    if (fileStage || stage === "before-files") task.result.text = "report\n[[send-file: image.png]]\n[[send-file: report.txt]]";
+    if (stage === "error-chunk") Object.assign(task.result, { status: "error", errorKind: "preflight" });
+    const attempts: string[] = [], delays: number[] = [];
+    const scheduler = new CronScheduler(task.config, { runIsolatedTask: async () => task.result }, h.ui.deliverScheduledResult,
+      { delay: async ms => { delays.push(ms); } });
+    t.after(() => scheduler.stop(20));
+    const change = () => writeFileSync(resolve(h.cwd, "schedules.json"), JSON.stringify({
+      version: 1, jobs: remove ? [] : [{ ...task.job, threadId: 23 }],
+    }));
+    h.ui.bot.api.config.use(async (prev, method, payload, signal) => {
+      attempts.push(method);
+      if (attempts.length === (fileStage ? 2 : 1)) {
+        if (stage === "long-retry") throw { error_code: 429, parameters: { retry_after: 3600 } };
+        change();
+        if (stage.endsWith("429")) throw { error_code: 429, parameters: { retry_after: 0 } };
+        if (stage === "file-fallback") throw { error_code: 400, description: "invalid photo" };
+      }
+      return prev(method, payload, signal);
+    });
+    scheduler.triggerJob("daily");
+    const done = scheduler["active"].get("daily")!.done;
+    if (stage === "long-retry") {
+      await until(() => attempts.length > 0);
+      change(); scheduler.tick(); // Interrupt an existing retry sleep even if the target returns.
+      writeFileSync(resolve(h.cwd, "schedules.json"), JSON.stringify({ version: 1, jobs: [task.job] }));
+    }
+    await done;
+    assert.deepEqual(attempts, fileStage ? ["sendMessage", "sendPhoto"] : ["sendMessage"]);
+    assert.deepEqual(delays, []);
+    assert.equal(scheduler.lookupReply("1:22", 100), undefined);
+    const state = scheduler["state"].read();
+    assert.deepEqual(state.recentBroadcasts, []);
+    assert.equal(state.jobs.daily?.lastStatus, remove ? undefined : task.result.status);
+    assert.equal(state.jobs.daily?.lastErrorNotifiedAt, undefined);
+    assert.ok(!logs.some(line => /cron_delivery_failed|telegram_error|cron_state_invalid/.test(line)), logs.join("\n"));
+  });
+
 test("cron shutdown signal cancels queued deliveries and manual silent notices without telegram_error", async t => {
   const h = mockTelegram(t, {}, "normal"), task = scheduled(h), controller = new AbortController();
   let release!: () => void, entered = false;

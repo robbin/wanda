@@ -7,11 +7,12 @@ import { BRAIN_TOOL_SCHEMAS } from "../../brain-tool-schemas.js";
 import { SANDBOXED_FS_TOOL_SCHEMAS } from "../../sandboxed-fs-tool-schemas.js";
 import { SANDBOXED_FS_MCP_SERVER_NAME } from "../../policy/sandboxed-fs-tools.js";
 import { capabilityDenial, mcpServerAllowed, type CapabilityPolicy } from "../../policy/capability-policy.js";
-import { brainToolEnabled, isBrainTool } from "../../policy/brain-tools.js";
-import { assessPath, assessSensitiveShell } from "../approval-safety.js";
+import { cronInput } from "../../cron-tool-input.js";
+import { confirmInDefault, brainToolEnabled, isBrainTool } from "../../policy/brain-tools.js";
+import { scheduleTarget, assessPath, assessSensitiveShell } from "../approval-safety.js";
 import type { BrainMcpOptions } from "../brain-mcp.js";
 import { within } from "../../core/paths.js";
-import { isSensitiveFsWritePath, pathRisk, type ApprovalRiskReason, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
+import { targetsSchedule, isSensitiveFsWritePath, pathRisk, type ApprovalRiskReason, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
 import type { ElicitationRequest, ElicitationResult } from "../types.js";
 
 export const nativeMode = (mode: Mode) => mode === "plan" ? "plan" : "default";
@@ -74,14 +75,23 @@ const builtin = new Map<string, z.ZodType>(Object.entries({
 export type Input = Record<string, unknown>;
 type Verdict = "allow" | "deny" | { title: string; risk: ApprovalRiskReason; commandLineCount?: number; rawInput: Input };
 export function classify(name: string, input: Input, mode: Mode, cwd: string, brain?: BrainMcpOptions, configDir?: string,
-  policy?: CapabilityPolicy): Verdict {
+  policy?: CapabilityPolicy, unattended = false): Verdict {
   const checked = (builtin.get(name) ?? mcp.get(name)?.schema)?.safeParse(input);
   if (!checked?.success || !availableTools(mode, brain, policy).has(name)) return "deny";
   // Use only fields validated for this tool. An extra file_path must not shadow Grep.path.
   input = checked.data as Input;
-  if (mode === "auto") return "allow";
   const title = `Claude: ${name}`;
   const entry = mcp.get(name);
+  if (entry && confirmInDefault(entry.tool.name)) {
+    if (unattended || !cronInput(entry.tool.name, input)) return "deny";
+    return mode === "auto" ? "allow" : { title, risk: { category: "tool_approval" }, rawInput: input };
+  }
+  if (unattended) {
+    const target = entry?.server === SANDBOXED_FS_MCP_SERVER_NAME && !entry.tool.annotations.readOnlyHint ? input.path :
+      name === "NotebookEdit" ? input.notebook_path : name === "Write" || name === "Edit" ? input.file_path : undefined;
+    if (typeof target === "string" && scheduleTarget(target, cwd) || name === "Bash" && targetsSchedule(input.command)) return "deny";
+  }
+  if (mode === "auto") return "allow";
   if (entry?.server === SANDBOXED_FS_MCP_SERVER_NAME && !entry.tool.annotations.readOnlyHint) {
     const target = input.path as string;
     if (isSensitiveFsWritePath(target, cwd)) return { title, risk: pathRisk(target, cwd), rawInput: { path: redact(target) } };

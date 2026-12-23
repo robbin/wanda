@@ -4,7 +4,8 @@ import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
 import { redact } from "../../logger.js";
-import { brainMcpOptions, type BrainMcpOptions } from "../brain-mcp.js";
+import { isCronTool } from "../../policy/brain-tools.js";
+import { sessionBrain, brainMcpOptions, type BrainMcpOptions } from "../brain-mcp.js";
 import { mcpServerAllowed, type CapabilityPolicy } from "../../policy/capability-policy.js";
 import { migrateApprovalMode, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
 import { CODEX_CAPABILITIES, BackendRpcError, type AcpCallOptions, type AgentBackend,
@@ -98,17 +99,17 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
     return session;
   }
   newSession(cwd: string, options: SessionOpenOptions = {}) { return this.open(cwd, options); }
-  resumeSession(id: string, cwd: string, options: Pick<SessionOpenOptions, "approvalMode"> = {}) { return this.open(cwd, options, id); }
+  resumeSession(id: string, cwd: string, options: Pick<SessionOpenOptions, "approvalMode" | "cronDestination"> = {}) { return this.open(cwd, options, id); }
   private async open(cwd: string, options: SessionOpenOptions, id?: string) {
     if (!isAbsolute(cwd) || id !== undefined && (!validId(id) || this.sessions.has(id))) throw invalid();
     await this.ensureConnected();
-    const server = this.server!, brain = this.brain;
+    const server = this.server!, brain = sessionBrain(this.brain, options, "codex");
     const config = mcpServerAllowed(this.capabilityPolicy, "wanda-brain") ? threadConfig(brain) : undefined;
     const unattended = !!options.ephemeral && !options.interactive;
     const mode = unattended ? options.approvedFull ? "auto" : "plan" : migrateApprovalMode(options.approvalMode ?? this.options.approvalMode ?? "default")?.mode;
     if (!mode) throw invalid();
     const serviceTier = this.options.serviceTier || undefined;
-    const params = { cwd, ...(this.options.toolsDisabledCwd ? { environments: [], dynamicTools: [] } : {}), ...policy(mode), sandbox: mode === "plan" ? "read-only" : "danger-full-access", config,
+    const params = { cwd, ...(this.options.toolsDisabledCwd ? { environments: [], dynamicTools: [] } : {}), ...policy(mode, unattended && brain?.cronTools === "readonly"), sandbox: mode === "plan" ? "read-only" : "danger-full-access", config,
       model: this.options.model || undefined, ...(serviceTier ? { serviceTier } : {}), ...(id ? { threadId: id, excludeTurns: true } : { ephemeral: !!options.ephemeral }) };
     const data = await server.call(id ? "thread/resume" : "thread/start", params, {
       ...options, onLateResult: result => {
@@ -192,7 +193,7 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
       void turn.done.promise.then(clear, clear);
     }
     const serviceTier = this.options.serviceTier || undefined;
-    const params = { threadId: id, ...(this.options.toolsDisabledCwd ? { environments: [] } : {}), input, model: s.model, effort: s.effort, ...(serviceTier ? { serviceTier } : {}), ...policy(s.mode), sandboxPolicy: sandboxPolicy(s.mode) };
+    const params = { threadId: id, ...(this.options.toolsDisabledCwd ? { environments: [] } : {}), input, model: s.model, effort: s.effort, ...(serviceTier ? { serviceTier } : {}), ...policy(s.mode, s.unattended && s.brain?.cronTools === "readonly"), sandboxPolicy: sandboxPolicy(s.mode) };
     void server.call("turn/start", params, { ...options, signal: undefined }, result => {
       if (!object(result) || !object(result.turn) || !validId(result.turn.id)) throw invalid();
       turn.id = result.turn.id;
@@ -284,7 +285,9 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
         // Never send raw commands, patch diffs, URLs, MCP arguments or tool output to progress UI.
         const args = item.command ?? item.changes ?? item.arguments ?? item.path;
         const digest = !completed && args !== undefined ? createHash("sha256").update(JSON.stringify([item.server, item.tool, args])).digest("hex") : undefined;
-        this.emit(s.id, { sessionUpdate: completed ? "tool_call_update" : "tool_call", toolCallId: itemId, name: item.type,
+        const name = item.type === "mcpToolCall" && item.server === "wanda-brain" && isCronTool(item.tool)
+          ? "mcp__wanda-brain__" + item.tool : item.type;
+        this.emit(s.id, { sessionUpdate: completed ? "tool_call_update" : "tool_call", toolCallId: itemId, name,
           title: `Codex: ${item.type}`, rawInput: digest, status: !completed ? "in_progress" :
             item.status === "failed" || item.status === "declined" || item.success === false ? "failed" : "completed" });
       }
@@ -313,7 +316,7 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
       for (const fn of this.questions) fn({ sessionId: s.id, rpcId, message: redact(p.message), mode: "form", requestedSchema: p.requestedSchema });
       return;
     }
-    const verdict = classify(method, p, turn.patches, s.cwd, s.mode, s.brain, this.capabilityPolicy);
+    const verdict = classify(method, p, turn.patches, s.cwd, s.mode, s.brain, this.capabilityPolicy, s.unattended);
     if (verdict === "allow") return reply(true);
     if (verdict === "deny" || s.unattended || !this.permissions.size) return reply(false);
     this.callbacks.set(rpcId, pending);

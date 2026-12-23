@@ -49,7 +49,7 @@ export async function runBrainContextCommand(args: string[], ctx: CliContext, he
       sessionCwd: sessionCwd ?? ctx.cwd,
       channel: "acp",
     });
-    const rawMcp = buildBrainMcp(config);
+    const rawMcp = buildBrainMcp({ ...config, cronTools: "none" });
     const mcpServer = rawMcp
       ? {
           name: rawMcp.name,

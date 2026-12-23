@@ -3,7 +3,7 @@ import { BRAIN_TOOLS, type BrainToolName } from "./policy/brain-tools.js";
 function defineTool<Name extends BrainToolName, Schema>(name: Name, description: string, inputSchema: Schema) {
   const readOnly = BRAIN_TOOLS[name].readOnly;
   return { name, description, inputSchema,
-    annotations: { readOnlyHint: readOnly, destructiveHint: false, idempotentHint: readOnly, openWorldHint: false } };
+    annotations: { readOnlyHint: readOnly, destructiveHint: name === "cron_delete", idempotentHint: readOnly, openWorldHint: false } };
 }
 
 export const SESSION_SEARCH_TOOL = defineTool("session_search",
@@ -71,7 +71,33 @@ export const KNOWLEDGE_CAPTURE_TOOL = defineTool("knowledge_capture",
     source: { type: "string", maxLength: 512 },
   } });
 
+const id = { type: "string", pattern: "^[a-z0-9](?:[a-z0-9_-]{0,46}[a-z0-9])?$" };
+const cronTarget = { id, expectedVersion: { type: "string", pattern: "^(missing|[a-f0-9]{64})$" } };
+const optionalText = { type: ["string", "null"], minLength: 1 };
+const optionalId = { type: ["integer", "null"], minimum: 1 };
+export const CRON_LIST_TOOL = defineTool("cron_list",
+  "List scheduled tasks and file version. Supply id for the full definition. Disk snapshot, not live status.",
+  { type: "object", additionalProperties: false, properties: { id } });
+export const CRON_UPSERT_TOOL = defineTool("cron_upsert",
+  "Create or patch one job using cron_list version. Omit unchanged fields; null clears optional fields. Replace preflight or trigger as a unit. One of cron (5 fields), everyMinutes or at (ISO with zone). Prompt required unless noAgent. full allows unattended actions.",
+  { type: "object", additionalProperties: false, required: ["id", "expectedVersion"], properties: {
+    ...cronTarget, name: { ...optionalText, maxLength: 80 }, enabled: { type: "boolean" },
+    cron: optionalText, everyMinutes: { ...optionalId, maximum: 10080 }, at: optionalText, timezone: optionalText,
+    prompt: { ...optionalText, maxLength: 16000 }, heartbeat: { type: ["boolean", "null"] },
+    timeoutSeconds: { type: ["integer", "null"], minimum: 30, maximum: 3600 },
+    cwd: optionalText, chatId: optionalId, threadId: optionalId, mode: { enum: ["plan", "full", null] },
+    preflight: { type: ["object", "null"], additionalProperties: false, required: ["command"], properties: {
+      command: { type: "string", minLength: 1, maxLength: 1024 },
+      args: { type: "array", maxItems: 32, items: { type: "string", maxLength: 1024 } },
+      timeoutSeconds: { type: "integer", minimum: 1, maximum: 120 }, noAgent: { type: "boolean" },
+    } },
+  } });
+export const CRON_DELETE_TOOL = defineTool("cron_delete",
+  "Delete one scheduled task using the current cron_list version.",
+  { type: "object", additionalProperties: false, required: ["id", "expectedVersion"], properties: cronTarget });
+
 export const BRAIN_TOOL_SCHEMAS = [
   SESSION_SEARCH_TOOL, MEMORY_READ_TOOL, MEMORY_LIST_TOOL, MEMORY_WRITE_TOOL,
   KNOWLEDGE_SEARCH_TOOL, KNOWLEDGE_OVERVIEW_TOOL, KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, KNOWLEDGE_CAPTURE_TOOL,
+  CRON_LIST_TOOL, CRON_UPSERT_TOOL, CRON_DELETE_TOOL,
 ] as const;

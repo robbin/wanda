@@ -6,6 +6,9 @@ import assert from "node:assert/strict";
 import extension, {
   APPROVAL_PREFIX, INTERNAL_MODE_COMMAND, APPROVAL_MODES, type ApprovalMode,
 } from "../src/backend/pi/extension.js";
+import { workspaceFixture } from "./fixture-helpers.js";
+import { cronApprovalDisplay } from "../src/bridge/session/approval-display.js";
+import { cronStore } from "../src/bridge/cron/tools.js";
 import { decodePiDialog } from "../src/backend/pi/ui.js";
 import { classify as claude } from "../src/backend/claude/approvals.js";
 import { classify as codex, commandMethod, PatchIndex } from "../src/backend/codex/approvals.js";
@@ -501,6 +504,59 @@ test("internal mode command changes the active guard and refuses retired modes",
     await assert.rejects(h.mode(value), /Invalid Wanda approval mode/);
     assert.deepEqual(await h.call("bash", { command: "pwd" }), planDenied);
   }
+});
+
+test("Pi default reviews Asian IANA zones through the private dialog and merged Cron preview", async t => {
+  const { options } = workspaceFixture(t);
+  const host = { ...options, agentBackend: "pi" as const, allowedIds: new Set([1]) };
+  const store = cronStore(host);
+  const mount = JSON.stringify({ command: "node", env: { WANDA_CRON_TOOLS: "full" } });
+  const h = harness({ WANDA_PI_BRAIN_MCP: mount, WANDA_PI_APPROVAL_MODE: "default" });
+  const tool = "mcp__wanda_brain__cron_upsert", id = "asia-daily";
+  h.choose("allow_once");
+  for (const timezone of ["Asia/Shanghai", "Asia/Tokyo", "Asia/Shanghai"]) {
+    const expectedVersion = store.read().version, create = expectedVersion === "missing";
+    const patch = create ? { timezone, cron: "0 9 * * *", prompt: "check", mode: "plan" as const } : { timezone };
+    assert.equal(await h.call(tool, { id, expectedVersion, ...patch }), undefined);
+    const { title, options } = h.prompts.at(-1)!;
+    const dialog = decodePiDialog({ type: "extension_ui_request", id: "a", title, method: "select", options }, "s");
+    assert.ok(dialog?.kind === "permission");
+    const card = cronApprovalDisplay("cron_upsert", dialog.request.toolCall.rawInput, host);
+    assert.ok(card);
+    assert.ok(card.text.includes((create ? "Create " : "Update ") + id));
+    assert.ok(card.text.includes("trigger: 0 9 * * * · timezone: " + timezone));
+    store.upsertJob(id, patch, expectedVersion);
+  }
+  for (const timezone of ["Asia/Shanghai\n", "Asia/\u202eTokyo", "Asia/Unknown", "+08:00", "A".repeat(501)])
+    assert.ok((await h.call(tool, { id, expectedVersion: store.read().version, timezone }))?.block);
+  assert.equal(h.prompts.length, 3);
+});
+
+test("Cron writes require a once-only review; containment precedes auto mode", async () => {
+  const mount = JSON.stringify({ command: "node", env: { WANDA_CRON_TOOLS: "full" } });
+  const h = harness({ WANDA_PI_BRAIN_MCP: mount });
+  const prefix = "mcp__wanda_brain__", upsert = prefix + "cron_upsert", del = prefix + "cron_delete";
+  const target = { id: "job", expectedVersion: "a".repeat(64) };
+  const patch = { ...target, enabled: true, prompt: "password=PRIVATE", preflight: { command: "echo", args: ["--token", "PRIVATE"] } };
+  h.choose("allow_once");
+  assert.equal(await h.call(prefix + "cron_list", {}), undefined);
+  assert.equal(await h.call(upsert, patch), undefined);
+  assert.equal(h.prompts.length, 1);
+  const { title, options } = h.prompts[0]!;
+  assert.doesNotMatch(title, /PRIVATE/);
+  const dialog = decodePiDialog({ type: "extension_ui_request", id: "a", title, method: "select", options }, "s");
+  assert.ok(dialog?.kind === "permission");
+  assert.equal((dialog.request.toolCall.rawInput as typeof target).expectedVersion, target.expectedVersion);
+  h.choose("deny");
+  assert.ok((await h.call(del, target))?.block);
+  await h.mode("plan"); assert.ok((await h.call(upsert, patch))?.block);
+  await h.mode("auto"); assert.equal(await h.call(del, target), undefined);
+  assert.equal(h.prompts.length, 2);
+  const isolated = harness({ WANDA_PI_BRAIN_MCP: mount, WANDA_PI_ISOLATED: "1", WANDA_PI_APPROVAL_MODE: "auto" });
+  for (const name of [del, upsert, "write", "edit"]) assert.ok((await isolated.call(name, { path: "./schedules.json" }))?.block);
+  assert.equal(await isolated.call(prefix + "cron_list"), undefined);
+  assert.equal(isolated.prompts.length, 0);
+  assert.ok((await harness({ WANDA_PI_APPROVAL_MODE: "auto" }).call(upsert, patch))?.block);
 });
 
 test("isolation remains enforced across live mode changes", async () => {

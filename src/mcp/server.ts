@@ -1,7 +1,9 @@
 import { ToolSession, runToolSession } from "./protocol.js";
 export { MCP_VERSIONS, MAX_MCP_FRAME_BYTES } from "./protocol.js";
 import { isPlainObject as object } from "../core/values.js";
-import { brainToolEnabled, isBrainTool } from "../policy/brain-tools.js";
+import { runCronTool } from "../bridge/cron/tools.js";
+import type { CronToolOptions } from "../backend/types.js";
+import { brainToolEnabled, confirmInDefault, isBrainTool, isCronTool } from "../policy/brain-tools.js";
 import { BRAIN_TOOL_SCHEMAS } from "../brain-tool-schemas.js";
 export * from "../brain-tool-schemas.js";
 import type { Readable, Writable } from "node:stream";
@@ -14,11 +16,12 @@ import { knowledgeLinks } from "../bridge/knowledge/links.js";
 import { knowledgeHealth } from "../bridge/knowledge/health.js";
 import { knowledgeCapture } from "../bridge/knowledge/capture.js";
 
-export type McpOptions = HistoryOptions & KnowledgeSearchOptions & { mcpEnabled?: boolean };
+export type McpOptions = HistoryOptions & KnowledgeSearchOptions & CronToolOptions & { mcpEnabled?: boolean };
 export class McpSession extends ToolSession {
   protected readonly serverName = "wanda-brain";
   private writeFailures = 0;
   private captureFailures = 0;
+  private cronFailures = 0;
   constructor(private options?: McpOptions) { super(); }
   protected listTools() { return BRAIN_TOOL_SCHEMAS.filter(tool => brainToolEnabled(tool.name, this.options)); }
   protected callTool(name: unknown, args: unknown) {
@@ -26,6 +29,8 @@ export class McpSession extends ToolSession {
     const unavailable: MemoryFailure = { kind: "error", error: "unavailable", message: "Tool unavailable or disabled." };
     const stopped: MemoryFailure = { kind: "error", error: "circuit_open", stopRetry: true, message: "Three consecutive memory_write failures. Stop retrying, do not bypass via other editors, and reply directly to the user." };
     const captureStopped: MemoryFailure = { kind: "error", error: "circuit_open", stopRetry: true, message: "Three consecutive knowledge_capture failures. Stop retrying and reply directly to the user." };
+    const cronWrite = confirmInDefault(name);
+    const cronStopped = { kind: "error", error: "circuit_open", stopRetry: true, message: "Three consecutive schedule write failures. Stop retrying; do not bypass the tools." };
     let response;
     try {
       if (name === "memory_write" && this.writeFailures >= 3) response = stopped;
@@ -34,6 +39,9 @@ export class McpSession extends ToolSession {
       // Direct history calls retain the query layer's distinct "disabled" response.
       else if (name === "session_search") response = queryHistory(this.options, args);
       else if (!brainToolEnabled(name, this.options)) response = unavailable;
+      else if (cronWrite && this.options.cronTools !== "full") response = unavailable;
+      else if (cronWrite && this.cronFailures >= 3) response = cronStopped;
+      else if (isCronTool(name)) response = runCronTool(this.options, name, args);
       else if (name === "knowledge_search") response = knowledgeSearch(this.options, args);
       else if (name === "knowledge_overview") response = knowledgeOverview(this.options, args);
       else if (name === "knowledge_links") response = knowledgeLinks(this.options, args);
@@ -58,7 +66,10 @@ export class McpSession extends ToolSession {
       else if (name === "memory_write") response = memoryWrite(this.options, args);
       else response = unavailable;
     } catch { response = unavailable; }
-    if (name === "memory_write") {
+    if (cronWrite && this.options?.cronTools === "full") {
+      if (response.kind !== "error") this.cronFailures = 0;
+      else if (++this.cronFailures >= 3) response = { ...response, stopRetry: true, message: cronStopped.message };
+    } else if (name === "memory_write") {
       if (response.kind !== "error") this.writeFailures = 0;
       else if (++this.writeFailures >= 3) response = { ...response, stopRetry: true, message: stopped.message };
     } else if (name === "knowledge_capture") {

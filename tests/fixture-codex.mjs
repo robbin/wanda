@@ -36,8 +36,8 @@ async function work(threadId, turnId, text) {
   const command = command => request("item/commandExecution/requestApproval", { ...ids, command, kind: "command" });
   const change = (path, move_path = null) => ({ path, kind: { type: "update", move_path }, diff: "private patch" });
   const askPatch = () => request("item/fileChange/requestApproval", ids);
-  const mcp = (name, tool) => request("mcpServer/elicitation/request", { ...common, mode: "form", serverName: name,
-    _meta: { codex_approval_kind: "mcp_tool_call", tool_name: tool, tool_params: { private: "not-for-progress" } } });
+  const mcp = (name, tool, tool_params = { private: "not-for-progress" }) => request("mcpServer/elicitation/request", { ...common, mode: "form", serverName: name,
+    _meta: { codex_approval_kind: "mcp_tool_call", tool_name: tool, tool_params } });
   if (review) {
     if (scenario === "review-hang") return;
     if (scenario === "review-tool") item("commandExecution");
@@ -75,6 +75,13 @@ async function work(threadId, turnId, text) {
     });
     await shell(read.command, read);
     await shell("printf blocked > write-check.txt", { type: "unknown", command: "printf blocked > write-check.txt" });
+  }
+  if (text === "cron-gates") {
+    const target = { id: "daily", expectedVersion: "missing" };
+    await mcp("wanda-brain", "cron_list", {});
+    await mcp("wanda-brain", "cron_upsert", { ...target, enabled: true });
+    await mcp("wanda-brain", "cron_delete", target);
+    await mcp("wanda-brain", "cron_delete", { ...target, unexpected: "private" });
   }
   if (text === "approval") {
     await command("echo ok"); await command("rm -rf scratch"); await command("cat .env"); await command("echo bad > BOT.md");

@@ -15,14 +15,14 @@ import type { ApprovalMode as Mode } from "../../policy/permission-policy.js";
 import { decodeFrame, invalid, type Frame } from "./protocol.js";
 
 interface Options {
-  noTools?: boolean;
+  noTools?: boolean; unattended?: boolean;
   capabilityPolicy?: NormalizedCapabilityPolicy;
   stateFile?: string;
   binary: string; env: NodeJS.ProcessEnv; cwd: string; spawn?: typeof spawn; brain?: BrainMcpOptions;
   mode: Mode; id: string; flag: "--session-id" | "--resume"; ephemeral: boolean; model?: string;
   frame(f: Frame): void; disconnect(): void;
 }
-function mounts({ noTools, brain, capabilityPolicy: policy, stateFile, cwd }: Options): StdioMcpServer[] {
+function mounts({ noTools, brain, capabilityPolicy: policy, stateFile, cwd, unattended }: Options): StdioMcpServer[] {
   if (noTools) return [];
   const servers: StdioMcpServer[] = [];
   if (brain && serverEnabled("wanda-brain", brain, policy)) {
@@ -31,7 +31,7 @@ function mounts({ noTools, brain, capabilityPolicy: policy, stateFile, cwd }: Op
     servers.push(server);
   }
   if (policy?.filesystem && serverEnabled(SANDBOXED_FS_MCP_SERVER_NAME, brain, policy)) {
-    const server = buildSandboxedFsMcp(policy.filesystem, { stateFile: brain?.stateFile ?? stateFile, defaultCwd: cwd });
+    const server = buildSandboxedFsMcp(policy.filesystem, { stateFile: brain?.stateFile ?? stateFile, defaultCwd: cwd, scheduleRoot: unattended ? brain?.defaultCwd ?? cwd : undefined });
     if (server) servers.push(server);
     else if (policy.failClosed) throw new Error("claude_filesystem_unavailable");
   }

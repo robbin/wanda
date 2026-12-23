@@ -7,7 +7,7 @@ import { redactDiagnostics } from "../core/diagnostics.js";
 import { encodeChatKey, isThreadNotFoundError } from "./topics.js";
 import { extractOutboundFiles } from "../bridge/agent-output.js";
 import type { MessageKey } from "../i18n.js";
-import { cardChunks, type CardBlock, checkAbort, splitText, renderTables } from "./formatter.js";
+import { cardChunks, type CardBlock, type FormattedChunk, checkAbort, splitText, renderTables } from "./formatter.js";
 import { CardActionStore, type BoundCardAction, clearCardButtons, sendCard } from "./action-store.js";
 import { DeletedTopicError, MENU_TTL, type TelegramUiHost } from "./ui-host.js";
 
@@ -27,10 +27,10 @@ type ModelMenu = Awaited<ReturnType<TelegramUiHost["manager"]["listSubscriptionM
 const runStatus = { ok: "cronOk", error: "cronFailed", timeout: "cronTimedOut", silent: "cronSkipped",
   cancelled: "cronStopped", topic_not_found: "cronTopicMissing" } as const;
 type Job = ReturnType<CronScheduler["listJobs"]>["jobs"][number];
+type Control = "on" | "off" | "run" | "cancel";
 type Action =
   | { kind: "show"; id: string }
-  | { kind: "approve"; id: string; expected: string; full: boolean }
-  | { kind: "run" | "off" | "cancel"; id: string; expected: string }
+  | { kind: Control; id: string; expected: string; headerId?: number }
   | { kind: "picker" | "back" | "reset" }
   | { kind: "choose" | "save"; model: string; effort?: string };
 
@@ -38,27 +38,30 @@ function schedule(job: Job, tr: Translate) {
   const zone = job.timezone && isValidTimeZone(job.timezone) ? job.timezone : Intl.DateTimeFormat().resolvedOptions().timeZone;
   const time = (iso?: string) => iso ? slotKeyAt(new Date(iso), zone).replace("T", " ") : "—";
   const name = redactDiagnostics(job.name === job.id ? job.id : job.name + " (" + job.id + ")");
-  const state = tr(job.running ? "running" : job.queued ? "cronQueued" : job.completed ? "cronCompleted" :
-    job.expired ? "cronExpired" : job.enabled ? "cronEnabled" : "cronDisabled");
-  const approval = tr(job.approved ? "cronApproved" : "cronPendingApproval") + (job.heartbeat ? " · " + tr("cronHeartbeat") : "");
+  const state = [
+    tr(job.running ? "running" : job.queued ? "cronQueued" : job.completed ? "cronCompleted" :
+      job.expired ? "cronExpired" : job.enabled ? "cronEnabled" : "cronDisabled"),
+    job.heartbeat && tr("cronHeartbeat"), !job.valid && "⚠️ " + tr("cronPreflightInvalid"),
+  ].filter(Boolean).join(" · ");
   const rule = job.cron ?? (job.at ? tr("cronAt", { time: time(job.at) }) : tr("cronEvery", { minutes: job.everyMinutes! }));
   const last = time(job.lastRunAt) + (job.lastStatus ? " (" + tr(runStatus[job.lastStatus]) + ")" : "") +
     (job.consecutiveFailures ? " · " + tr("cronFailures", { count: job.consecutiveFailures }) : "");
-  return { name, state, approval, rule: redactDiagnostics(rule), zone: redactDiagnostics(zone), last, next: time(job.nextRunAt) };
+  return { name, state, rule: redactDiagnostics(rule), zone: redactDiagnostics(zone), last, next: time(job.nextRunAt) };
 }
 
 type Translate = (name: MessageKey, values?: Record<string, string | number>) => string;
 
+function nextRun(info: ReturnType<typeof schedule>, enabled: boolean, tr: Translate) {
+  if (!enabled) return tr("cronPaused");
+  return info.next === "—" ? undefined : tr("cronNext", info);
+}
+
 function jobDetails(job: Job, tr: Translate): CardBlock[] {
-  const info = schedule(job, tr);
   const blocks: CardBlock[] = [
-    { tag: "b", text: "⏰ " + info.name },
-    info.state + " · " + info.approval,
-    tr("cronTimes", info),
     tr("cronExecution", { target: job.threadId ? tr("cronTopic", { id: job.threadId }) : tr("cronMain"),
       chat: redactDiagnostics(String(job.chatId)), mode: redactDiagnostics(job.mode), timeout: job.timeoutSeconds, cwd: redactDiagnostics(job.cwd) }),
   ];
-  if (!job.approved && isFullCronMode(job.mode)) blocks.push("⚠️ " + tr("cronFullApprovalHint"));
+  if (isFullCronMode(job.mode) && !job.preflight?.noAgent) blocks.push("⚠️ " + tr("cronFullAccessHint"));
   if (job.preflight) {
     const { command, args = [], timeoutSeconds, noAgent } = job.preflight;
     const sensitive = /--?\S*(token|password|secret|key|auth|cookie)/i;
@@ -71,7 +74,7 @@ function jobDetails(job: Job, tr: Translate): CardBlock[] {
     blocks.push(tr("cronPreflight", { command: [quote(redactDiagnostics(command)), ...safe].join(" "),
       path: job.preflightTarget ? redactDiagnostics(job.preflightTarget) : "⚠️ —", timeout: timeoutSeconds }) +
       (noAgent ? "\n" + tr("cronNoAgent") : ""));
-    blocks.push("⚠️ " + tr(job.preflightTarget ? "cronPreflightApprovalHint" : "cronInvalid"));
+    if (job.valid) blocks.push("⚠️ " + tr("cronPreflightHint"));
   }
   if (job.prompt) {
     const text = redactDiagnostics(job.prompt);
@@ -92,31 +95,38 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
   const deliverScheduledResult: CronDelivery = (job, result, context) => host.withShutdownSignal(context.signal, async outer => {
     const key = encodeChatKey(job.chatId, job.threadId), name = redactDiagnostics(job.name);
     const controller = new AbortController(), signal = AbortSignal.any([controller.signal, outer]);
+    const beforeSend = () => {
+      if (!signal.aborted && context.canDeliver && !context.canDeliver()) controller.abort();
+      checkAbort(signal);
+    };
     flights.set(controller, key);
     try {
       if (signal.aborted || result.status === "cancelled") return "cancelled";
       if (result.status === "silent") {
         const from = context.sourceChatKey;
-        if (context.source === "manual" && from) await host.ordered(from, () => host.send(from, host.tr(from, "cronSilent", { name }), undefined, signal), { signal });
+        if (context.source === "manual" && from) await host.ordered(from, () => host.send(from, host.tr(from, "cronSilent", { name }), undefined, signal, beforeSend), { signal });
         return "silent";
       }
       await host.ordered(key, async () => {
-        checkAbort(signal); host.assertTopicOpen(key);
+        beforeSend(); host.assertTopicOpen(key);
         if (result.status !== "ok") {
           const title = host.tr(key, result.status === "timeout" ? "cronTimeout" : result.errorKind === "tool_loop" ? "cronToolLoop" : "cronError", { name });
-          await host.sendPlainChunks(key, [title, result.errorKind, (result.errorKind === "preflight" || result.errorKind === "timeout") && redactDiagnostics(result.text)].filter(Boolean).join("\n"), undefined, signal);
+          await host.sendPlainChunks(key, [title, result.errorKind, (result.errorKind === "preflight" || result.errorKind === "timeout") && redactDiagnostics(result.text)].filter(Boolean).join("\n"), undefined, signal, beforeSend);
           return;
         }
         const { text, requests, truncated } = extractOutboundFiles(redactDiagnostics(result.text));
         const body = text.trim() || (requests.length ? host.tr(key, "outboundCompleted", { count: requests.length }) : host.tr(key, "cronEmptyOutput"));
         for (const chunk of splitText(renderTables("⏰ " + name + "\n\n" + body))) {
           await host.sendFormatted(chunk, async (value, mode) => {
-            checkAbort(signal);
+            beforeSend();
             const sent = await host.sendText(key, value, { parse_mode: mode }, signal);
             context.messageIds?.push(sent.message_id); return sent;
           }, undefined, signal);
         }
-        await host.sendFiles(key, requests, truncated, result.cwd, true, signal);
+        if (requests.length || truncated) {
+          beforeSend();
+          await host.sendFiles(key, requests, truncated, result.cwd, true, signal, beforeSend);
+        }
         checkAbort(signal); host.assertTopicOpen(key);
       }, { signal });
       return "ok";
@@ -146,26 +156,30 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
   function view(scheduler: CronScheduler, key: string, tr: Translate, signal: AbortSignal) {
     const draft = cards.draft(key), keyboard = new InlineKeyboard();
     const button = (label: string, action: Action) =>
-      keyboard.text(Array.from(redactDiagnostics(label)).slice(0, 64).join(""), (action.kind === "approve" ? "ca:" : "cr:") + draft.add(action));
-    async function display(body: string | CardBlock[], editId?: number) {
+      keyboard.text(Array.from(redactDiagnostics(label)).slice(0, 64).join(""), "cr:" + draft.add(action));
+    const edit = (id: number, chunk: FormattedChunk, markup?: InlineKeyboard) =>
+      host.sendFormatted(chunk, (body, parse_mode) => host.editText(key, id, body, {
+        parse_mode, reply_markup: markup ?? { inline_keyboard: [] },
+      }, signal), undefined, signal);
+    async function display(body: string | FormattedChunk[], editId?: number) {
       checkAbort(signal);
       const markup = draft.size ? keyboard : undefined;
-      let id: number;
-      if (typeof body === "string" && editId !== undefined) {
-        try {
-          await host.editText(key, editId, body, { reply_markup: markup ?? { inline_keyboard: [] } }, signal);
-          id = editId;
-        } catch (error) {
+      let id = editId;
+      if (editId !== undefined) {
+        try { await edit(editId, typeof body === "string" ? { plain: body } : body[0]!, markup); }
+        catch (error) {
           checkAbort(signal);
           host.deliveryError(error);
           await clearCardButtons(host, key, editId);
-          id = (await host.send(key, body, markup, signal)).message_id;
+          id = undefined;
         }
-      } else if (typeof body === "string") id = (await host.send(key, body, markup, signal)).message_id;
-      else id = await sendCard(host, key, cardChunks(body), markup, signal);
+      }
+      if (id === undefined) id = typeof body === "string" ? (await host.send(key, body, markup, signal)).message_id
+        : await sendCard(host, key, body, markup, signal);
       if (!signal.aborted) draft.bind(id);
+      return id;
     }
-    function jobs(id?: string) {
+    async function jobs(id?: string, refresh?: { messageId: number; headerId?: number; kind: Control; notice: string }) {
       const { jobs, enabled } = scheduler.listJobs();
       if (!id) {
         const lines = [tr(enabled ? "cronTitle" : "cronPaused")];
@@ -181,22 +195,42 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
         if (jobs.length) keyboard.row();
         button(tr("cronPicker"), { kind: "picker" });
         lines.push(tr("cronUsage"));
-        return display(lines);
+        return display(cardChunks(lines));
       }
       const job = jobs.find(j => j.id === id);
-      if (!job) return display(tr("cronMissing"));
-      const expected = job.approvalKey;
-      if (expected) {
-        if (!job.approved || !job.enabled) button(tr("cronApproveButton"), { kind: "approve", id, expected, full: isFullCronMode(job.mode) });
-        else if (job.running || job.queued) button(tr("cronCancelButton"), { kind: "cancel", id, expected });
-        else {
-          button(tr("cronRunButton"), { kind: "run", id, expected });
-          button(tr("cronDisableButton"), { kind: "off", id, expected });
-        }
+      // Another writer may have changed the switch while Telegram acknowledged the click.
+      if (!job || (refresh?.kind === "on" && !job.enabled) || (refresh?.kind === "off" && job.enabled)) {
+        if (!refresh) return display(tr("cronMissing"));
+        await clearCardButtons(host, key, refresh.messageId);
+        return display(tr("cronStale", { id: redactDiagnostics(id) }));
       }
-      const blocks = jobDetails(job, tr);
-      if (!enabled) blocks.splice(2, 0, tr("cronPaused"));
-      return display(blocks);
+      const info = schedule(job, tr);
+      const header: CardBlock[] = [{ tag: "b", text: "⏰ " + info.name }, info.state, tr("cronTimes", info)];
+      if (!enabled) header.push(tr("cronPaused"));
+      if (refresh?.headerId !== undefined) {
+        // The last message contains prompt/script text, never the status. Leave that text untouched.
+        await clearCardButtons(host, key, refresh.messageId);
+        await edit(refresh.headerId, cardChunks(header)[0]!).catch(host.deliveryError);
+        const next = nextRun(info, enabled, tr);
+        return display(cardChunks(next ? [refresh.notice, info.state, next] : [refresh.notice, info.state]));
+      }
+      if (refresh) header.unshift(refresh.notice);
+      const details = jobDetails(job, tr);
+      let chunks = cardChunks([...header, ...details]), headerId: number | undefined;
+      if (chunks.length > 1) {
+        // Keep the mutable summary in its own message; never infer IDs from Telegram message ordering.
+        headerId = await display(cardChunks(header), refresh?.messageId);
+        chunks = cardChunks(details);
+      }
+      const action = (kind: Control, label: MessageKey, expected = job.revision) =>
+        button(tr(label), { kind, id, expected, headerId });
+      if (job.running || job.queued) {
+        if (job.runId) action("cancel", "cronCancelButton", job.runId);
+      } else if (job.enabled) {
+        if (job.valid) action("run", "cronRunButton");
+        action("off", "cronDisableButton");
+      } else if (job.valid) action("on", "cronEnableButton");
+      return display(chunks, headerId === undefined ? refresh?.messageId : undefined);
     }
 
     function status(options?: ModelMenu) {
@@ -267,12 +301,14 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
   }
 
   function control(scheduler: CronScheduler, key: string, op: string, id: string, expected?: string): MessageKey {
-    if (op === "cancel") return scheduler.cancelJob(id) ? "cronCancelled" : "cronNotRunning";
+    if (op === "cancel") return scheduler.cancelJob(id, expected) ? "cronCancelled" : expected ? "cronStale" : "cronNotRunning";
     if (op === "run") {
       const result = scheduler.triggerJob(id, key, expected);
-      return result === "started" ? "cronStarted" : result === "stale" ? "cronApprovalExpired" : "cronBusy";
+      if (result === "missing" || result === "stale") return "cronStale";
+      return result === "started" ? "cronStarted" : "cronBusy";
     }
-    return scheduler.setEnabled(id, op === "on", expected) ? op === "on" ? "cronOn" : "cronOff" : "cronInvalid";
+    if (!scheduler.setEnabled(id, op === "on", expected)) return expected ? "cronStale" : "cronInvalid";
+    return op === "on" ? "cronOn" : "cronOff";
   }
 
   const registerCommand = () => host.bot.command("cron", host.safe(ctx => withCard(ctx, async (scheduler, key, tr, signal) => {
@@ -289,32 +325,45 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
     if (op === "show") return ui.jobs(id);
     const job = scheduler.listJobs().jobs.find(j => j.id === id);
     if (!job) return host.reply(ctx, tr("cronMissing"));
+    if (!job.valid && (op === "run" || op === "on")) return host.reply(ctx, tr("cronPreflightInvalid"));
     const status = control(scheduler, key, op, id);
-    return host.reply(ctx, tr(status === "cronOn" && isFullCronMode(job.mode) ? "cronFullApproved" : status, { id }));
+    const notice = tr(status, { id: redactDiagnostics(id) });
+    if (status !== "cronOn") return host.reply(ctx, notice);
+    const latest = scheduler.listJobs(), current = latest.jobs.find(j => j.id === id);
+    if (!current?.enabled) return host.reply(ctx, tr("cronStale", { id: redactDiagnostics(id) }));
+    const info = schedule(current, tr);
+    return host.reply(ctx, notice + "\n" + (nextRun(info, latest.enabled, tr) ?? info.state));
   })));
 
   function handleCallback(ctx: Context, data: string, key: string, ack: (text: string) => Promise<unknown>) {
-    const match = /^(ca|cr):([a-f0-9]{16})$/.exec(data);
+    const match = /^cr:([a-f0-9]{16})$/.exec(data);
     if (!match) return;
-    const card = cards.getBound(match[2]!, key, ctx.callbackQuery?.message?.message_id);
-    if (!card || (match[1] === "ca") !== (card.kind === "approve"))
-      return ack(host.ct(ctx, match[1] === "ca" ? "cronApprovalExpired" : "menuExpired"));
+    const card = cards.getBound(match[1]!, key, ctx.callbackQuery?.message?.message_id);
+    if (!card) return ack(host.ct(ctx, "menuExpired"));
     // List navigation stays reusable. All mutations and picker transitions invalidate siblings before awaiting.
     if (card.kind !== "show" && card.kind !== "picker") cards.deleteMessage(key, card.messageId);
     return withCard(ctx, async (scheduler, key, tr, signal) => {
-      if (card.kind === "approve") {
-        let approved = false;
-        try { approved = scheduler.setEnabled(card.id, true, card.expected); } catch { /* Refuse stale or unwritable definitions. */ }
-        const success = card.full ? "cronFullApproved" : "cronApprovalSaved";
-        await ack(tr(approved ? success : "cronApprovalExpired", { id: redactDiagnostics(card.id) })).catch(host.deliveryError);
-        await clearCardButtons(host, key, card.messageId);
-        return;
+      const ui = view(scheduler, key, tr, signal);
+      if ("expected" in card) {
+        let status: MessageKey;
+        try { status = control(scheduler, key, card.kind, card.id, card.expected); }
+        catch (error) {
+          await Promise.all([clearCardButtons(host, key, card.messageId), ack(tr("cronInvalid")).catch(host.deliveryError)]);
+          throw error;
+        }
+        const notice = tr(status, { id: redactDiagnostics(card.id) });
+        await ack(notice).catch(host.deliveryError);
+        checkAbort(signal);
+        if (status === "cronStale" || status === "cronBusy") {
+          await clearCardButtons(host, key, card.messageId);
+          return host.reply(ctx, notice);
+        }
+        return ui.jobs(card.id, { ...card, notice: "✅ " + notice });
       }
       const toast = card.kind === "picker" || card.kind === "back" || card.kind === "choose" ? tr("processing")
         : card.kind === "save" || card.kind === "reset" ? tr("setting") : "";
       await ack(toast).catch(host.deliveryError);
       checkAbort(signal);
-      const ui = view(scheduler, key, tr, signal);
       switch (card.kind) {
         case "show": return ui.jobs(card.id);
         case "picker": return ui.picker();
@@ -322,11 +371,6 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
         case "choose": return ui.choose(card.model, card.messageId);
         case "save": return ui.save(card.model, card.effort, card.messageId);
         case "reset": return ui.save(undefined, undefined, card.messageId);
-        default: {
-          const status = control(scheduler, key, card.kind, card.id, card.expected);
-          await clearCardButtons(host, key, card.messageId);
-          return host.reply(ctx, tr(status, { id: card.id }));
-        }
       }
     });
 

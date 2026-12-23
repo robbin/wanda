@@ -1,6 +1,7 @@
 import { backendModelResolver, confirmedSelection } from "../../backend/model-selection.js";
 import { orderedOptions } from "./session-options.js";
 import { isApprovalMode } from "../../policy/permission-policy.js";
+import { cronDestination } from "./runtime.js";
 import { isGuardedApproval, type AgentBackendKind, type AgentBackend, type SessionInfo } from "../../backend/types.js";
 import { canonicalPath } from "../../core/paths.js";
 import { UiError, UiErrorCode } from "../../i18n.js";
@@ -171,8 +172,9 @@ export class SessionLifecycle {
     this.host.events.beginOpen();
     try {
       // Scoped modes must be in effect at thread creation, before preference replay.
-      const initial = isGuardedApproval(client.capabilities) && r.state.preferredMode
-        ? { approvalMode: r.state.preferredMode } : undefined;
+      const destination = cronDestination(this.env.config, chatKey);
+      const initial = { ...(isGuardedApproval(client.capabilities) && r.state.preferredMode ? { approvalMode: r.state.preferredMode } : {}),
+        ...(destination ? { cronDestination: destination } : {}) };
       const session = sessionId
         ? await client.resumeSession(sessionId, cwd, assertLive ? { ...initial, requireExisting: true } : initial)
         : await client.newSession(cwd, initial);

@@ -2,11 +2,20 @@ import { z } from "zod";
 import type { ApprovalRiskReason } from "../policy/permission-policy.js";
 import type { BrainWriteReceiptDraft } from "./brain-receipt.js";
 import { BACKEND_CAPABILITY_MATRIX, type BackendSecurityCapabilities, type CapabilityPolicy, type NormalizedCapabilityPolicy } from "../policy/capability-policy.js";
+import type { CronTools } from "../policy/brain-tools.js";
 import type { AgentBackendKind } from "./kind.js";
 import type { NoticeCode } from "../notice-code.js";
 export { AGENT_BACKENDS, DEFAULT_BACKEND, isAgentBackendKind, type AgentBackendKind } from "./kind.js";
 
-export interface BrainMcpOptions {
+export interface CronDestination { chatId: number; threadId?: number }
+export interface CronToolOptions {
+  cronTools?: CronTools;
+  agentBackend?: AgentBackendKind;
+  allowedIds?: Set<number>;
+  cronEnabled?: boolean;
+  cronDestination?: CronDestination;
+}
+export interface BrainMcpOptions extends CronToolOptions {
   defaultCwd: string;
   stateFile: string;
   allowedCwdRoots: string[];
@@ -216,6 +225,8 @@ export interface AccountRateLimits {
 export interface SessionOpenOptions extends AcpCallOptions {
   /** Unattended configuration will replay effort against the selected model, not the startup model. */
   deferEffort?: boolean;
+  cronDestination?: CronDestination;
+  cronTools?: "readonly" | "none";
   requireExisting?: boolean; ephemeral?: boolean; approvalMode?: string; interactive?: boolean; approvedFull?: boolean;
 }
 export type NativeModel = Readonly<{ provider: string; id: string }>;
@@ -258,7 +269,7 @@ export interface AgentBackend {
   ensureConnected(): Promise<void>;
   configureBrain?(options: BrainMcpOptions): void;
   newSession(cwd: string, options?: SessionOpenOptions): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
-  resumeSession(sessionId: string, cwd: string, options?: Pick<SessionOpenOptions, "approvalMode" | "requireExisting">): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
+  resumeSession(sessionId: string, cwd: string, options?: Pick<SessionOpenOptions, "approvalMode" | "requireExisting" | "cronDestination">): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
   closeSession(sessionId: string, options?: AcpCallOptions): Promise<void>;
   listSessions(cwd?: string): Promise<SessionInfo[]>;
   /** Latest native state and menu; select labels need not uniquely identify a model. */

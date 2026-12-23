@@ -1,11 +1,12 @@
 import { isAbsolute } from "node:path";
-import { BRAIN_TOOLS, brainToolEnabled, isBrainTool } from "../../policy/brain-tools.js";
+import { cronInput } from "../../cron-tool-input.js";
+import { isCronTool, confirmInDefault, BRAIN_TOOLS, brainToolEnabled, isBrainTool } from "../../policy/brain-tools.js";
 import { protectedStatePaths } from "../../policy/state-paths.js";
 import { redact } from "../../logger.js";
 import type { BrainMcpOptions } from "../brain-mcp.js";
 import { capabilityDenial, type CapabilityPolicy } from "../../policy/capability-policy.js";
-import { mcpCapabilityTool, type ApprovalRiskReason, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
-import { assessPath, assessSensitiveShell } from "../approval-safety.js";
+import { targetsSchedule, mcpCapabilityTool, type ApprovalRiskReason, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
+import { scheduleTarget, assessPath, assessSensitiveShell } from "../approval-safety.js";
 import { isPlainObject as object } from "../../core/values.js";
 import { validId, type Fields } from "./transport.js";
 
@@ -15,8 +16,8 @@ export const mcpMethod = "mcpServer/elicitation/request";
 export function validMcpServer(name: unknown): name is string {
   return validId(name) && (name === "wanda-brain" || name.toLowerCase() !== "wanda-brain");
 }
-export function policy(mode: Mode) {
-  return { approvalPolicy: mode === "auto" ? "never" : "untrusted", approvalsReviewer: "user" };
+export function policy(mode: Mode, protectSchedule = false) {
+  return { approvalPolicy: mode === "auto" && !protectSchedule ? "never" : "untrusted", approvalsReviewer: "user" };
 }
 export function sandboxPolicy(mode: Mode) {
   return mode === "plan" ? { type: "readOnly", networkAccess: false } : { type: "dangerFullAccess" };
@@ -25,7 +26,7 @@ export function decision(method: string, allow: boolean) {
   return method === mcpMethod ? { action: allow ? "accept" : "decline", content: allow ? {} : null, _meta: null }
     : { decision: allow ? "accept" : "decline" };
 }
-type Verdict = "allow" | "deny" | { title: string; risk: ApprovalRiskReason; commandLineCount?: number; rawInput: Fields };
+type Verdict = "allow" | "deny" | { name?: string; title: string; risk: ApprovalRiskReason; commandLineCount?: number; rawInput: Fields };
 const pathSchema = (path: unknown): path is string => typeof path === "string" && !!path.trim() && path.length <= 4096 &&
   path === path.trim() && !/[\p{Cc}\p{Cf}]/u.test(path) && path.isWellFormed();
 
@@ -109,7 +110,7 @@ function commandAccess(actions: unknown, cwd: string, states: string[]): "read" 
 
 // With failClosed: false we can still narrow delivered callbacks, never unreported execution.
 export function classify(method: string, p: Fields, patches: PatchIndex, cwd: string, mode: Mode, brain?: BrainMcpOptions,
-  constraints?: CapabilityPolicy): Verdict {
+  constraints?: CapabilityPolicy, unattended = false): Verdict {
   if (p.grantRoot != null || p.additionalPermissions != null || p.networkApprovalContext != null ||
       p.availableDecisions != null && (!Array.isArray(p.availableDecisions) || !p.availableDecisions.includes("accept"))) return "deny";
   if (method === mcpMethod) {
@@ -121,6 +122,19 @@ export function classify(method: string, p: Fields, patches: PatchIndex, cwd: st
       const identity = mcpCapabilityTool(name, tool);
       if (!identity || capabilityDenial(constraints, identity)) return "deny";
     }
+    if (name === "wanda-brain" && isCronTool(tool)) {
+      if (!brain || !brainToolEnabled(tool, brain)) return "deny";
+      if (confirmInDefault(tool)) {
+        if (mode === "plan" || unattended) return "deny";
+        const rawInput = cronInput(tool, meta.tool_params);
+        if (!rawInput) return "deny";
+        return mode === "auto" ? "allow" : { name: `mcp__wanda-brain__${tool}`, title: `MCP: wanda-brain.${tool}`,
+          risk: { category: "tool_approval" }, rawInput };
+      }
+      return cronInput(tool, meta.tool_params ?? {}) ? "allow" : "deny";
+    }
+    if (unattended && name === "wanda-fs" && (tool === "fs_edit" || tool === "fs_write") &&
+        (!object(meta.tool_params) || !pathSchema(meta.tool_params.path) || scheduleTarget(meta.tool_params.path, cwd))) return "deny";
     if (mode === "auto" || name !== "wanda-brain" && mode === "default") return "allow";
     if (name === "wanda-brain" && brain && isBrainTool(tool) && brainToolEnabled(tool, brain) &&
         (BRAIN_TOOLS[tool].readOnly || mode === "default")) return "allow";
@@ -134,6 +148,7 @@ export function classify(method: string, p: Fields, patches: PatchIndex, cwd: st
         p.kind != null && p.kind !== "command") return "deny";
     if (p.cwd != null && (!pathSchema(p.cwd) || !isAbsolute(p.cwd))) return "deny";
     if (capabilityDenial(constraints, { name: "commandExecution", shell: true })) return "deny";
+    if (unattended && targetsSchedule(p.command)) return "deny";
     if (mode === "auto") return "allow";
     const directory = p.cwd ?? cwd;
     let risk = assessPath(directory, cwd, "cwd", states, brain);
@@ -151,8 +166,10 @@ export function classify(method: string, p: Fields, patches: PatchIndex, cwd: st
       rawInput: { command: redact(p.command), cwd: redact(directory) } };
   }
   if (method !== patchMethod || capabilityDenial(constraints, { name: "fileChange", nativeFile: true }) || mode === "plan") return "deny";
-  if (mode === "auto") return "allow";
+  if (mode === "auto" && !unattended) return "allow";
   const taken = patches.take(p.itemId);
+  if (unattended && (taken.kind !== "ok" || taken.paths.some(path => scheduleTarget(path, cwd)))) return "deny";
+  if (mode === "auto") return "allow";
   if (taken.kind === "invalid") return "deny";
   if (taken.kind === "evicted") return { title: "Codex: patch (targets unverified)",
     risk: { category: "unverified_target", subreason: "evicted_patch" }, rawInput: {} };

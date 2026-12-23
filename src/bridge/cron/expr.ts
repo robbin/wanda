@@ -62,15 +62,17 @@ function matches(expr: CronExpression, p: ReturnType<typeof partsAt>) {
   return matchesDay(expr, p) && expr.hour.has(p.hour) && expr.minute.has(p.minute);
 }
 
+export type CronSlot = { wall: string; zone: string; minute: number };
+
 // Cache only calendar arithmetic, including a search with no matching date.
 export function cronSlots(cron: string, timezone?: string) {
-  const expr = parseCronExpression(cron);
+  const expr = parseCronExpression(cron), zone = formatter(timezone).resolvedOptions().timeZone;
   let from = Infinity, next: Date | undefined;
   return {
     cron, timezone,
-    current(now: Date) {
+    current(now: Date): CronSlot | undefined {
       const parts = partsAt(now, timezone);
-      return matches(expr, parts) ? slotKey(parts) : undefined;
+      return matches(expr, parts) ? { wall: slotKey(parts), zone, minute: Math.floor(+now / 60_000) } : undefined;
     },
     after(now: Date) {
       if (+now < from || next && now >= next) {

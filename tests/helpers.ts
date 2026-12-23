@@ -14,7 +14,7 @@ import { temp } from "./fixture-helpers.js";
 export { sleep, temp, until } from "./fixture-helpers.js";
 
 export const fixture = fileURLToPath(new URL("./fixture-acp.mjs", import.meta.url));
-export function setup(t: TestContext, options: { geminiFallbackApiKey?: string; geminiFallbackModel?: string; replyFooterEnabled?: boolean; cwdOnly?: boolean; knowledgeWorkspace?: boolean; knowledgeSkills?: string[]; historyArchiveEnabled?: boolean; mcpEnabled?: boolean; contextWarnPercent?: number; sessionInstructions?: boolean; cancelTimeoutMs?: number; quietNoticeMs?: number; mode?: string; asyncOutput?: AsyncOutputOptions } & RecoveryOptions = {}) {
+export function setup(t: TestContext, options: { cron?: import("../src/backend/types.js").CronToolOptions; geminiFallbackApiKey?: string; geminiFallbackModel?: string; replyFooterEnabled?: boolean; cwdOnly?: boolean; knowledgeWorkspace?: boolean; knowledgeSkills?: string[]; historyArchiveEnabled?: boolean; mcpEnabled?: boolean; contextWarnPercent?: number; sessionInstructions?: boolean; cancelTimeoutMs?: number; quietNoticeMs?: number; mode?: string; asyncOutput?: AsyncOutputOptions } & RecoveryOptions = {}) {
   const root = temp(t, () => manager.dispose()), cwd = resolve(root, "work"), other = resolve(cwd, "other"), stateFile = resolve(root, "state", "state.json");
   mkdirSync(other, { recursive: true });
   const knowledgeRoot = options.knowledgeWorkspace ? resolve(root, "knowledge") : undefined;
@@ -33,7 +33,7 @@ export function setup(t: TestContext, options: { geminiFallbackApiKey?: string; 
   }, 2000, options.geminiFallbackApiKey ? () => { throw new Error("unexpected_api_launch"); } : undefined, options);
   const store = new StateStore(stateFile);
   // fixture-acp.mjs relies on exact magic words such as "hold", "silent-hold" and "permission".
-  const config = { replyFooterEnabled: options.replyFooterEnabled, knowledgeRoot, knowledgeSkills: options.knowledgeSkills, historyArchiveEnabled: options.historyArchiveEnabled, mcpEnabled: options.mcpEnabled, contextWarnPercent: options.contextWarnPercent, sessionInstructions: options.sessionInstructions ?? false, defaultCwd: cwd, stateFile, allowedCwdRoots: [options.cwdOnly ? cwd : root], cancelTimeoutMs: options.cancelTimeoutMs ?? 5000, quietNoticeMs: options.quietNoticeMs ?? 0,
+  const config = { ...options.cron, replyFooterEnabled: options.replyFooterEnabled, knowledgeRoot, knowledgeSkills: options.knowledgeSkills, historyArchiveEnabled: options.historyArchiveEnabled, mcpEnabled: options.mcpEnabled, contextWarnPercent: options.contextWarnPercent, sessionInstructions: options.sessionInstructions ?? false, defaultCwd: cwd, stateFile, allowedCwdRoots: [options.cwdOnly ? cwd : root], cancelTimeoutMs: options.cancelTimeoutMs ?? 5000, quietNoticeMs: options.quietNoticeMs ?? 0,
 
     stallRecoveryEnabled: options.stallRecoveryEnabled, stallTimeoutMs: options.stallTimeoutMs,
     stallMaxRetries: options.stallMaxRetries, stallBackoffBaseMs: options.stallBackoffBaseMs, asyncOutput: options.asyncOutput };

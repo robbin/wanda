@@ -9,14 +9,14 @@ import { AgySessions } from "./sessions.js";
 import { PromptCommandRegistry } from "./prompt-sanitize.js";
 import type { RecoveryOptions } from "./recovery.js";
 import { normalizeSessionCwds } from "./session-cwd.js";
-import { buildBrainMcp, type BrainMcpOptions, type StdioMcpServer } from "../brain-mcp.js";
+import { brainMcpOptions, sessionBrain, buildBrainMcp, type BrainMcpOptions, type StdioMcpServer } from "../brain-mcp.js";
 import type { OwnedTransport } from "./transport.js";
 import { systemLocale, t, type Locale } from "../../i18n.js";
 import { log } from "../../logger.js";
 import {
   AGY_CAPABILITIES, BackendRpcError,
   configOptionSchema, elicitationSchema, permissionSchema, sessionInfoSchema, sessionSchema, updateSchema,
-  type AcpCallOptions, type AcpConfigOption, type AgentBackend,
+  type SessionOpenOptions, type AcpCallOptions, type AcpConfigOption, type AgentBackend,
   type ElicitationResult, type JsonRpcMessage, type PermissionOutcome,
   type PromptContentBlock, type PromptResult, type RpcId, type SessionInfo,
 } from "../types.js";
@@ -29,10 +29,12 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
   readonly capabilities = AGY_CAPABILITIES;
   private readonly locale?: Locale;
   private transport?: OwnedTransport;
-  private brainMcp?: StdioMcpServer;
-  configureBrain(options: BrainMcpOptions): void { this.brainMcp = buildBrainMcp(options); }
-  private mcpServers(): StdioMcpServer[] {
-    return this.brainMcp && mcpServerAllowed(this.capabilityPolicy, this.brainMcp.name) ? [this.brainMcp] : [];
+  private brain?: BrainMcpOptions;
+  configureBrain(options: BrainMcpOptions): void { this.brain = brainMcpOptions(options); }
+  private mcpServers(options: SessionOpenOptions = {}): StdioMcpServer[] {
+    const brain = sessionBrain(this.brain, options, "agy");
+    const server = brain && mcpServerAllowed(this.capabilityPolicy, "wanda-brain") && buildBrainMcp(brain);
+    return server ? [server] : [];
   }
   private connecting?: Promise<void>;
   private resetting: Promise<void> = Promise.resolve();
@@ -164,11 +166,11 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
     try { return { sessionId, configOptions: await this.repairMode(sessionId, options) }; }
     catch (error) { await this.closeSession(sessionId).catch(() => {}); throw error; }
   }
-  async newSession(cwd: string, options?: AcpCallOptions & { ephemeral?: boolean }) {
-    return this.adopt(sessionSchema.parse(await this.call("session/new", { cwd, mcpServers: this.mcpServers() }, options)), options);
+  async newSession(cwd: string, options?: SessionOpenOptions) {
+    return this.adopt(sessionSchema.parse(await this.call("session/new", { cwd, mcpServers: this.mcpServers(options) }, options)), options);
   }
-  async resumeSession(sessionId: string, cwd: string) {
-    const result = await this.call("session/resume", { sessionId, cwd, mcpServers: this.mcpServers() });
+  async resumeSession(sessionId: string, cwd: string, options?: SessionOpenOptions) {
+    const result = await this.call("session/resume", { sessionId, cwd, mcpServers: this.mcpServers(options) });
     // ACP restore may omit sessionId, but a different explicit binding is never safe.
     if (result && typeof result === "object" && "sessionId" in result && result.sessionId !== sessionId)
       throw new Error("session_mismatch");

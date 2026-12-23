@@ -73,7 +73,7 @@ export class AcpProxy {
     this.brain = { knowledgeRoot: config.knowledgeRoot, knowledgeSkills: config.knowledgeSkills, wandaHome: config.wandaHome,
       sharedContextEnabled: config.sharedContextEnabled, rosterEnabled: config.rosterEnabled, defaultCwd: config.defaultCwd,
       allowedRoots: config.allowedCwdRoots, stateFile: config.stateFile, historyArchiveEnabled: config.historyArchiveEnabled };
-    this.brainMcp = buildBrainMcp(config);
+    this.brainMcp = buildBrainMcp({ ...config, cronTools: "none" });
   }
   private archive(sessionId: string, cwd: string, role: "user" | "assistant", text: string, kind: HistoryKind): void {
     appendHistory(this.brain, { sessionId, cwd, role, text, kind, origin: "interactive", chatKey: this.config.proxySource });

@@ -3,7 +3,7 @@ import type { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
-import { brainMcpOptions, type BrainMcpOptions } from "../brain-mcp.js";
+import { sessionBrain, brainMcpOptions, type BrainMcpOptions } from "../brain-mcp.js";
 import type { CapabilityPolicy } from "../../policy/capability-policy.js";
 import { SANDBOXED_FS_MCP_SERVER_NAME } from "../../policy/sandboxed-fs-tools.js";
 import { migrateApprovalMode, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
@@ -63,7 +63,7 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
   async ensureConnected() { this.checkCapabilityPolicy(); if (this.disposed) throw unavailable(); }
   async listSessions(cwd?: string) { return this.store.list(cwd); }
   newSession(cwd: string, options: SessionOpenOptions = {}) { return this.open(cwd, options); }
-  resumeSession(id: string, cwd: string, options: Pick<SessionOpenOptions, "approvalMode" | "requireExisting"> = {}) { return this.open(cwd, options, id); }
+  resumeSession(id: string, cwd: string, options: Pick<SessionOpenOptions, "approvalMode" | "requireExisting" | "cronDestination"> = {}) { return this.open(cwd, options, id); }
   private async open(cwd: string, options: SessionOpenOptions, resume?: string) {
     this.checkCapabilityPolicy();
     if (resume) await this.sessions.get(resume)?.closing;
@@ -72,7 +72,7 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
     const mode = unattended ? options.approvedFull === true ? "auto" : "plan" : migrateApprovalMode(options.approvalMode ?? this.options.approvalMode ?? "default")?.mode;
     if (this.disposed || !isAbsolute(cwd) || !mode || this.sessions.has(id)) throw unavailable();
     if (this.sessions.size >= (this.options.maxSessions ?? 8)) throw new Error("claude_pool_full");
-    const s: Session = { id, cwd, ephemeral, unattended, brain: this.brain, state: "starting", mode,
+    const s: Session = { id, cwd, ephemeral, unattended, brain: sessionBrain(this.brain, options, "claude"), state: "starting", mode,
       models: new Map(), model: this.options.model || "", effort: unattended && options.deferEffort ? undefined : this.options.effort || undefined, requests: new Set() };
     // Reserve before any await. Keep this slot through restarts and until group teardown succeeds.
     this.sessions.set(id, s);
@@ -92,7 +92,7 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
     s.advertised = undefined; s.requests.clear(); s.state = "starting";
     const proc: ClaudeProcess = new ClaudeProcess({ binary: this.options.binary ?? "claude", spawn: this.options.spawn, env: this.env,
       capabilityPolicy: this.capabilityPolicy, stateFile: this.options.stateFile,
-      id: s.id, mode: s.mode, noTools: this.options.noTools, cwd: s.cwd, brain: s.brain, ephemeral: s.ephemeral, model: s.model || undefined, flag,
+      id: s.id, mode: s.mode, unattended: s.unattended, noTools: this.options.noTools, cwd: s.cwd, brain: s.brain, ephemeral: s.ephemeral, model: s.model || undefined, flag,
       frame: f => { if (s.proc === proc && !s.closing) this.frame(s, proc, f); },
       disconnect: () => { if (s.proc === proc) this.detach(s); },
     });
@@ -280,7 +280,7 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
       if (s.unattended || s.mode === "plan" || !this.questions.size || !(cb.questions = Questions.parse(input))) return deny();
       return this.ask(cb);
     }
-    const verdict = classify(name, input, s.mode, s.cwd, s.brain, this.env.CLAUDE_CONFIG_DIR, this.capabilityPolicy);
+    const verdict = classify(name, input, s.mode, s.cwd, s.brain, this.env.CLAUDE_CONFIG_DIR, this.capabilityPolicy, s.unattended);
     if (verdict === "allow") return this.reply(proc, id, input);
     if (verdict === "deny" || s.unattended || !this.permissions.size) return deny();
     const rpcId = ++this.sequence; this.callbacks.set(rpcId, cb);

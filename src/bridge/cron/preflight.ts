@@ -20,12 +20,12 @@ export interface CronPreflightOptions {
 export type CronPreflightResult = { outcome: "cancelled" | "silent" } | { outcome: "ok"; text: string } |
   { outcome: "continue"; context: string } | { outcome: "timeout" | "error"; errorKind: "preflight" | "timeout"; errorCode?: number; stderr?: string };
 
-export function validatePreflightCommand(command: string, cwd: string, roots: string[], stateFile: string) {
+export function validatePreflightCommand(command: string, cwd: string, roots: string[], stateFile: string, commandPath = process.env.PATH ?? "") {
   const fail = (): never => { throw new Error("invalid_preflight_command"); };
   if (!command.trim() || /[\x00-\x1f\x7f]/.test(command)) fail();
   const local = resolve(cwd, command);
   const usePath = !command.includes("/");
-  const path = usePath ? (process.env.PATH ?? "").split(delimiter).filter(p => isAbsolute(p))
+  const path = usePath ? commandPath.split(delimiter).filter(p => isAbsolute(p))
     .map(p => resolve(p, command)).find(p => optionalStat(p)?.isFile() || optionalStat(p)?.isSymbolicLink()) ?? fail() : local;
   const real = canonicalPath(path), states = protectedStatePaths(stateFile);
   if (!usePath && (!roots.some(root => (within(path, resolve(root)) || within(path, canonicalPath(root))) && within(real, canonicalPath(root))) || lstatSync(path).isSymbolicLink())) fail();

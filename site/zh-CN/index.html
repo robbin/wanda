@@ -268,7 +268,7 @@
           <div class="card">
             <div class="card-num">06</div>
             <h3>多角色分身与可靠定时任务</h3>
-            <p>可以同时养写作、生活、咨询等不同分身，各自独立运行又共享你的基本画像；支持晨报、巡检等定时提醒，重要变更一律先经你确认。</p>
+            <p>写作、生活、咨询分身各自运行，共享你的基本画像。在 Telegram 里安排晨报，或在本机编辑 <span class="inline-code">schedules.json</span>，已启用的任务到点执行。</p>
           </div>
         </div>
       </div>
@@ -290,7 +290,7 @@
           <div class="card">
             <div class="card-num">原则 02</div>
             <h3>关键改动先确认</h3>
-            <p>离线复盘、技能修改和无人值守定时任务必须先给你看清楚内容、点下确认才生效，绝不暗中自改大脑。</p>
+            <p>记忆复盘提案和技能修改由你审核。默认模式下，在对话里修改定时任务只需确认一次。无人值守的 Agent 不能修改调度定义。</p>
           </div>
           <div class="card">
             <div class="card-num">原则 03</div>
@@ -399,7 +399,7 @@
           </details>
           <details class="faq-item">
             <summary>安全吗？Bot 会不会乱改我电脑上的文件或擅自修改大脑？<span class="faq-plus">+</span></summary>
-            <p>凭据保存在工作区外的 <span class="inline-code">~/.wanda/.env</span>（权限 <span class="inline-code">0600</span>）。高风险操作、复盘提案、技能修订和无人值守定时任务须经你确认，改写记忆前会自动备份。启用两阶段快照后，<span class="inline-code">wanda-fs</span> 会在写入前保存原文，成功后才清理旧快照。这些防护不等同于操作系统级沙箱。</p>
+            <p>凭据保存在工作区外的 <span class="inline-code">~/.wanda/.env</span>（权限 <span class="inline-code">0600</span>）。复盘提案和技能修订须经你确认。默认模式下，Wanda 会在高风险操作或修改定时任务前征求同意。你在本机手改的调度配置直接生效。改写记忆前会自动备份。启用两阶段快照后，<span class="inline-code">wanda-fs</span> 会在写入前保存原文，成功后才清理旧快照。这些防护不等同于操作系统级沙箱。</p>
           </details>
           <details class="faq-item">
             <summary>和重型全栈平台或封闭托管 Bot 有什么区别？<span class="faq-plus">+</span></summary>

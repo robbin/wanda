@@ -32,7 +32,8 @@ Assume a single trusted OS user on a personal Mac or Linux machine; malicious sa
 
 Always keep:
 
-- Prompt-injection & footgun boundaries: block sensitive paths, enforce canonical path containment within allowed roots, require human approval before mutating reusable instructions, scheduled execution, durable memory, or running destructive/ambiguous commands (fail-closed when effects cannot be determined safely), and redact secrets once at outbound and archive boundaries.
+- Prompt-injection & footgun boundaries: block sensitive paths, enforce canonical path containment within allowed roots, require human approval before changing reusable instructions or durable memory or running destructive/ambiguous commands (fail-closed when effects cannot be determined safely), and redact secrets once at outbound and archive boundaries.
+- Scheduling authority: the local owner's valid edits to `schedules.json` take effect according to `enabled`. Interactive agents use structured Cron tools: confirm each write once in `default`, deny writes in `plan`, and respect explicit `auto` delegation. Never require a second approval to run. Unattended tasks must not change schedule definitions, even with full execution access.
 - Concurrency, crash hygiene & diagnostics: atomic writes with owner-only permissions for private data; non-blocking locks recovered by verifying owner-process liveness/identity (never reclaim a live owner's lock solely by age); verify the target still matches the reviewed baseline before applying proposals or rollbacks without overwriting manual edits; preserve real, actionable local errors and script `stderr` with secrets redacted.
 - Proportionate safeguards: keep defenses proportionate to the single-user threat model; avoid costly integrity checks without a concrete failure mode, and keep valid user data accessible when lint or validation rules evolve.
 
