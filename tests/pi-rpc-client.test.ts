@@ -352,10 +352,10 @@ test("Pi tool title formatter shows bounded redacted summaries for bash, files, 
   assert.equal(formatPiToolTitle("bash", { command: "curl -H 'Bearer secret123' https://private.invalid/?k=1" }), "bash: curl");
   assert.equal(formatPiToolTitle("bash", { command: "git status" }), "bash: git status");
   assert.equal(formatPiToolTitle("powershell", { command: "echo curl https://example.org" }), "powershell: echo curl [URL hidden]");
-  assert.equal(formatPiToolTitle("read", { path: "/Users/robbin/.wanda/profiles/pepper/workspace/BOT.md" }), "read: workspace/BOT.md");
+  assert.equal(formatPiToolTitle("read", { path: "/Users/alice/.wanda/profiles/pepper/workspace/BOT.md" }), "read: workspace/BOT.md");
   assert.equal(formatPiToolTitle("edit", { file_path: "src/config.ts" }), "edit: src/config.ts");
   assert.equal(formatPiToolTitle("grep", { pattern: "PI_MODEL", path: "src/config.ts" }), "grep: PI_MODEL (src/config.ts)");
-  assert.equal(formatPiToolTitle("ls", { path: "/Users/robbin/.wanda/profiles" }), "ls: .wanda/profiles");
+  assert.equal(formatPiToolTitle("ls", { path: "/Users/alice/.wanda/profiles" }), "ls: .wanda/profiles");
   assert.equal(formatPiToolTitle("mcp__wanda_brain__memory_read", {}), "wanda-brain: memory_read");
   assert.equal(formatPiToolTitle("mcp__wanda_brain__knowledge_search", { query: "budget 2026" }), "wanda-brain: knowledge_search (budget 2026)");
   assert.equal(formatPiToolTitle("mcp__chrome_devtools__take_snapshot", {}), "chrome_devtools: take_snapshot");

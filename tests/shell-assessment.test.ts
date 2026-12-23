@@ -20,7 +20,7 @@ test("project scripts, hash checks and executable discovery do not exempt cleanu
     "python3 - <<'PY'",
     "import json",
     "projects = json.load(open('projects.json'))",
-    "print('/Users/robbin/.wanda/workspace/tasks/projects/evidence/build/index.html')",
+    "print('/Users/alice/.wanda/workspace/tasks/projects/evidence/build/index.html')",
     "PY",
     "node - <<'JS'",
     "const state = require('./github-metadata.json');",
@@ -121,7 +121,7 @@ test("inline Python, JS and literal heredocs share the same path guard and physi
     `tsx -p 'x;\nread("${path}")'`, `bun --print 'x;\nread("${path}")'`, `deno - <<'JS'\nread('${path}')\nJS`,
     `cat <<'DATA'\n${path}\nDATA`,
   ];
-  for (const name of ["projects.json", "github-metadata.json", "index.html", ".env.example", "/Users/robbin/.wanda/workspace/tasks/projects/evidence/item"]) ordinary(...scripts(name));
+  for (const name of ["projects.json", "github-metadata.json", "index.html", ".env.example", "/Users/alice/.wanda/workspace/tasks/projects/evidence/item"]) ordinary(...scripts(name));
   for (const [category, paths] of [
     ["credential_access", [".env", "~/.ssh/config", ".aws/credentials", "/proc/123/environ", "/proc/*/environ", "auth.json", "mcp-auth.json", "id_rsa", "cert.pem"]],
     ["protected_write", ["BOT.md", "MEMORY.md", "schedules.json", "state.json", ".agents/skills/demo/SKILL.md", "~/.zshrc"]],

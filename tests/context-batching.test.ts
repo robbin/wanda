@@ -180,11 +180,11 @@ test("flush callback reentrancy cannot consume the next batch", t => {
 
 test("slash paths reach ordinary inbound handling even with a leading command entity", async t => {
   const h = mockTelegram(t, {}, "phase2", { locale: "en", messageBatchMs: 0 });
-  await h.message("/Users/robbin/a.txt 帮我看看");
+  await h.message("/Users/alice/a.txt 帮我看看");
   await h.message("/etc/hosts");
   await h.media({ text: "/help/index", entities: [{ type: "bot_command", offset: 0, length: 5 }] });
   await until(() => prompts(h).length === 3);
-  assert.deepEqual(prompts(h).map((_, i) => promptText(h, i)), ["/Users/robbin/a.txt 帮我看看", "/etc/hosts", "/help/index"]);
+  assert.deepEqual(prompts(h).map((_, i) => promptText(h, i)), ["/Users/alice/a.txt 帮我看看", "/etc/hosts", "/help/index"]);
   const count = h.calls.length;
   await h.message("/help@OtherBot");
   assert.equal(h.calls.length, count);

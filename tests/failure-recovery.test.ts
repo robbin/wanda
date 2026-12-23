@@ -186,7 +186,7 @@ test("an approved high-risk request is evidence even without a subsequent tool u
 });
 
 test("ordinary absolute paths survive a failure and retry without command filtering", async t => {
-  const h = busySetup(t), path = "/Users/robbin/a.txt 帮我看看";
+  const h = busySetup(t), path = "/Users/alice/a.txt 帮我看看";
   h.manager["config"]["sessionInstructions"] = false;
   await h.manager.prompt("1", path);
   h.prompts[0]!.reject(new BackendRpcError(503, "overloaded")); await flush();

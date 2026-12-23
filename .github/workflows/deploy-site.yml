@@ -10,18 +10,20 @@ on:
 
 concurrency:
   group: deploy-site
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
-  deployments: write
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Deploy to Cloudflare Pages
         uses: cloudflare/wrangler-action@v4

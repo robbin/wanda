@@ -53,12 +53,12 @@ test("archive image, file and mixed batch use human-readable markers, never base
 test("plain paths archive on start and steer; steered images use the same markers and suppress stock captions", async t => {
   const h = busySetup(t, "pi"), image = { type: "image" as const, mimeType: "image/png", data: "YQ==" };
   await h.manager.prompt("1", "/etc/hosts");
-  await h.manager.prompt("1", "/Users/robbin/a.txt 帮我看看");
+  await h.manager.prompt("1", "/Users/alice/a.txt 帮我看看");
   await h.manager.prompt("1", imagePrompt(Buffer.from("a"), "image/png"));
   await h.manager.prompt("1", [image, image, { type: "text", text: "look" }]);
   assert.equal(h.steers.length, 3);
   assert.deepEqual(records(h).filter(r => r.role === "user").map(r => r.text),
-    ["/etc/hosts", "/Users/robbin/a.txt 帮我看看", "[image]", "[2 images]\nlook"]);
+    ["/etc/hosts", "/Users/alice/a.txt 帮我看看", "[image]", "[2 images]\nlook"]);
   h.prompts[0]!.resolve({ stopReason: "end_turn" });
 });
 
