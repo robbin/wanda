@@ -28,6 +28,20 @@
       } catch (_) {}
     });
 
+    const pageLang = document.documentElement.lang || "en";
+    function track(eventName, params) {
+      if (typeof window.gtag === "function") {
+        window.gtag("event", eventName, Object.assign({ page_lang: pageLang }, params));
+      }
+    }
+
+    function classifyCommand(cmd) {
+      if (cmd.indexOf("install.sh") !== -1) return "install_script";
+      if (cmd.indexOf("wanda install") !== -1) return "wanda_install";
+      if (cmd.indexOf("wanda paseo") !== -1) return "paseo_sync";
+      return "other";
+    }
+
     document.querySelectorAll("[data-copy]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const text = btn.getAttribute("data-copy") || "";
@@ -35,6 +49,10 @@
         const done = btn.getAttribute("data-done") || "Copied";
         try {
           await navigator.clipboard.writeText(text);
+          track("copy_install_cmd", {
+            command_id: classifyCommand(text),
+            location: btn.closest(".hero") ? "hero" : "quickstart",
+          });
           btn.textContent = done;
           btn.setAttribute("data-copied", "true");
           setTimeout(() => {
@@ -43,6 +61,26 @@
           }, 1600);
         } catch (_) {}
       });
+    });
+
+    document.addEventListener("click", (e) => {
+      const link = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+      if (!link) return;
+      const href = link.getAttribute("href") || "";
+      if (href.indexOf("https://github.com/robbin/wanda") !== 0) return;
+      const loc = link.closest("header") ? "header" : link.closest(".hero") ? "hero" : link.closest("footer") ? "footer" : "body";
+      if (href.indexOf("/blob/") !== -1 || href.indexOf("/docs/") !== -1 || href.indexOf("/LICENSE") !== -1) {
+        track("click_docs", {
+          link_url: href,
+          link_text: (link.textContent || "").trim().slice(0, 60),
+          location: loc,
+        });
+      } else {
+        track("click_github", {
+          link_url: href,
+          location: loc,
+        });
+      }
     });
   });
 })();
