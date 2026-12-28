@@ -195,14 +195,14 @@ test("generic ACP indexes local skills and preserves annotated blocks and extens
     const path = putSkill(h.cwd, "demo", "---\nname: demo\ndescription: Local helper\n---\nPRIVATE_BODY");
     h.up({ method: "session/new", id: 1, params: { cwd: h.cwd } }); h.down({ id: 1, result: { sessionId: "s1" } });
     assert.equal(h.prompt("/compact").params.prompt, "/compact");
-    const blocks = [{ type: "resource_link", uri: "file:///a" }, { type: "text", text: "hello", ...metadata },
+    const blocks = [{ type: "resource_link", uri: "file:///a" }, { type: "text", text: "[System Auto-Recovery] hello", ...metadata },
       { type: "audio", data: "eA==", mimeType: "audio/wav" }];
     const result = h.prompt(blocks, 3).params.prompt;
     assert.deepEqual(result.slice(1), blocks);
     assert.equal(result[0].type, "text"); assert.ok(result[0].text.includes(path));
     assert.doesNotMatch(result[0].text, /cross-cwd|PRIVATE_BODY|native discovery/);
     assert.deepEqual(h.prompt(blocks, 4).params.prompt, blocks);
-    assert.deepEqual(h.history().map(row => row.text), Array(2).fill("[attachment]\nhello\n[attachment]"));
+    assert.deepEqual(h.history().map(row => row.text), Array(2).fill("[attachment]\n[System Auto-Recovery] hello\n[attachment]"));
   }
 });
 
@@ -781,7 +781,7 @@ for (const target of ["agy", "generic"] as const) {
       assert.equal(h.proxy["compacts"].size, 0); assert.equal(session.instructionsRevision, i + 1);
       writeFileSync(resolve(h.cwd, "MEMORY.md"), "Fresh memory " + i);
       writeFileSync(resolve(h.cwd, "BOT.md"), "Current bot " + i);
-      for (const skip of ["/swarm work", "/compactly", "\n[System Auto-Recovery] continue"]) {
+      for (const skip of ["/swarm work", "/compactly"]) {
         assert.equal(h.prompt(skip, 4).params.prompt, skip); h.down({ id: 4, result: endTurn });
       }
       assert.equal(session.instructionsRevision, i + 1); assert.equal(session.instructionsPending, true);
@@ -794,6 +794,30 @@ for (const target of ["agy", "generic"] as const) {
     }
     assert.deepEqual(h.history().map(row => row.text), ["first", "after", "ordinary", "after", "ordinary"]);
     assert.equal(existsSync(h.config.stateFile), false);
+  });
+
+  test(`${target}: only agy treats the recovery prefix as a continuation after compact`, t => {
+    const h = setup(t, {}, target); h.create();
+    h.prompt("first"); h.down({ id: 2, result: endTurn });
+    h.prompt("/compact", 3); h.down({ id: 3, result: endTurn });
+    const session = h.proxy["sessions"].get("s1")!;
+    assert.equal(session.instructionsPending, true);
+    const text = "[System Auto-Recovery] continue", raw = promptFrame(4, text);
+    const forwarded = h.proxy.upstream(raw);
+    h.down({ id: 4, result: endTurn });
+    if (target === "agy") {
+      assert.equal(forwarded, raw);
+      assert.equal(session.instructionsPending, true);
+      assert.deepEqual(h.history().map(row => row.text), ["first"]);
+      assert.match(h.prompt("next", 5).params.prompt, /Shared Brain Session Instructions/);
+    } else {
+      const content = JSON.parse(forwarded).params.prompt;
+      assert.match(content, /Shared Brain Session Instructions/);
+      assert.ok(content.endsWith("\n\n" + text));
+      assert.equal(session.instructionsPending, false);
+      assert.deepEqual(h.history().map(row => row.text), ["first", text]);
+      assert.equal(h.prompt("next", 5).params.prompt, "next");
+    }
   });
 
   test(`${target}: compact needs both end_turn and successful write+drain, even when the reply wins the race`, async t => {

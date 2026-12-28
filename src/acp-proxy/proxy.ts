@@ -177,7 +177,7 @@ export class AcpProxy {
       });
       return frame;
     }
-    if (trimmed.startsWith("/") || trimmed.startsWith("[System Auto-Recovery]")) return frame;
+    if (trimmed.startsWith("/") || (!this.generic && trimmed.startsWith("[System Auto-Recovery]"))) return frame;
     // Only the first text block can carry a host history prefix. Archive the unmodified content.
     const commands = this.promptCommands;
     const first = Array.isArray(content) ? content.findIndex(block => block.type === "text") : -1;
