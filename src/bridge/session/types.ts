@@ -93,6 +93,7 @@ export interface LiveSession {
   options: AcpConfigOption[];
   skillSnapshot?: SkillSnapshot; // Session-local, never part of state schema v1.
   skillSnapshotPending?: SkillSnapshot;
+  freshSession?: boolean; // No conversation to flush yet; distinct from pending reinjection.
   instructionsRevision: number;
   injectInFlight?: { token: symbol; revision: number };
   handoffInFlight?: symbol;

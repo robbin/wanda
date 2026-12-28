@@ -134,14 +134,44 @@ test("Claude session launch isolation, onSent, image framing, partial snapshots,
   assert.deepEqual(await compact, { tokensBefore: 90, estimatedTokensAfter: 40 });
   assert.equal(h.replies()[0].behavior, "deny"); assert.equal(h.rows().findLast(f => f.type === "user").message.content, "/compact short");
   await h.client.prompt(id, "auto-boundary").promise;
-  assert.deepEqual(updates.filter(u => u.contextReset), [
+  assert.deepEqual(updates.filter(u => u.contextReset || u.compacted), [
     { sessionUpdate: "usage_update", contextReset: true, compacted: true },
     { sessionUpdate: "usage_update", contextReset: true },
+    { sessionUpdate: "usage_update", compacted: true },
     { sessionUpdate: "usage_update", contextReset: true, compacted: true },
   ]);
   await assert.rejects(h.client.prompt(id, "error").promise, { kind: "rate_limited" });
   await h.client.closeSession(id); assert.ok(!existsSync(file));
 });
+for (const scenario of ["direct", "queued", "compact-skipped", "compact-cancelled", "compact-failed"])
+  test("Claude prompt-based /compact refreshes only after a boundary and successful result: " + scenario, async t => {
+    const h = setup(t, scenario), updates: SessionUpdate[] = [];
+    const manager = new SessionManager(h.client, new StateStore(h.brain.stateFile), { ...h.brain, cancelTimeoutMs: 2000, quietNoticeMs: 0 });
+    t.after(() => manager.dispose());
+    h.client.onSessionUpdate((_, update) => updates.push(update));
+    const idle = () => until(() => !manager.snapshot("1").turn && !manager.listQueue("1").items.length);
+    const prompts = () => h.rows().filter(f => f.type === "user").map(f => f.message.content);
+    await manager.prompt("1", "first");
+    if (scenario === "queued") {
+      assert.equal((await manager.enqueueTask("1", "/compact"))?.position, 1);
+      assert.equal((await manager.enqueueTask("1", "after"))?.position, 2);
+    } else {
+      await idle(); await manager.prompt("1", "/compact");
+    }
+    await idle();
+    const successful = scenario === "direct" || scenario === "queued";
+    assert.equal(updates.filter(u => u.contextReset).length, scenario === "compact-skipped" ? 0 : 1);
+    assert.equal(updates.filter(u => u.compacted).length, Number(successful));
+    if (scenario !== "queued") {
+      assert.equal(manager.snapshot("1").state.sessionInstructionsPending, successful ? true : undefined);
+      await manager.prompt("1", "after"); await idle();
+    }
+    assert.equal(prompts()[1], "/compact");
+    if (successful) assert.match(prompts()[2], /Telegram Bridge Session Instructions[\s\S]*after$/);
+    else assert.equal(prompts()[2], "after");
+    await manager.prompt("1", "ordinary"); await idle(); assert.equal(prompts()[3], "ordinary");
+  });
+
 test("Claude process cap includes opening and closing; empty resume, exclusive transcript, model effort and plan restart", async t => {
   const h = setup(t, "normal", { maxSessions: 1 });
   const opening = h.client.newSession(h.cwd); await assert.rejects(h.client.newSession(h.cwd), /pool_full/);

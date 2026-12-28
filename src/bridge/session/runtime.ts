@@ -169,6 +169,7 @@ export class SessionRuntimes {
       (options?.expectedEpoch !== undefined && options.expectedEpoch !== r.sessionEpoch) ||
       (options?.expectedSessionId !== undefined && options.expectedSessionId !== r.state.activeSessionId)) return;
     // Even an already pending write can have been prepared before this compaction.
+    r.session.freshSession = false;
     r.session.instructionsRevision++;
     if (r.state.sessionInstructionsPending) return;
     r.state.sessionInstructionsPending = true;

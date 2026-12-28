@@ -209,8 +209,8 @@ export class PromptDelivery {
       if (handoffAcked) liveSession.handoffInFlight = undefined;
       return { injectAcked, handoffAcked };
     };
-    const compactTurn = !r.tracker.activeTurn && !this.env.client().compact &&
-      (options?.compactTurn || (typeof content === "string" && prepared === content && compactCommand.test(content)));
+    const isCompact = options?.compactTurn || (typeof content === "string" && prepared === content && compactCommand.test(content));
+    const compactTurn = isCompact && !r.tracker.activeTurn && !this.env.client().compact;
     let request: ReturnType<AgentBackend["prompt"]>;
     let started: ActiveTurn | undefined;
     try {
@@ -226,6 +226,7 @@ export class PromptDelivery {
         const live = this.host.runtimes.get(chatKey) === r && r.session && r.sessionEpoch === epoch && r.state.activeSessionId === sessionId;
         const { injectAcked, handoffAcked } = releaseInstructions();
         if (live) {
+          if (!isCompact) liveSession.freshSession = false;
           const consumed = injectAcked && liveSession.instructionsRevision === injectRevision;
           const handedOff = handoffAcked && r.handoffPending === handoff;
           if (consumed) delete r.state.sessionInstructionsPending;
@@ -338,7 +339,7 @@ export class PromptDelivery {
         this.startPrompt(chatKey, r, "/compact" + (options?.commandSuffix ?? (instructions ? " " + instructions : "")), { injectInstructions: false, archive: false, compactTurn: true });
         return undefined;
       };
-      if (options?.skipFlush || r.state.sessionInstructionsPending || !this.instructionsEnabled)
+      if (options?.skipFlush || r.session?.freshSession || !this.instructionsEnabled)
         return { result: await compact() };
       const pending: NonNullable<Runtime["compactFlushPending"]> = { epoch: r.sessionEpoch, gen };
       r.compactFlushPending = pending;

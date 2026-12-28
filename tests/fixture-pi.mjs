@@ -115,6 +115,7 @@ function reply(req) {
     return response(req);
   }
   if (req.type === "get_session_stats") {
+    if (mode.endsWith("-stats-disconnect")) return process.exit(2);
     if (mode === "compact-stats-failed") return error(req);
     if (mode === "stats-unknown") used = null;
     if (mode === "stats-race") {
@@ -131,7 +132,7 @@ function reply(req) {
     if (mode === "compact-error") return error(req, "unexpected backend error");
     used = mode === "compact-stats-null" ? null : mode === "compact-stats-zero" ? 0 : 200;
     const result = { summary: "Short summary secret=PRIVATE", tokensBefore: 1200, estimatedTokensAfter: 175 };
-    if (mode !== "compact-rpc-only") {
+    if (!mode.startsWith("compact-rpc-only")) {
       output({ type: "compaction_start", reason: "manual" });
       output({ type: "compaction_end", reason: "manual", result, aborted: false, willRetry: false });
     }

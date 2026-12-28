@@ -302,11 +302,11 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     p.tools.clear();
   }
   hasBackgroundWork(sessionId: string): boolean { return !!this.sessions.get(sessionId)?.compacting; }
-  private resetUsage(p: ProcessSession, estimate?: unknown, automatic = false): void {
+  private resetUsage(p: ProcessSession, estimate?: unknown, compacted = false): void {
     p.usageRevision++;
     p.awaitingUsage = true;
     const used = typeof estimate === "number" && Number.isFinite(estimate) && estimate >= 0 ? estimate : undefined;
-    this.emit(p, { sessionUpdate: "usage_update", contextReset: true, ...(automatic ? { compacted: true } : {}), estimated: used !== undefined,
+    this.emit(p, { sessionUpdate: "usage_update", contextReset: true, ...(compacted ? { compacted: true } : {}), estimated: used !== undefined,
       used, size: p.state?.model?.contextWindow });
   }
   private usage(p: ProcessSession, used: unknown, size: unknown): void {
@@ -544,8 +544,10 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       const skipped = record(raw).skippedReason;
       if (skipped === "already_compacted" || skipped === "nothing_to_compact") return { skippedReason: skipped };
       const result = compactSchema.parse(raw);
-      // Pi 1.10 emits compaction_end before replying. Older peers may only reply.
-      if (p.alive && p.usageRevision === revision) this.resetUsage(p, result.estimatedTokensAfter);
+      // Confirm before optional stats can disconnect the session. Pi 1.10 already
+      // resets usage at compaction_end; older peers may only send the RPC reply.
+      if (p.alive && p.usageRevision === revision) this.resetUsage(p, result.estimatedTokensAfter, true);
+      else if (p.alive) this.emit(p, { sessionUpdate: "usage_update", compacted: true });
       let estimatedTokensAfter = result.estimatedTokensAfter;
       try { estimatedTokensAfter = (await this.getSessionStats(sessionId, options)).contextUsage?.tokens ?? result.estimatedTokensAfter; }
       catch { /* Compaction succeeded even if the optional fresh usage is unavailable. */ }

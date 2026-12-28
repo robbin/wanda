@@ -251,6 +251,9 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
       const cancelled = s.state === "cancelling" || f.terminal_reason === "aborted_streaming";
       if (!cancelled && !s.advertised && !f.is_error) throw invalid();
       if (!s.ephemeral) this.store.pin(s.id);
+      // A slash prompt can compact outside compact(). A boundary alone does not confirm success.
+      const compacted = s.state === "compacting" && !cancelled && !f.is_error && f.subtype === "success" && !!t.boundary;
+      if (compacted) for (const fn of this.updates) fn(s.id, { sessionUpdate: "usage_update", compacted: true });
       this.clear(t); s.turn = undefined; s.state = "idle";
       if (cancelled) { t.done.resolve({ stopReason: "cancelled" }); this.detach(s); }
       else if (f.is_error || f.subtype !== "success") t.done.reject(BackendRpcError.from(-1, f.result ?? "", f.errors));

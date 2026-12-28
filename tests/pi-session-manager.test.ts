@@ -5,6 +5,8 @@ import { resolve } from "node:path";
 import { UiError, UiErrorCode } from "../src/i18n.js";
 import { formatContextUsage, formatReplyFooter } from "../src/telegram/formatter.js";
 import { turnText } from "../src/bridge/session/turn-tracker.js";
+import { StateStore } from "../src/bridge/state-store.js";
+import { MEMORY_FLUSH_PROMPT } from "../src/bridge/session/prompt-delivery.js";
 import { ensurePiSessionDirectory } from "../src/backend/pi/sessions.js";
 import { piSetup } from "./pi-helpers.js";
 import { until } from "./fixture-helpers.js";
@@ -183,6 +185,67 @@ for (const variant of ["estimate", "unknown", "aborted", "failed"] as const)
     assert.deepEqual(snapshot(), { used: 9200, size: 10000 }); assert.equal(warnings(), 2);
   });
 
+for (const restart of [false, true]) {
+  test("Pi pending reinjection after auto-compaction does not skip the next manual flush, restart=" + restart, async t => {
+    let h = piSetup(t, { sessionInstructions: true });
+    for (const text of ["first", "auto-compact-estimate"]) {
+      await h.manager.prompt("1", text); await until(() => !h.manager.snapshot("1").turn);
+    }
+    const saved = new StateStore(h.stateFile).get("1")!;
+    assert.equal(saved.sessionInstructionsPending, true); assert.ok(saved.lastInteractiveAt);
+    if (restart) {
+      await h.manager.dispose();
+      h = piSetup(t, { sessionInstructions: true }, h.root);
+    }
+    const before = h.sent().length;
+    await h.manager.compact("1");
+    assert.equal(h.manager.snapshot("1").state.activeSessionId, saved.activeSessionId);
+    const requests = h.sent().slice(before).filter(f => f.type === "prompt" || f.type === "compact");
+    assert.deepEqual(requests.map(f => f.message ?? f.type), [MEMORY_FLUSH_PROMPT, "compact"]);
+    assert.equal(h.manager.snapshot("1").state.sessionInstructionsPending, true);
+    await h.manager.prompt("1", "after"); await until(() => !h.manager.snapshot("1").turn);
+    assert.match(String(h.sent().findLast(f => f.type === "prompt")?.message), /Telegram Bridge Session Instructions/);
+  });
+
+  test("Pi empty session skips flush before its first message, restart=" + restart, async t => {
+    let h = piSetup(t, { sessionInstructions: true });
+    await h.manager.newSession("1");
+    const saved = new StateStore(h.stateFile).get("1")!;
+    assert.equal(saved.sessionInstructionsPending, true); assert.equal(saved.lastInteractiveAt, undefined);
+    if (restart) {
+      await h.manager.dispose();
+      h = piSetup(t, { sessionInstructions: true }, h.root);
+    }
+    await h.manager.compact("1");
+    assert.equal(h.manager.snapshot("1").state.activeSessionId, saved.activeSessionId);
+    assert.deepEqual(h.sent().filter(f => f.type === "prompt" || f.type === "compact").map(f => f.type), ["compact"]);
+    assert.equal(h.manager["runtimes"].get("1")!.session!.freshSession, false);
+    assert.equal(h.manager.snapshot("1").state.sessionInstructionsPending, true);
+  });
+}
+
+for (const mode of ["compact-stats-disconnect", "compact-rpc-only-stats-disconnect"])
+  test("Pi persists confirmed compaction before optional stats disconnect: " + mode, async t => {
+    const h = piSetup(t, { sessionInstructions: true, capabilityPolicy: { disableShell: true }, env: { PI_FIXTURE_MODE: mode } });
+    await h.manager.prompt("1", "first"); await until(() => !h.manager.snapshot("1").turn);
+    const id = h.manager.snapshot("1").state.activeSessionId!;
+    const persisted = () => new StateStore(h.stateFile).get("1")?.sessionInstructionsPending;
+    assert.equal(persisted(), undefined);
+    const result = await h.manager.compact("1", undefined, { skipFlush: true });
+    assert.equal(result?.estimatedTokensAfter, 175);
+    assert.deepEqual(h.sent().slice(-3).map(f => f.message ?? f.type), ["compact", "/wanda-internal-policy", "get_session_stats"]);
+    assert.equal(h.disconnects.at(-1)?.id, id); assert.equal(h.manager.snapshot("1").loaded, false);
+    assert.equal(persisted(), true);
+    assert.equal(h.updates.filter(e => e.update.contextReset).length, 1);
+    assert.equal(h.updates.filter(e => e.update.compacted).length, 1);
+    writeFileSync(resolve(h.cwd, "MEMORY.md"), "Recovered memory");
+    await h.manager.prompt("1", "after"); await until(() => !h.manager.snapshot("1").turn);
+    assert.equal(h.manager.snapshot("1").state.activeSessionId, id);
+    assert.ok(h.launches.at(-1)!.args.includes("--session"));
+    assert.match(String(h.sent().findLast(f => f.type === "prompt")?.message), /Telegram Bridge Session Instructions[\s\S]*Recovered memory[\s\S]*after$/);
+    assert.equal(persisted(), undefined);
+  });
+
 for (const mode of ["compact-stats-null", "compact-stats-failed", "compact-stats-zero", "compact-rpc-only"])
   test("Pi manual compaction resets once and prefers fresh measurements: " + mode, async t => {
     const h = piSetup(t, { env: { PI_FIXTURE_MODE: mode } });
@@ -192,7 +255,8 @@ for (const mode of ["compact-stats-null", "compact-stats-failed", "compact-stats
     await h.manager.compact("1");
     assert.equal(live.contextWarnTier, 0);
     assert.equal(h.updates.filter(e => e.update.contextReset).length, 1);
-    assert.equal(h.updates.find(e => e.update.contextReset)?.update.compacted, undefined);
+    assert.equal(h.updates.filter(e => e.update.compacted).length, 1);
+    assert.equal(h.updates.find(e => e.update.contextReset)?.update.compacted, mode === "compact-rpc-only" ? true : undefined);
     assert.deepEqual(h.manager.snapshot("1").contextUsage,
       mode === "compact-stats-zero" ? { used: 0, size: 10000 } : mode === "compact-rpc-only" ?
         { used: 200, size: 10000 } : { used: 175, size: 10000, estimated: true });

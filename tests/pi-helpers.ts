@@ -11,7 +11,7 @@ import { StateStore } from "../src/bridge/state-store.js";
 import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.js";
 import { temp } from "./fixture-helpers.js";
 const fixture = fileURLToPath(new URL("./fixture-pi.mjs", import.meta.url));
-export function piSetup(t: TestContext, options: Partial<PiRpcClientOptions> = {}, root = temp(t)) {
+export function piSetup(t: TestContext, { sessionInstructions = false, ...options }: Partial<PiRpcClientOptions> & { sessionInstructions?: boolean } = {}, root = temp(t)) {
   const cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json"), trace = resolve(root, "trace.jsonl");
   mkdirSync(cwd, { recursive: true });
   const launches: Array<{ pid?: number; args: string[]; detached: boolean; cwd?: string; env: NodeJS.ProcessEnv }> = [];
@@ -29,7 +29,7 @@ export function piSetup(t: TestContext, options: Partial<PiRpcClientOptions> = {
   const updates: Array<{ id: string; update: SessionUpdate }> = [], disconnects: Array<{ reason: string; id?: string }> = [];
   client.onSessionUpdate((id, update) => updates.push({ id, update }));
   client.onDisconnect((reason, id) => disconnects.push({ reason, id }));
-  const config = { defaultCwd: cwd, stateFile, allowedCwdRoots: [root], cancelTimeoutMs: 250, quietNoticeMs: 0, sessionInstructions: false,
+  const config = { defaultCwd: cwd, stateFile, allowedCwdRoots: [root], cancelTimeoutMs: 250, quietNoticeMs: 0, sessionInstructions,
     historyArchiveEnabled: false, geminiFallbackApiKey: "pi-must-not-fallback" };
   const store = new StateStore(stateFile), manager = new SessionManager(client, store, config), events: BridgeEvent[] = [];
   manager.onEvent(event => events.push(event));

@@ -199,6 +199,8 @@ export class SessionLifecycle {
         if (!sessionId || explicitResume) delete state.lastInteractiveAt;
         if (explicitResume) delete state.sessionInstructionsPending;
         if (!sessionId && this.env.config.sessionInstructions !== false) state.sessionInstructionsPending = true;
+        // Pending also covers reinjection after compaction. A resumed chat may already have work to flush.
+        live.freshSession = this.env.config.sessionInstructions !== false && state.sessionInstructionsPending === true && !state.lastInteractiveAt;
         // Speculative adoption only loads the handle; even updatedAt stays untouched.
         if (!options.warmup) this.host.runtimes.save(chatKey, { state });
         this.env.controls.checkGeneration(chatKey, gen);

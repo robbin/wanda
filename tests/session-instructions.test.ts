@@ -258,6 +258,15 @@ for (const reset of ["disconnect", "restart"]) test("pending survives before-fir
   assert.equal(promptText(active, prompts(active).length - 1), "after reset");
   assert.ok(active.sent.some(f => f.method === "session/resume"));
 });
+test("a sent non-compact command leaves instructions pending but makes the session eligible for flush", async t => {
+  const h = setup(t, { sessionInstructions: true, mode: "native-commands" });
+  await h.manager.nativeCommand("1", "/swarm build"); await idle(h.manager);
+  assert.equal(pending(h.manager), true);
+  await h.manager.compact("1"); await idle(h.manager);
+  assert.match(promptText(h, 1), /^\[Memory Flush\]/);
+  assert.equal(promptText(h, 2), "/compact");
+  assert.equal(pending(h.manager), true);
+});
 for (const command of ["/swarm build", "/compact"]) test("native command preserves pending for the first ordinary message: " + command, async t => {
   const h = setup(t, { sessionInstructions: true, mode: "native-commands" });
   assert.equal(await h.manager.nativeCommand("1", command), true); await idle(h.manager);

@@ -212,6 +212,7 @@ test("live Pi policy drift during mode changes or compact tears down the affecte
     await assert.rejects(change === "mode" ? h.client.setConfigOption(sessionId, "mode", "auto") : h.client.compact(sessionId),
       /pi_capability_policy_mismatch/);
     assert.deepEqual(h.disconnects, [{ reason: "pi_capability_policy_mismatch", id: sessionId }]);
+    assert.ok(!h.updates.some(e => e.update.compacted));
     assert.throws(() => h.client.prompt(sessionId, "not sent"));
   }
 });
