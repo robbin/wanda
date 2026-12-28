@@ -282,3 +282,7 @@
   - [x] 集中维护零依赖 Brain 工具元数据，新增精简 JSON Schema 和 `wanda/core` 契约。`cron_list` 返回摘要或脱敏后的单条完整定义、文件版本和不含播报的运行态磁盘快照。`cron_upsert` 与 `cron_delete` 要求 `expectedVersion`，共用连续三次失败熔断。新建任务使用可信的默认投递目标。补齐结构化错误、重放风险分类和不记录原始参数的写回执。
   - [x] 按会话挂载：Telegram 交互会话为 `full`，无人值守最多 `readonly`，无头宿主须显式启用，Paseo、ACP 代理和独立 MCP 默认不挂载。仅传必要配置，不传 Telegram 凭据。Pi 使用无外部依赖的扩展，Claude 走 stdio，Codex 按工具请求审批并严格校验 `tool_params`，agy ACP 仅接受 `allow_once`。`default` 下对实际任务定义确认一次，卡片先脱敏再截断并提示全权限和预检风险。`plan` 拒写；无人值守限制优先于自动放行，Brain 服务端、`wanda-fs` 和可拦截的原生写入均做检查。
   - [x] 测试覆盖并发文件操作、调度生命周期、过期卡片、真实 stdio MCP、四后端离线协议、提示词预算、依赖边界及 Paseo 兼容性。
+- [x] 确认压缩后刷新会话指令（v3.3.1，#15）
+  - [x] 复用完整 L0/L1 指令构建逻辑，保留待提示的技能变更。桥接器在队列派发前设置 `sessionInstructionsPending`，通过内存中的修订号防止迟到的写入回执清除新的待注入标志。
+  - [x] 区分 Pi、Claude、Codex 明确的自动压缩信号与用量重置。Codex 双通知配对去重并保留最新用量，取消压缩不算成功；agy 的 `/compact` 因停滞取消后不再自动续接。
+  - [x] ACP 代理两种模式均通过进程内有界关联表核对转发成功与无错误的 `end_turn` 响应。测试覆盖响应乱序、RPC ID 复用、会话恢复与关闭，以及禁用历史时的隐私边界。

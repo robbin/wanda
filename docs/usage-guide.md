@@ -39,7 +39,7 @@ Outside those three cases, default to Wanda (Telegram on mobile, or Paseo via `w
 A common hesitation is that loading long-term memory and skills on every Wanda session might burn too many tokens. Under Wanda's strict budgets and caching design, the fixed overhead is small:
 
 - Hard ceilings: built-in `acp-proxy` instructions are capped at 4.5 KiB (7 KiB for Telegram), `wanda-brain` MCP tool schemas total ~3 KiB for the four base tools (capped under 6.5 KiB for all 9 tools when the 5 knowledge primitives are enabled via `KNOWLEDGE_ROOT`), cross-cwd skills inject only a compact index (≤ 4 KiB unbound, conditionally expanded to 12 KiB when `KNOWLEDGE_ROOT` is bound, never full skill bodies), and `MEMORY.md` is capped at 16 KiB (typically 2–6 KiB in active use).
-- Frozen first-turn snapshot for prompt caching: total overhead per new session is roughly 3,000–8,000 tokens—under 1% of modern long context windows. Because Wanda freezes the first-turn snapshot and never mutates it mid-session, subsequent turns hit prompt cache at a fraction of base cost.
+- Prompt caching: a full instruction snapshot typically adds 3,000–8,000 tokens, under 1% of modern long context windows. Wanda freezes it between confirmed compactions so later turns can reuse the cached prefix. The next eligible message after compaction gets a fresh snapshot.
 - Net token savings: real token burn comes from reading huge files, noisy tool logs, and multi-turn retries. Avoiding even one or two rounds of re-explaining your setup or repeating a known pitfall saves far more than the initial snapshot costs.
 
 ## Actively Compounding Your Assets Without Bloat

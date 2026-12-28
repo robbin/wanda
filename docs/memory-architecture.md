@@ -17,7 +17,10 @@ In one sentence: the knowledge vault holds reference material and finished outpu
 
 ## 2. Three-Tier Progressive Disclosure (L0 → L1 → L2)
 
-On the first ordinary message of a new session (`/new` or a new ACP session), Wanda assembles a frozen instruction snapshot so subsequent turns hit Prompt Cache:
+Wanda builds the first instruction snapshot on a new session’s first ordinary message. The snapshot stays frozen between confirmed compactions so later turns can reuse the Prompt Cache. After compaction, the next eligible message gets a fresh, full L0/L1 snapshot: channel instructions, safety rules, the files below (including anything Memory Flush just saved to `MEMORY.md`) and the applicable topic, skill and knowledge indexes. Pending skill changes are announced alongside it.
+
+- Telegram and `wanda/core` refresh after a successful manual `/compact` or an explicit automatic compaction event from Pi, Claude or Codex. A drop in token usage is not a signal. Explicit `/resume` alone does not refresh the snapshot.
+- `wanda acp-proxy` only refreshes after forwarding a manual `/compact` and receiving a successful `end_turn` response. This state is local to the proxy process; loading or resuming a session does not trigger injection.
 
 ### L0: Always-On Frozen Context
 
@@ -28,7 +31,7 @@ On the first ordinary message of a new session (`/new` or a new ACP session), Wa
 
 ### L1: Minimal Topic Index
 
-The first turn shows up to 32 topics in a frozen 2 KiB index, e.g. `memory/wanda.md (2026-01-02) — Wanda releases`. File modification time (mtime) approximates activity: newest first, then slug for ties. Dates are UTC. No topics means no index.
+Each snapshot lists up to 32 topics in a 2 KiB index, e.g. `memory/wanda.md (2026-01-02) — Wanda releases`. File modification time (mtime) approximates activity: newest first, then slug for ties. Dates are UTC. No topics means no index.
 
 To check for new topics or avoid duplicates mid-session, call the read-only `memory_list` tool with no arguments or run `wanda memory topics`. Both list up to 256 recent topics without bodies. The first line serves as the summary; flagged notes show `[unsafe reference omitted]`.
 
@@ -38,7 +41,7 @@ For explicit owner actions, `wanda/core` exposes `listDormantTopics`, `memorySle
 
 ### L2: On-demand reading
 
-Mention `memory/wanda.md` explicitly in the first message to preload the body (up to two files, 8 KiB each). Later, call `memory_read` with `topic: "wanda"` for the latest version. A directory, forum thread or keyword alone never triggers preloading.
+Mention `memory/wanda.md` explicitly in the message that triggers the initial or post-compaction injection to preload the body (up to two files, 8 KiB each). Later, call `memory_read` with `topic: "wanda"` for the latest version. A directory, forum thread or keyword alone never triggers preloading.
 
 ## 3. Topic files
 

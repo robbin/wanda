@@ -62,6 +62,7 @@ import {
 
 - 平台侧传输层（消息收发、排版适配、媒体上传下载）。
 - 构造 `SessionManager` 时显式传入自定义 `channel`、`channelInstructions` 与 `CORE_UPLOAD_DIR_NAME`，避免系统提示词里出现 Telegram 专属指令。
+- 启用会话指令时，手动压缩成功或后端明确报告自动压缩完成后，`SessionManager` 会在下一条符合条件的消息中刷新完整 L0/L1 快照，包括自定义通道指令和压缩前整理写入的记忆。手动压缩请调用 `compact()`，通道适配器无需根据 token 用量推断压缩或自行重复添加前缀。
 - 审批与提问交互承载，以及该通道自身的定时调度或投递重试逻辑。
 
 渠道在流式输出或回合中断时使用 `turnText(turn, true)`，正常完成后使用 `turnText(turn)`。不要直接转发后端原始数据或序列化整个事件。最终发送前，对拼好的消息（包括渠道追加的文本）再调用一次 `redactSecrets` 兜底，然后再分块、编码和发送。
@@ -114,7 +115,8 @@ node -- /path/to/.wanda/app/dist/acp-proxy.js --env-file /absolute/path/to/brain
 
 通过 `wanda acp-proxy` 接入时的边界说明：
 
-- 你会获得：新会话首轮自动注入共享大脑指令（`--exec` 模式下同时启用本地技能索引）、自动挂载 `wanda-brain` stdio MCP，以及双向脱敏历史归档（默认 `chatKey`：`agy` 模式为 `paseo`，`--exec` 模式为 `acp`，均可通过 `ACP_PROXY_SOURCE` 覆盖）。
+- 你会获得：新会话首条普通消息自动注入共享大脑指令（`--exec` 模式下同时启用本地技能索引）、自动挂载 `wanda-brain` stdio MCP，以及双向脱敏历史归档（默认 `chatKey`：`agy` 模式为 `paseo`，`--exec` 模式为 `acp`，均可通过 `ACP_PROXY_SOURCE` 覆盖）。
+- 两种模式下，代理成功转发手动 `/compact` 且收到无错误的 `stopReason: "end_turn"` 响应后，会在下一条普通消息中注入最新完整指令，并提示尚未告知的技能变更。该状态只保存在代理进程内，`session/load` 和 `session/resume` 本身不触发注入。
 - 与 Bot Mode 的差别：权限请求原样透传给宿主客户端决定（不套用 Wanda 的 Telegram 审批门禁）；Cron 定时任务、主动推送、`/review` 与 `/skills` 审批卡片、`/note` 与会话卡死自愈留在 Bot Mode 这一侧。
 - 环境隔离与防重入：`--exec` 模式下，选中的 profile 只提供大脑和运行时路由，外部适配器继承调用方客户端的环境（经 Wanda 清理），不会拿到 profile `.env` 里的额外私有变量；外部适配器需自行安装与认证。切勿在 Paseo 中给同一 Provider 同时叠加 `acp-proxy --exec` 和 `paseo-wanda-brain` 钩子，否则会重复注入与重复归档。
 

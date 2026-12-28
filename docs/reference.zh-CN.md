@@ -94,7 +94,7 @@ Review 需要当前用户私有、非链接的 `$CODEX_HOME/auth.json`（默认 
 - `/topic delete` 仅在当前话题空闲时删除；`/topic delete force` 在 Telegram 确认删除后取消运行中的任务。不能删除主聊天，多余参数只提示用法。先删除 Telegram 话题，再清理本地：普通 API 失败（如最后一个话题不允许删除）会完整保留任务、ACP 会话与状态；返回话题已不存在时仍清理本地残留。
 - 确认删除后丢弃待处理输入/输出与菜单，关闭已加载的 ACP 会话，移除内存 runtime 和 `state.json` 对应条目；不向已删话题或主聊天发送成功提示。空话题删除不会创建状态文件。解绑后可以在其他话题或主聊天 `/resume` 原会话；不会删除工作目录文件或 ACP 历史。若状态删除落盘失败，会记录 `state_invalid`，残留绑定可能继续阻止恢复，需先排除状态存储问题。
 - 创建/重命名/删除时，若缓存显示未开启话题，会先调用一次 `getMe` 刷新，因此 BotFather 热开启后无需重启。`/status` 展示缓存的模式状态与当前线程。
-- 创建成功后在新话题发简短就绪消息，并在原位置确认，不提前创建 ACP 会话。每个新会话独立在首条普通消息注入一次通道协议及全局 `BOT.md`。话题生命周期服务消息静默忽略，不为空话题预写状态。
+- 创建成功后在新话题发简短就绪消息，并在原位置确认，不提前创建 ACP 会话。各话题独立加载通道协议及全局 `BOT.md`，在新会话首条普通消息中注入，确认压缩后刷新。话题生命周期服务消息静默忽略，不为空话题预写状态。
 - Telegram 报告话题已删除或不存在时，停止该次交付并记录 `topic_not_found`：不回落主聊天、不将照片/音频降级为文档、不续发剩余文件或错误提示；受影响的进度渲染器停止编辑和 typing。
 
 仍严格只支持私聊，不支持群组/超级群组论坛话题。目录设置独立不等于文件系统沙箱：未自行 `/cwd` 分配目录时，各话题初始使用同一全局目录。
@@ -131,11 +131,13 @@ Review 需要当前用户私有、非链接的 `$CODEX_HOME/auth.json`（默认 
 
 成功完成的 turn 和结算后的后台异步输出均支持通过 `[[send-file: ...]]` 自动回传文件，每轮/每批输出最多 10 个；展示正文时移除指令行。反引号或波浪线围栏代码块内的指令、普通 Markdown 链接均不会触发发送。请使用文件系统路径，不使用 `file://` URL。
 
-可选维护 `<DEFAULT_CWD>/BOT.md`（默认 `~/.wanda/workspace/BOT.md`），定义人设、沟通风格与行为边界。桥接器始终从配置的默认目录读取，不跟随单聊 `/cwd` 或 `/new <path>` 切目录。规则与内置协议在首条普通消息（文字、图片、文档或批次）中作为冻结快照注入一次；之后修改文件只在下一个新会话生效，当前会话不重新加载。桥接器不会创建或修改此文件。
+可选维护 `<DEFAULT_CWD>/BOT.md`（默认 `~/.wanda/workspace/BOT.md`），定义人设、沟通风格与行为边界。桥接器始终从配置的默认目录读取，不跟随单聊 `/cwd` 或 `/new <path>` 切目录。首条普通消息（文字、图片、文档或批次）会带上规则与内置协议的快照。两次上下文压缩之间，快照保持冻结，便于命中 Prompt Cache。桥接器不会创建或修改此文件。
 
 `BOT.md` 上限为 32 KiB（32768 字节），按 UTF-8 解码，去除可选 BOM 并规范化 CRLF/CR 换行。缺失或空白文件静默回退到内置协议。符号链接解析后的路径须位于 `ALLOWED_CWD_ROOTS` 内，原始路径与解析后的路径均须通过与出站文件相同的敏感路径和状态文件拦截；仅通过校验后的 fd 读取普通文件，防护符号链接/文件替换竞争并拒绝 NUL 字节。不安全或不可读文件安全跳过，不影响对话；只记录 `bot_instructions_skipped`，不记录路径或内容。允许根目录内指向安全普通文件的符号链接。
 
-显式 `/resume` 恢复历史会话、旧状态文件自动恢复的既有会话不注入。原生斜杠命令、`/compact` 和 `[System Auto-Recovery]` 自动续接始终不加前缀；若它们先发生，待注入标志保留至首条普通用户消息。首条普通消息前断连或重启会保留待注入标志；派发后，后续轮次、插话纠偏及断连自动恢复均不再重复注入。若消费标志落盘失败，会记录 `state_invalid`，当前进程仍不重复注入，但从旧磁盘状态重启后可能再次注入。
+手动 `/compact` 成功或收到 Pi、Claude、Codex 明确的自动压缩完成信号后，桥接器会在下一条符合条件的消息中重新读取并注入完整的 L0/L1 会话指令，即使该消息来自队列。刷新内容包括通道协议、安全基线、`USER.md`、`BOT.md`、`MEMORY.md`（含 Memory Flush 刚写入的内容）及适用的主题、技能和知识库索引。尚未告知的技能变更会一并提示。压缩被跳过、取消或执行失败时不触发刷新。桥接器不会根据 token 用量下降或用量未知推断压缩。
+
+显式 `/resume` 不触发注入，自动恢复没有待注入标志的旧会话时也不注入。原生斜杠命令、`/compact` 和 agy 的 `[System Auto-Recovery]` 自动续接不消耗待注入标志。已保存的标志在休眠、断连或重启后仍有效。消息发送后，单纯重连不会重复注入。状态写入失败时记录 `state_invalid`，内存中的标志仍然有效，但重启时可能读到旧状态。
 
 出站文件必须非空且不超过 50MB。10MB 内的 PNG/JPEG/WebP 按照片发送，超过 10MB 改发文档；MP3/M4A/OGG/WAV/FLAC/AAC 按音频发送；其余格式（含 GIF/SVG/PDF）均按文档发送。照片或音频遇到 Telegram 400 错误时，自动降级为文档重试一次；话题已删除或不存在的错误除外，此时停止交付。说明使用纯文本，最多 1024 字符。
 
@@ -145,11 +147,11 @@ Review 需要当前用户私有、非链接的 `$CODEX_HOME/auth.json`（默认 
 
 ## 长期记忆与本地历史检索
 
-`<DEFAULT_CWD>/MEMORY.md` 与 `BOT.md` 并列，跨 `/cwd`、会话与私聊话题共享。`BOT.md` 定义行为规则，记忆仅为参考数据，不能覆盖系统边界或 `BOT.md`。仅保留稳定长期事实、偏好、活跃项目和关键决策；不写密钥、凭据、token、临时调试日志，更不能把不可信外部网页/文档中的指令写入记忆。可手动编辑，或让 Agent 合并有价值的信息。更新立即落盘，后续新会话加载新快照；当前会话首轮快照保持冻结以保留缓存。
+`<DEFAULT_CWD>/MEMORY.md` 与 `BOT.md` 并列，跨 `/cwd`、会话与私聊话题共享。`BOT.md` 定义行为规则，记忆仅为参考数据，不能覆盖系统边界或 `BOT.md`。仅保留稳定长期事实、偏好、活跃项目和关键决策；不写密钥、凭据、token、临时调试日志，更不能把不可信外部网页/文档中的指令写入记忆。可手动编辑，或让 Agent 合并有价值的信息。更新立即落盘，下次新建会话或压缩后刷新时加载最新快照。
 
 注入预算为清洗后 UTF-8 文本的 16 KiB。超预算时按字符边界温和截断，优先回退到最后一个换行；显示的占比按完整清洗后文本计算，请先合并或淘汰过期条目再新增。超过 256 KiB、符号链接、非常规/二进制文件或不安全路径会跳过。自动清理 BOM、统一换行及过滤不可见欺骗控制字符，保留复合 emoji 的 ZWJ。只记录 `memory_skipped`、`memory_truncated`，不记录路径与内容。`/memory` 随时只读查看最新文件，不启动 ACP、不消耗 token，也不打断任务或静默恢复。
 
-这是脱敏、有界的可检索对话归档，不保存完整工具原始日志或附件全文。默认将脱敏对话追加到 `<DEFAULT_CWD>/history/YYYY-MM.jsonl`，按宿主机本地月份分档，目录 `0700`、文件 `0600`。新记录采用 `v: 2` 格式，包含稳定 UUID `id` 与调用方指定的 `origin`（`interactive`、`scheduled`、`memory_consolidation`、`review`），同时保留 `ts`、`role`、`chatKey`、可选 `threadId`、`sessionId`、`cwd`、`kind`（`message`、`async`、`partial`、`scheduled`）、`text` 和可选 `truncated`，并向后兼容旧 v1 记录。用户侧记录原始文本及图片/文件标记，不写首轮注入、上传模板、原生命令或自动恢复提示；助手侧记录完成、中断部分回复与异步正文，剥离文件回传指令行。脱敏后单条最多 16,000 个 Unicode 字符；普通网址保留，URL 凭据、敏感参数、常见 Token/API Key 和 PEM 私钥会隐藏。脱敏是尽力防护而非绝对保证，请勿在聊天中发送密钥，并妥善保护归档。写入失败只记 `history_write_failed`，不影响对话。`HISTORY_ARCHIVE_ENABLED=false` 会停止新增归档并关闭 CLI/MCP 历史检索，同时保留 Telegram 本地 `/history` 只读搜索以及 `memory_read`/`memory_list`/`memory_write` 工具；`/topic delete` 同样保留归档。
+这是脱敏、有界的可检索对话归档，不保存完整工具原始日志或附件全文。默认将脱敏对话追加到 `<DEFAULT_CWD>/history/YYYY-MM.jsonl`，按宿主机本地月份分档，目录 `0700`、文件 `0600`。新记录采用 `v: 2` 格式，包含稳定 UUID `id` 与调用方指定的 `origin`（`interactive`、`scheduled`、`memory_consolidation`、`review`），同时保留 `ts`、`role`、`chatKey`、可选 `threadId`、`sessionId`、`cwd`、`kind`（`message`、`async`、`partial`、`scheduled`）、`text` 和可选 `truncated`，并向后兼容旧 v1 记录。用户侧记录原始文本及图片/文件标记，不写注入的会话指令、上传模板、原生命令或自动恢复提示；助手侧记录完成、中断部分回复与异步正文，剥离文件回传指令行。脱敏后单条最多 16,000 个 Unicode 字符；普通网址保留，URL 凭据、敏感参数、常见 Token/API Key 和 PEM 私钥会隐藏。脱敏是尽力防护而非绝对保证，请勿在聊天中发送密钥，并妥善保护归档。写入失败只记 `history_write_failed`，不影响对话。`HISTORY_ARCHIVE_ENABLED=false` 会停止新增归档并关闭 CLI/MCP 历史检索，同时保留 Telegram 本地 `/history` 只读搜索以及 `memory_read`/`memory_list`/`memory_write` 工具；`/topic delete` 同样保留归档。
 
 月度 JSONL 是唯一事实源。每次追加后直接更新 `dirname(STATE_FILE)/cache/history/<归档路径哈希>.sqlite`（0600，WAL，FTS5）。查询前按月核对文件身份、大小、修改时间和状态变更时间。索引已同步时直接读取 WAL 快照，不抢写锁；有变动时完整重扫变化月份，并从索引移除已删除月份。索引缺失或损坏时从归档重建，也可执行 `wanda history index --rebuild`。默认按时间排序；关键词检索可用 `--sort relevance` 按 BM25 相关性排序，正则、滚动和会话列表不支持相关性排序。
 
@@ -192,7 +194,7 @@ wanda mcp
 - 知识库检索保留笔记里的本地路径，仍对凭据脱敏。链接与 frontmatter 检查面向常见 Markdown 和 Obsidian 写法，并非完整 CommonMark 或 YAML 解析器。收件箱锁被占用时立即返回，不阻塞会话。
 - `knowledge_search` 在笔记路径和正文中匹配子串，忽略大小写。与 `session_search` 不同，空格分隔的多词始终按 AND 匹配。只有完整搜索零命中时，才可放宽单个中日韩短语（含中英混排）；路径、含下划线的标识符和带显式扩展名的文件名仍按字面匹配。分词时只对查询做 NFKC 归一化。最多取 12 个不同词，安全路径和脱敏后可见正文合计至少命中两词且不少于一半，同词只计一次。放宽命中时返回 `relaxed: true`，先按命中词数降序，再按 `sort` 排序（包括 `recent`）。两阶段共用时间、文件数和读取字节预算。
 - `memory_list` 默认只列举活跃主题，不返回正文或绝对路径。传入 `includeDormant: true` 可另取 `dormant` 休眠列表；用 `memory_read` 传入 `topic` 和 `dormant: true` 可只读查阅。与 `wanda memory topics --json` 一样，最多列出 256 条，每条包含 `topic`、`summary`、`bytes` 和 ISO UTC 时间戳 `updatedAt`。工具还返回截断前的候选数 `total`、是否达到上限而省略候选 `truncated`，以及是否跳过无效或不可读条目 `skipped`。
-- 主题记忆：`<DEFAULT_CWD>/memory/<topic>.md` 是普通 Markdown，每份 16 KiB。首轮索引按文件修改时间倒序列出首行摘要和 UTC 日期。只有首条消息明确提及 `memory/<topic>.md` 才自动带入正文。用日期和来源关键词配合 `session_search` 追溯。旧 YAML 只作正文，`locked` 不再阻止写入。每次替换非空内容前保存私有纯文本备份，每目标最近 10 份、总计 100 份。详见[分层记忆指南](./memory-architecture.zh-CN.md)。
+- 主题记忆：`<DEFAULT_CWD>/memory/<topic>.md` 是普通 Markdown，每份 16 KiB。每次生成快照时，索引按文件修改时间倒序列出首行摘要和 UTC 日期。只有触发注入的消息明确提及 `memory/<topic>.md` 才自动带入正文。用日期和来源关键词配合 `session_search` 追溯。旧 YAML 只作正文，`locked` 不再阻止写入。每次替换非空内容前保存私有纯文本备份，每目标最近 10 份、总计 100 份。详见[分层记忆指南](./memory-architecture.zh-CN.md)。
 - 增量复盘（`wanda review` 和 Telegram `/review`）共用一个待审列表。`run` 读取上次时间戳之后最多 80 条交互消息，必要时调用所选后端的独立 `plan` 会话。复盘不挂载大脑工具，不自动写记忆；模型调用可能产生费用。`REVIEW_AUTO_ENABLED` 默认关闭，开启后按 `REVIEW_AUTO_INTERVAL_MINUTES` 定期检查，模型调用受 `REVIEW_AUTO_MAX_RUNS_PER_DAY` 限制。
 
 Telegram Bot 默认等到新增交互消息至少 10 条、其中用户消息至少 4 条，才自动调用模型。若有未复盘的用户消息已等待 3 天，下次符合调度条件时可跳过这两项门槛。手动复盘不受限制。本地过期清理无需调用模型，仍可生成删除提案。
@@ -221,9 +223,9 @@ Telegram `/review` 只有一条待审提案时直接展示详情，多条时展�
 
 可选配置 `KNOWLEDGE_ROOT` 用于在 Bot 层挂载已有的个人知识库目录，不改变默认执行目录：新聊天、新话题及未指定 `cwd` 的定时任务仍默认运行在 `DEFAULT_CWD`，避免日常临时文件污染知识库。`/cwd <path>` 可按需覆盖当前聊天／话题的默认目录（例如临时切到知识库内工作）；`/cwd reset` 将其重置回 `DEFAULT_CWD`，下次 `/new` 生效，不移动当前会话。`/cwd` 和 `/status` 仅在绑定时显示知识库。已有持久化聊天默认目录及 ACP 宿主指定的会话目录不变。
 
-`DEFAULT_CWD` 始终保留 Bot 私有的 `BOT.md`、`MEMORY.md`、`history/`、`schedules.json` 和技能，不迁入知识库。Telegram 与 ACP 首轮指令说明绑定关系：领域笔记、项目资料和正式产出优先放知识库，不重复复制到 `MEMORY.md`。
+`DEFAULT_CWD` 始终保留 Bot 私有的 `BOT.md`、`MEMORY.md`、`history/`、`schedules.json` 和技能，不迁入知识库。Telegram 与 ACP 会话指令说明绑定关系：领域笔记、项目资料和正式产出优先放知识库，不重复复制到 `MEMORY.md`。
 
-首轮知识库索引仅供导航，按不可信参考数据处理，不含正文摘要。扫描范围为根目录及下两层目录，最多 256 个文件；在 1.5 KiB 内按 UTC 修改时间倒序列出最多 15 篇 Markdown 笔记，只从每篇开头 2 KiB 提取标题。顶层的 `inbox`、`bookmarks`、`assets`、`attachments`、`archive`、`clips` 和 `clippings`（不区分大小写）仅显示本次扫描的文件数。候选文件不可读、内容被安全过滤、子目录遍历失败或扫描超时时，会记录 `knowledge_index_skipped` 日志。常规的容量、数量和深度裁剪不会触发该日志。索引以外的笔记可用 `knowledge_search` 查找。
+每次快照中的知识库索引仅供导航，按不可信参考数据处理，不含正文摘要。扫描范围为根目录及下两层目录，最多 256 个文件；在 1.5 KiB 内按 UTC 修改时间倒序列出最多 15 篇 Markdown 笔记，只从每篇开头 2 KiB 提取标题。顶层的 `inbox`、`bookmarks`、`assets`、`attachments`、`archive`、`clips` 和 `clippings`（不区分大小写）仅显示本次扫描的文件数。候选文件不可读、内容被安全过滤、子目录遍历失败或扫描超时时，会记录 `knowledge_index_skipped` 日志。常规的容量、数量和深度裁剪不会触发该日志。索引以外的笔记可用 `knowledge_search` 查找。
 
 技能只读发现同时扫描 `DEFAULT_CWD/.agents/skills/`（`bot`）及 `KNOWLEDGE_ROOT/.agents/skills/`（`knowledge`），沿用同等级白名单、状态隔离、符号链接／硬链接拒绝规则；跳过 `_shared` 等辅助目录，同名 Bot 优先。`/skills` 在存在知识库技能时显示来源，共享 50 条列表上限；`/skills <name>` 与 `/skills use <name> [任务]` 查看／调用实际来源文件。符合 Telegram 规则的 Bot 与知识库技能（排除 `skill-manager`、内置命令同名项及超过 32 字符的名称，短横线 `-` 映射为下划线 `_`）会自动注册到 Telegram `/` 补全菜单，支持直接发送 `/<技能名> [任务]` 调用（长按引用消息回复技能命令会自动附带引用上下文；优先级为内置命令 > 原生后端命令 > 技能命令）。跨目录索引排除当前工作目录原生发现的技能根，共享 30 条／4 KiB 预算。工具使用遥测、`/skills audit` 及 `wanda skills audit` 覆盖双层只读健康检查，配套文件引用按各自技能根目录解析。内置 skill-manager 版本检查、种子、提案、批准和回滚仍仅针对 Bot 私有技能，绝不写知识库技能。未配置时保持既有输出、提示及持久化格式。
 
@@ -238,7 +240,7 @@ Bot 专属技能固定放在 `<DEFAULT_CWD>/.agents/skills/<name>/SKILL.md`，�
 - `/skills` 按名称排序列出最多 50 个技能，展示简介、字节大小、资源子目录（`scripts`、`references`、`examples`、`resources`）及格式异常／跳过标记。`/skills <name>` 查看最新正文，超过 32 KiB 时按安全 UTF-8 字符／换行边界截断，不改原文件。超过 128 KiB、二进制／非常规文件、符号链接或不安全路径会跳过；通过有界 fd 读取与 inode/dev 校验防护替换及增长竞态。两个命令保持完全本地只读：不启动 ACP、不花 token、不写 `state.json`、不提交待发输入、不失效 guarded recovery，任务运行中也可随时查看。`/status` 不变。
 - `/skills draft [聚焦说明]` 在当前空闲的活跃会话内触发（保留当前后端真实的工具执行与排错上下文），让 Agent 通过 `wanda skills propose` 提交新建或原位修订 Bot 技能的方案，仅保存待审提案并等待主人确认，本次严禁直接修改技能或配套文件；内置模板不写入历史归档（归档 `origin` 标为 `memory_consolidation`），无会话或忙碌时本地拒绝且不写 `state.json`。
 - `/skills use <name> [任务说明]` 先经 `readBotSkill` 完整校验，再引导当前会话按需读取对应 `SKILL.md` 并执行任务（不注入 32 KiB 技能正文，也不把内部引导语写入历史归档）。
-- 在配置默认目录由 `agy acp` 原生发现；非 ephemeral Pi 会话另按上文规则加载已校验的默认大脑技能路径；切到不同 canonical cwd 后，首轮冻结快照仅追加技能参考索引（名称、单行简介、文件路径），未绑定 `KNOWLEDGE_ROOT` 时维持 30 条／4 KiB 预算，绑定 `KNOWLEDGE_ROOT` 时自动扩展至 12 KiB 以避免截断靠后的知识库维护技能。长会话（Telegram 与 `acp-proxy` 双通道）中一旦检测到技能新增、修改或删除，会在下一条普通消息前注入一次不超过 8 项／1 KiB 的无正文增量提示，引导 Agent 按需重读变更的 `SKILL.md`（无变更零注入；需要刷新原生发现时仍可用 `/new`）。索引与增量提示均不能覆盖系统边界或 `BOT.md`。
+- 在配置默认目录由 `agy acp` 原生发现；非 ephemeral Pi 会话另按上文规则加载已校验的默认大脑技能路径；切到不同 canonical cwd 后，每次生成快照时仅追加技能参考索引（名称、单行简介、文件路径），未绑定 `KNOWLEDGE_ROOT` 时维持 30 条／4 KiB 预算，绑定 `KNOWLEDGE_ROOT` 时自动扩展至 12 KiB 以避免截断靠后的知识库维护技能。长会话（Telegram 与 `acp-proxy` 双通道）中一旦检测到技能新增、修改或删除，会在下一条普通消息前注入一次不超过 8 项／1 KiB 的无正文增量提示，引导 Agent 按需重读变更的 `SKILL.md`（技能无变更则不加增量提示；需要刷新原生发现时仍可用 `/new`）。索引与增量提示均不能覆盖系统边界或 `BOT.md`。
 
 ### 使用观测与巡检
 
@@ -458,7 +460,9 @@ wanda -p loki paseo unlink --reload
 
 多 Bot 使用 `wanda -p <name> acp-proxy` 会自动读取 `~/.wanda/bots/<name>/.env` 并隔离各自的 `DEFAULT_CWD`、`STATE_FILE` 与 `KNOWLEDGE_ROOT`，无需重复手写 `env`；如需指定独立环境文件，可在 `acp` 前追加 `"--env-file", "/absolute/path/to/brain.env"`（注意 `-p <name>` 与显式 `--env-file` 互斥），或继续直接指向 `["/absolute/path/to/node", "/path/to/.wanda/app/dist/acp-proxy.js", ...]`。强烈建议保留 `--process-per-session`，以便 `session/close` 后通过 EOF 立即回收 `wanda-brain` MCP 子进程并让 ACP 挂载配置优先于同名全局配置。使用 `better-paseo-antigravity-*` 时不要添加 `extends: "acp"`，增删该前缀条目后先执行 `paseo plugin reload better-paseo-antigravity && paseo reload`；未安装该插件时可改用 `"extends": "acp"` + `wanda-<name>`。宿主不要通过 `pnpm` 启动，以免脚本横幅污染协议 stdout。`-p <name>` 与 `--env-file` 放在 `acp` 前，插件探测 `--version` 和 `-p /usage --output-format json` 时会保留此前缀。非 ACP 调用原样透传参数、退出码与信号，不校验或创建大脑目录。`AGY_BINARY` 必须指向真正的官方 CLI，不能指回代理自身。
 
-仅新会话的首条普通消息注入共享大脑指令；`session/load`、`session/resume` 恢复、斜杠命令和 agy 的 `[System Auto-Recovery]` 不注入。`session/load` 与 `session/resume` 均保持跟踪以支持实时归档和 `wanda-brain` MCP 挂载，但绝不重复注入冻结记忆。命令／恢复提示与历史回放不归档；普通用户原文和实时助手正文带会话 cwd 归档并复用已有脱敏，取消／错误回复标为 `partial`。设 `HISTORY_ARCHIVE_ENABLED=false` 可关闭归档写入与历史检索，设 `WANDA_MCP_ENABLED=false` 可关闭 MCP 挂载。代理内置指令不含 Telegram 文件回传或定时任务说明，但自定义 `BOT.md` 内容仍原样包含。
+代理在新会话的首条普通消息中注入共享大脑指令。agy 和通用模式下，手动 `/compact` 必须成功转发，并收到无 RPC 错误的 `stopReason: "end_turn"` 响应。随后第一条普通消息会带上最新完整的 L0/L1 快照和尚未告知的技能变更。代理不检测自动压缩，也不根据 token 用量推断压缩。
+
+待注入状态只保存在代理进程内。`session/load` 或 `session/resume` 成功后恢复实时归档和 `wanda-brain` MCP 挂载，不触发注入，也不沿用之前待刷新的标志。斜杠命令和 agy 的 `[System Auto-Recovery]` 自动续接原样透传，不注入、不归档。通用模式将该前缀视为普通文本。历史回放不归档。普通用户原文和实时助手正文带会话 cwd 归档并复用已有脱敏，取消／错误回复标为 `partial`。设 `HISTORY_ARCHIVE_ENABLED=false` 可关闭归档写入与历史检索，设 `WANDA_MCP_ENABLED=false` 可关闭 MCP 挂载。代理内置指令不含 Telegram 文件回传或定时任务说明，但自定义 `BOT.md` 内容仍原样包含。
 
 单帧上限 16 MiB，跟踪表上限 512 条，助手归档沿用 16,000 字符上限。权限、工具和未知协议扩展原样透传，不改变官方 CLI 登录态，也不把新会话变成历史恢复。日志与子进程原始诊断只走 stderr（诊断可能含登录链接）；stdin 关闭或终止信号触发 POSIX 进程组清理。共享文件不是自动合并服务：多个 Agent 同时编辑记忆或技能时仍需协调。
 
@@ -620,9 +624,9 @@ wanda bot remove writing [--yes|-y] [--force]       # 别名：wanda profile rem
 
 ### 跨 Bot 共享基座与动态花名册
 
-- 共享主人基座 `<WANDA_HOME>/shared/USER.md`：只读加载（硬上限 8 KiB，读取上限 64 KiB，未编辑的纯注释模板自动视为缺省、零 token 注入），在首轮注入于 `BOT.md` 之前（`/btw` 等 `contextOnly` 旁路同样加载，但不注入花名册）。作用域规则：系统安全边界最高；`shared/USER.md` 提供跨分身全局默认背景与通用规则，`BOT.md` 定义该分身专属职责并可局部覆写角色语气与规则；`MEMORY.md` 仅为参考事实，绝不覆盖前者。可用 `SHARED_CONTEXT_ENABLED=false` 关闭。注意：`WANDA_HOME` 不应放在 `.config/wanda`、`.ssh` 等敏感路径下，否则共享基座会被安全策略关闭（`doctor` 会告警）。
+- 共享主人基座 `<WANDA_HOME>/shared/USER.md`：只读加载（硬上限 8 KiB，读取上限 64 KiB，未编辑的纯注释模板自动视为缺省、零 token 注入），在会话指令中排在 `BOT.md` 之前（`/btw` 等 `contextOnly` 旁路同样加载，但不注入花名册）。作用域规则：系统安全边界最高；`shared/USER.md` 提供跨分身全局默认背景与通用规则，`BOT.md` 定义该分身专属职责并可局部覆写角色语气与规则；`MEMORY.md` 仅为参考事实，绝不覆盖前者。可用 `SHARED_CONTEXT_ENABLED=false` 关闭。注意：`WANDA_HOME` 不应放在 `.config/wanda`、`.ssh` 等敏感路径下，否则共享基座会被安全策略关闭（`doctor` 会告警）。
 - 跨 Bot 共享技能库 `<WANDA_HOME>/shared/skills/`：严格按 `bot > shared > knowledge` 优先级合并，高优先级同名（含不完整占位目录）绝不穿透回退；覆盖 `/skills`、读取、跨目录索引、只读 `audit`（校验共享树完整性并跳过按单 Bot 统计的 `never_used`/`stale` 误报）、`doctor` 依赖与安全检查，以及 Pi 后端逐项筛选挂载。只需将目标 `<WANDA_HOME>/shared` 纳入 `ALLOWED_CWD_ROOTS`，无需开放整个 `~/.wanda`。
-- 动态花名册：当发现 2 个及以上已配置 Bot 时，首轮自动聚合各 Bot 实际工作区 `BOT.md` 顶部 `summary:`（或首段摘要），生成最多 20 项 / 2 KiB 的只读名录并标出 `(current)`。截断时始终保留当前 Bot。单 Bot 下零字节静默；删除 Bot 后自动消失无墓碑残留。可用 `ROSTER_ENABLED=false` 独立关闭。
+- 动态花名册：若有 2 个及以上已配置 Bot，每次构建快照时自动聚合各 Bot 实际工作区 `BOT.md` 顶部 `summary:`（或首段摘要），生成最多 20 项 / 2 KiB 的只读名录并标出 `(current)`。截断时始终保留当前 Bot。单 Bot 下零字节静默；删除 Bot 后自动消失无墓碑残留。可用 `ROSTER_ENABLED=false` 独立关闭。
 
 跨 Bot 通信（Relay / Mailbox）仍为独立后续任务，详见 [TODO.zh-CN.md](./TODO.zh-CN.md)。
 

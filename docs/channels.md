@@ -62,6 +62,7 @@ What the third-party channel owns:
 
 - Platform transport (receiving/sending messages, formatting, media upload/download).
 - Channel-specific identity when constructing `SessionManager`: pass explicit `channel`, `channelInstructions`, and `CORE_UPLOAD_DIR_NAME` so session prompts never mention Telegram-only features.
+- With session instructions enabled, `SessionManager` refreshes the full L0/L1 snapshot, including your channel instructions and any memory saved during the pre-compaction flush, on the next eligible message after a successful manual compaction or an explicit backend auto-compaction event. Use `compact()` for manual requests; do not infer compaction from token counts or inject a second prefix in the adapter.
 - Interactive approval/question rendering and any channel-specific scheduling or delivery retries.
 
 For channel output, use `turnText(turn, true)` during streaming or after an interrupted turn and `turnText(turn)` on completion. Do not forward raw backend data or serialize whole events. As a final safeguard, call `redactSecrets` on the assembled message before splitting, encoding, or sending it, including any channel-added text.
@@ -114,7 +115,8 @@ node -- /path/to/.wanda/app/dist/acp-proxy.js --env-file /absolute/path/to/brain
 
 Key boundaries for `wanda acp-proxy`:
 
-- What you get: automatic first-turn shared-brain instructions (including a compact local skills index in `--exec` mode), `wanda-brain` stdio MCP mounting, and bidirectional redacted history archiving (default `chatKey` is `paseo` for `agy` mode and `acp` for `--exec` mode; override via `ACP_PROXY_SOURCE`).
+- What you get: shared-brain instructions on the first ordinary message of a new session (including a compact local skills index in `--exec` mode), `wanda-brain` stdio MCP mounting, and bidirectional redacted history archiving (default `chatKey` is `paseo` for `agy` mode and `acp` for `--exec` mode; override via `ACP_PROXY_SOURCE`).
+- In both modes, once a manual `/compact` has been forwarded and returns `stopReason: "end_turn"` without an error, the next ordinary message gets the full updated instructions and any pending skill changes. The proxy tracks this in memory only. `session/load` and `session/resume` do not trigger injection.
 - What stays outside `acp-proxy`: permissions are handled by the host client (not Wanda's Telegram approval policy); Cron jobs, proactive pushes, `/review` and `/skills` approval cards, `/note`, and session stall recovery remain in Bot Mode (`Telegram` / `wanda/core`).
 - Credential isolation in `--exec` mode: the selected profile supplies only the Wanda brain and runtime routing; the external adapter inherits the calling client's environment (after Wanda sanitization), not arbitrary extra variables from the profile's `.env`. Install and authenticate the external adapter separately, and do not attach `paseo-wanda-brain` to the same provider or injection and archiving will run twice.
 
