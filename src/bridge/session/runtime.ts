@@ -163,6 +163,17 @@ export class SessionRuntimes {
   busy(r: Runtime): boolean {
     return !!((r.state.activeSessionId && this.env.client().hasBackgroundWork?.(r.state.activeSessionId)) || r.tracker.activeTurn?.activeToolsOverflow || r.tracker.activeTurn?.activeTools.size || r.tracker.activeTurn?.pendingApprovals.size || r.tracker.activeTurn?.pendingQuestions.size);
   }
+  markInstructionsPending(chatKey: string, r: Runtime, options?: { expectedEpoch?: number; expectedSessionId?: string }): void {
+    if (this.env.config.sessionInstructions === false || this.env.isStopping() || this.env.controls.isDeleting(chatKey) ||
+      this.get(chatKey) !== r || !r.session ||
+      (options?.expectedEpoch !== undefined && options.expectedEpoch !== r.sessionEpoch) ||
+      (options?.expectedSessionId !== undefined && options.expectedSessionId !== r.state.activeSessionId)) return;
+    // Even an already pending write can have been prepared before this compaction.
+    r.session.instructionsRevision++;
+    if (r.state.sessionInstructionsPending) return;
+    r.state.sessionInstructionsPending = true;
+    try { this.save(chatKey, r); } catch { log("state_invalid"); }
+  }
   save(chatKey: string, r: Pick<Runtime, "state">): void {
     r.state.updatedAt = new Date().toISOString(); this.env.store.set(chatKey, r.state);
   }

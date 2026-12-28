@@ -41,7 +41,7 @@ interface ProcessSession {
   proc: JsonlProcess<TypedFrame>; rpc: RpcChannel; sessionId?: string;
   alive: boolean; closing?: Promise<void>;
   agentDir?: string; policyReport?: string; servers?: readonly string[];
-  compacting?: boolean; usageRevision: number; awaitingUsage?: boolean;
+  compacting?: boolean; manualCompacting?: boolean; usageRevision: number; awaitingUsage?: boolean;
   state?: PiState; models: PiModel[]; levels: string[];
   turn?: Turn; tools: Map<string, PiToolCall>; brainMcp: boolean; approvalMode: ApprovalMode; isolated: boolean;
 }
@@ -226,7 +226,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       p.compacting = false;
       // Pi also emits end on failure/cancellation, sometimes without a start.
       if (!frame.aborted && !frame.errorMessage && frame.result && typeof frame.result === "object" && !Array.isArray(frame.result))
-        this.compacted(p, record(frame.result).estimatedTokensAfter);
+        this.resetUsage(p, record(frame.result).estimatedTokensAfter, !p.manualCompacting);
     } else if (frame.type === "message_end") {
       const result = assistantResult(frame);
       if (!result) return;
@@ -302,11 +302,11 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     p.tools.clear();
   }
   hasBackgroundWork(sessionId: string): boolean { return !!this.sessions.get(sessionId)?.compacting; }
-  private compacted(p: ProcessSession, estimate?: unknown): void {
+  private resetUsage(p: ProcessSession, estimate?: unknown, automatic = false): void {
     p.usageRevision++;
     p.awaitingUsage = true;
     const used = typeof estimate === "number" && Number.isFinite(estimate) && estimate >= 0 ? estimate : undefined;
-    this.emit(p, { sessionUpdate: "usage_update", contextReset: true, estimated: used !== undefined,
+    this.emit(p, { sessionUpdate: "usage_update", contextReset: true, ...(automatic ? { compacted: true } : {}), estimated: used !== undefined,
       used, size: p.state?.model?.contextWindow });
   }
   private usage(p: ProcessSession, used: unknown, size: unknown): void {
@@ -525,29 +525,32 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     const usage = stats.contextUsage;
     if (usage?.tokens === null) {
       // Unknown until the next successful assistant response. Retain only a fresh estimate.
-      if (!p.awaitingUsage) this.compacted(p);
+      if (!p.awaitingUsage) this.resetUsage(p);
     } else if (usage) this.usage(p, usage.tokens, usage.contextWindow);
     return stats;
   }
   async compact(sessionId: string, instructions?: string, options?: AcpCallOptions): Promise<CompactResult> {
     const p = this.get(sessionId);
-    if (p.turn) throw new Error("pi_session_busy");
-    const revision = p.usageRevision;
-    const raw = await this.request(p, "compact", instructions ? { customInstructions: instructions } : {}, options, undefined, undefined, error => {
-      if (/already compacted/i.test(error)) return { skippedReason: "already_compacted" as const };
-      if (/nothing to compact|session too small/i.test(error)) return { skippedReason: "nothing_to_compact" as const };
-      return undefined;
-    }).promise;
-    if (this.capabilityPolicy) await this.verifyPolicy(p, options);
-    const skipped = record(raw).skippedReason;
-    if (skipped === "already_compacted" || skipped === "nothing_to_compact") return { skippedReason: skipped };
-    const result = compactSchema.parse(raw);
-    // Pi 1.10 emits compaction_end before replying. Older peers may only reply.
-    if (p.alive && p.usageRevision === revision) this.compacted(p, result.estimatedTokensAfter);
-    let estimatedTokensAfter = result.estimatedTokensAfter;
-    try { estimatedTokensAfter = (await this.getSessionStats(sessionId, options)).contextUsage?.tokens ?? result.estimatedTokensAfter; }
-    catch { /* Compaction succeeded even if the optional fresh usage is unavailable. */ }
-    return { ...(result.summary ? { summary: redact(result.summary).slice(0, 1000) } : {}), tokensBefore: result.tokensBefore, estimatedTokensAfter };
+    if (p.turn || p.manualCompacting) throw new Error("pi_session_busy");
+    p.manualCompacting = true;
+    try {
+      const revision = p.usageRevision;
+      const raw = await this.request(p, "compact", instructions ? { customInstructions: instructions } : {}, options, undefined, undefined, error => {
+        if (/already compacted/i.test(error)) return { skippedReason: "already_compacted" as const };
+        if (/nothing to compact|session too small/i.test(error)) return { skippedReason: "nothing_to_compact" as const };
+        return undefined;
+      }).promise;
+      if (this.capabilityPolicy) await this.verifyPolicy(p, options);
+      const skipped = record(raw).skippedReason;
+      if (skipped === "already_compacted" || skipped === "nothing_to_compact") return { skippedReason: skipped };
+      const result = compactSchema.parse(raw);
+      // Pi 1.10 emits compaction_end before replying. Older peers may only reply.
+      if (p.alive && p.usageRevision === revision) this.resetUsage(p, result.estimatedTokensAfter);
+      let estimatedTokensAfter = result.estimatedTokensAfter;
+      try { estimatedTokensAfter = (await this.getSessionStats(sessionId, options)).contextUsage?.tokens ?? result.estimatedTokensAfter; }
+      catch { /* Compaction succeeded even if the optional fresh usage is unavailable. */ }
+      return { ...(result.summary ? { summary: redact(result.summary).slice(0, 1000) } : {}), tokensBefore: result.tokensBefore, estimatedTokensAfter };
+    } finally { p.manualCompacting = false; }
   }
   async cancel(sessionId: string): Promise<void> {
     const p = this.sessions.get(sessionId); if (!p?.alive) return;

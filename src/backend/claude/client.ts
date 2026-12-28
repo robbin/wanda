@@ -255,9 +255,12 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
       if (cancelled) { t.done.resolve({ stopReason: "cancelled" }); this.detach(s); }
       else if (f.is_error || f.subtype !== "success") t.done.reject(BackendRpcError.from(-1, f.result ?? "", f.errors));
       else t.done.resolve({ stopReason: "end_turn", usage: f.usage });
-    } else if (s.state === "compacting" && f.type === "system" && f.subtype === "compact_boundary") {
-      const m = boundarySchema.parse(f.compact_metadata);
-      t.boundary = { tokensBefore: m.pre_tokens, estimatedTokensAfter: m.post_tokens };
+    } else if ((s.state === "compacting" || s.state === "prompting") && f.type === "system" && f.subtype === "compact_boundary") {
+      // An automatic boundary is authoritative even if its optional counters change shape.
+      const auto = s.state === "prompting";
+      const m = auto ? boundarySchema.safeParse(f.compact_metadata).data : boundarySchema.parse(f.compact_metadata);
+      if (m) t.boundary = { tokensBefore: m.pre_tokens, estimatedTokensAfter: m.post_tokens };
+      for (const fn of this.updates) fn(s.id, { sessionUpdate: "usage_update", contextReset: true, ...(auto ? { compacted: true } : {}) });
     } else if (s.state === "prompting") t.output.observe(f);
   }
   private reply(proc: ClaudeProcess, id: string, input?: Input) {

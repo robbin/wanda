@@ -163,6 +163,7 @@ for (const variant of ["estimate", "unknown", "aborted", "failed"] as const)
     assert.equal(warnings(), 1);
     assert.equal(h.client.hasBackgroundWork(h.manager.snapshot("1").state.activeSessionId!), false);
     if (variant === "aborted" || variant === "failed") {
+      assert.ok(!h.updates.some(e => e.update.compacted));
       assert.equal(live.contextWarnTier, 2);
       assert.equal(snapshot()?.used, 9200); return;
     }
@@ -177,6 +178,7 @@ for (const variant of ["estimate", "unknown", "aborted", "failed"] as const)
       assert.match(formatReplyFooter(100, { contextUsage: snapshot() }), /≈2%/);
     }
     assert.equal(h.updates.filter(e => e.update.contextReset).length, 1);
+    assert.equal(h.updates.find(e => e.update.contextReset)?.update.compacted, true);
     await run("high-usage");
     assert.deepEqual(snapshot(), { used: 9200, size: 10000 }); assert.equal(warnings(), 2);
   });
@@ -190,6 +192,7 @@ for (const mode of ["compact-stats-null", "compact-stats-failed", "compact-stats
     await h.manager.compact("1");
     assert.equal(live.contextWarnTier, 0);
     assert.equal(h.updates.filter(e => e.update.contextReset).length, 1);
+    assert.equal(h.updates.find(e => e.update.contextReset)?.update.compacted, undefined);
     assert.deepEqual(h.manager.snapshot("1").contextUsage,
       mode === "compact-stats-zero" ? { used: 0, size: 10000 } : mode === "compact-rpc-only" ?
         { used: 200, size: 10000 } : { used: 175, size: 10000, estimated: true });
@@ -201,6 +204,8 @@ test("Pi null stats without a live compaction event invalidate an earlier measur
   assert.equal(h.manager.snapshot("1").contextUsage?.used, 9200);
   assert.equal((await h.manager.getSessionStats("1"))?.contextUsage?.tokens, null);
   assert.equal(h.manager.snapshot("1").contextUsage, undefined);
+  const reset = h.updates.find(e => e.update.contextReset);
+  assert.ok(reset); assert.equal(reset.update.compacted, undefined);
   assert.equal(h.manager["runtimes"].get("1")!.session!.contextWarnTier, 0);
 });
 

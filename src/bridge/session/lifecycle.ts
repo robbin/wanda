@@ -64,7 +64,8 @@ export class SessionLifecycle {
   private canHibernate(chatKey: string, r: Runtime): boolean {
     return !this.env.isStopping() && !this.env.isSwitching() && !!r.session && !!r.state.activeSessionId && this.host.runtimes.ownsSession(r) &&
       !this.env.client().hasBackgroundWork?.(r.state.activeSessionId, true) &&
-      !r.queueDrain && !(r.taskQueue.length && !r.queuePaused) && !r.tracker.activeTurn && !r.compactFlushPending && !r.session?.instructionsInFlight && !this.host.asyncOutput.hasPending(chatKey) &&
+      !r.queueDrain && !(r.taskQueue.length && !r.queuePaused) && !r.tracker.activeTurn && !r.compactFlushPending &&
+      !r.session?.injectInFlight && !r.session?.handoffInFlight && !this.host.asyncOutput.hasPending(chatKey) &&
       !this.host.interactions.hasForegroundPending(chatKey);
   }
   private idleTick(): void {
@@ -184,7 +185,7 @@ export class SessionLifecycle {
         if (assertLive && session.sessionId !== sessionId) throw new StaleChatOperation();
         if (this.isSessionInUse(chatKey, session.sessionId)) throw new UiError(UiErrorCode.SessionInUse);
         this.resumingSessions.set(session.sessionId, chatKey);
-        const live: LiveSession = { options: session.configOptions, contextWarnTier: 0,
+        const live: LiveSession = { options: session.configOptions, contextWarnTier: 0, instructionsRevision: 0,
           availableCommands: new Map(), commandsReady: false, commandsWaiters: new Set() };
         await this.replay(live, session.sessionId, r.state, chatKey, gen, assertLive);
         this.env.controls.checkGeneration(chatKey, gen); assertLive?.();

@@ -11,7 +11,7 @@ import type { Runtime } from "./types.js";
 import type { Watch } from "./watch.js";
 
 interface CompletionPorts {
-  runtimes: Pick<SessionRuntimes, "get" | "memoryOptions">;
+  runtimes: Pick<SessionRuntimes, "get" | "memoryOptions" | "markInstructionsPending">;
   interactions: Pick<InteractionCoordinator, "invalidateApprovals" | "invalidateQuestions">;
   queue: Pick<SessionTaskQueue, "pause" | "schedule">;
   watch: Pick<Watch, "finish">;
@@ -52,6 +52,11 @@ export class TurnCompletion {
     this.host.interactions.invalidateQuestions(chatKey, { code: "ended" });
 
     if (r.compactFlushPending?.turn === turn) r.compactFlushPending.outcome = outcome;
+    if (r.session?.compactTurn === turn) {
+      r.session.compactTurn = undefined;
+      if (outcome === "completed" && !turn.abnormalStop && !turn.loopAborted)
+        this.host.runtimes.markInstructionsPending(chatKey, r, { expectedSessionId: turn.sessionId });
+    }
     if (r.archiveTurn && turn.terminationReason !== "permission_denied") {
       const parsed = parseAgentOutput(turnText(turn, outcome !== "completed"));
       const text = outcome === "completed" ? resolveTurnReaction(parsed, reactionContext).displayText : parsed.outbound.text;

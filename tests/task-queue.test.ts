@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { busySetup } from "./busy-helpers.js";
 import { until } from "./fixture-helpers.js";
 import { UiErrorCode } from "../src/i18n.js";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { idleClock } from "./hibernation-helpers.js";
 import { ToolLoopGuard } from "../src/bridge/session/tool-loop-guard.js";
@@ -76,9 +76,15 @@ for (const kind of ["agy", "pi"] as const) {
     const done = h.manager.compact("1"); await until(() => h.prompts.length === 1);
     await h.manager.enqueueTask("1", "after compact"); await idle(4);
     assert.equal(h.manager.snapshot("1").loaded, true); assert.equal(h.prompts.length, 1);
+    writeFileSync(resolve(h.cwd, "MEMORY.md"), "Remember this flushed fact");
     h.prompts[0]!.resolve({ stopReason: "end_turn" }); await done;
     if (kind === "agy") { assert.equal(h.prompts[1]!.text, "/compact"); h.prompts[1]!.resolve({ stopReason: "end_turn" }); }
-    await until(() => h.prompts.some(p => p.text === "after compact"));
+    await until(() => h.prompts.at(-1)!.text.endsWith("after compact"));
+    assert.match(h.prompts.at(-1)!.text, /Telegram Bridge Session Instructions[\s\S]+Remember this flushed fact/);
+    assert.equal(h.manager.snapshot("1").state.sessionInstructionsPending, undefined);
+    await h.manager.enqueueTask("1", "ordinary");
+    h.prompts.at(-1)!.resolve({ stopReason: "end_turn" });
+    await until(() => h.prompts.at(-1)!.text === "ordinary");
   });
   test(`${kind}: tool loop during flush aborts entire compaction`, async t => {
     const h = busySetup(t, kind); await h.manager.resumeSession("1", { sessionId: "existing", cwd: h.cwd });

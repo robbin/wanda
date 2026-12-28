@@ -530,6 +530,30 @@ test("isolated background task classifies standalone end_turn quota warnings as 
   assert.equal(h.rateEvents().length, 0);
 });
 
+test("automatic compaction ignores isolated and retired provider events, and does not duplicate an in-flight handoff", async t => {
+  const h = fixture(t, { sessionInstructions: true });
+  const reset = { sessionUpdate: "usage_update", contextReset: true, compacted: true };
+  await h.manager.prompt("1", "prior question"); await h.finish(h.subscription, "prior answer");
+  await h.manager.switchProvider("gemini_api"); const api = h.api(); api.autoAck = false;
+  await h.manager.prompt("1", "first"); const first = api.last;
+  const live = h.manager["runtimes"].get("1")!.session!;
+  assert.ok(text(first.content).includes(handoff));
+  h.subscription.update(first.sessionId, reset);
+  const cron = h.manager.runIsolatedTask({ id: "test", name: "test", prompt: "cron", cwd: h.cwd, mode: "default", source: "manual", timeoutSeconds: 10 });
+  await until(() => h.subscription.requests.length === 2);
+  h.subscription.update(h.subscription.last.sessionId, reset);
+  await h.finish(h.subscription, "cron result"); await cron;
+  assert.equal(live.instructionsRevision, 0);
+  api.update(first.sessionId, reset);
+  await h.manager.prompt("1", "after"); const after = api.last;
+  assert.ok(!text(after.content).includes(handoff));
+  assert.match(text(after.content), /Telegram Bridge Session Instructions/);
+  first.ack(); assert.equal(h.manager.snapshot("1").state.sessionInstructionsPending, true);
+  assert.equal(h.manager["runtimes"].get("1")!.handoffPending, undefined);
+  after.ack(); assert.equal(h.manager.snapshot("1").state.sessionInstructionsPending, undefined);
+  first.resolve({ stopReason: "end_turn" }); await h.finish(api);
+});
+
 test("handoff remains pending until its own onSent; steer and stale acknowledgements cannot consume it", async t => {
   const h = fixture(t, { sessionInstructions: true });
   await h.manager.prompt("1", "prior question"); await h.finish(h.subscription, "prior answer");

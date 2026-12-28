@@ -36,7 +36,8 @@ function files(t: TestContext) {
   const options = { defaultCwd: cwd, allowedRoots: [root], stateFile: resolve(root, "state.json") };
   return { root, cwd, path, options, load: () => loadCustomBotInstructions(options) };
 }
-function restarted(t: TestContext, h: ReturnType<typeof setup>, defaultEnabled = false) {
+function restarted(t: TestContext, h: ReturnType<typeof setup>, defaultEnabled = false,
+  overrides: Partial<ConstructorParameters<typeof SessionManager>[2]> = {}) {
   const sent: JsonRpcMessage[] = [];
   const client = new AgyBackend(() => {
     const transport = new StdioTransport({ binary: process.execPath, args: [fixture], cwd: h.cwd });
@@ -45,7 +46,7 @@ function restarted(t: TestContext, h: ReturnType<typeof setup>, defaultEnabled =
     return transport;
   }, 2000);
   const { sessionInstructions: _enabled, ...config } = h.config;
-  const manager = new SessionManager(client, new StateStore(h.stateFile), defaultEnabled ? config : h.config);
+  const manager = new SessionManager(client, new StateStore(h.stateFile), { ...(defaultEnabled ? config : h.config), ...overrides });
   t.after(() => manager.dispose());
   return { manager, sent };
 }
@@ -271,6 +272,35 @@ for (const command of ["/compact", "/COMPACT summarize\nplease"]) test("direct c
   await h.manager.prompt("1", "/compactly ordinary text");
   assert.equal(promptText(h, 1), builtin(h.cwd) + "\n\n/compactly ordinary text");
 });
+test("successful direct compact persists across restart and reloads the full custom channel context once", async t => {
+  const h = setup(t, { sessionInstructions: true, knowledgeWorkspace: true });
+  await h.manager.setCwd("1", h.other);
+  await h.manager.prompt("1", "first"); await idle(h.manager);
+  assert.equal(pending(h.manager), undefined);
+  let atEnd: boolean | undefined;
+  h.manager.onEvent(e => { if (e.kind === "turn-end") atEnd = pending(h.manager); });
+  await h.manager.prompt("1", "  /COMPACT details"); await idle(h.manager);
+  assert.equal(atEnd, true); assert.equal(new StateStore(h.stateFile).get("1")?.sessionInstructionsPending, true);
+  await h.manager.dispose();
+
+  const skill = resolve(h.cwd, ".agents/skills/demo");
+  mkdirSync(resolve(h.root, "shared")); mkdirSync(resolve(h.cwd, "memory")); mkdirSync(skill, { recursive: true });
+  writeFileSync(resolve(h.root, "shared/USER.md"), "Updated profile");
+  writeFileSync(resolve(h.cwd, "BOT.md"), "Updated role");
+  writeFileSync(resolve(h.cwd, "MEMORY.md"), "Updated memory");
+  writeFileSync(resolve(h.cwd, "memory/alpha.md"), "# Summary\nUpdated topic");
+  writeFileSync(resolve(skill, "SKILL.md"), "---\nname: demo\ndescription: Test skill\n---\nBody");
+  writeFileSync(resolve(h.config.knowledgeRoot!, "guide.md"), "# Updated guide");
+  const next = restarted(t, h, false, { wandaHome: h.root, channel: "custom", channelInstructions: { label: "Private", intro: "Custom protocol" } });
+  await next.manager.prompt("1", "read memory/alpha.md"); await idle(next.manager);
+  const prompt = promptText(next);
+  for (const marker of ["[Private Session Instructions]\nCustom protocol", securityBaselineInstructions(), "Updated profile", "Updated role",
+    "Updated memory", "Topic Memory Index", "Updated topic", "Bot Skills Index", "demo", "Knowledge Index", "guide.md"])
+    assert.ok(prompt.includes(marker), marker);
+  assert.equal(pending(next.manager), undefined);
+  await next.manager.prompt("1", "ordinary"); assert.equal(promptText(next, 1), "ordinary");
+});
+
 test("applySessionInstructions copies only changed blocks and retains leading image order", () => {
   const image: PromptContentBlock = { type: "image", data: "a", mimeType: "image/png" };
   const content: PromptContentBlock[] = [image, { type: "text", text: "first" }, { type: "text", text: "second" }];

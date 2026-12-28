@@ -93,7 +93,10 @@ export interface LiveSession {
   options: AcpConfigOption[];
   skillSnapshot?: SkillSnapshot; // Session-local, never part of state schema v1.
   skillSnapshotPending?: SkillSnapshot;
-  instructionsInFlight?: symbol; // Write reservation only; never persisted in ChatState.
+  instructionsRevision: number;
+  injectInFlight?: { token: symbol; revision: number };
+  handoffInFlight?: symbol;
+  compactTurn?: ActiveTurn;
   contextUsage?: ContextUsage; contextWarnTier: 0 | 1 | 2; lastTurnUsage?: unknown; availableCommands: Map<string, AvailableCommand>;
   commandsReady: boolean; commandsWaiters: Set<() => void>;
 }

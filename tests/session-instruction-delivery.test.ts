@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { JsonRpcMessage, PromptResult } from "../src/backend/types.js";
 import { StateStore } from "../src/bridge/state-store.js";
+import { busySetup } from "./busy-helpers.js";
 import { setup, until } from "./helpers.js";
 
 const header = /\[Telegram Bridge Session Instructions\]/;
@@ -20,6 +21,96 @@ function delayed(t: TestContext, h: ReturnType<typeof setup>) {
   });
   return calls;
 }
+
+const autoCompact = { sessionUpdate: "usage_update", contextReset: true, compacted: true };
+
+for (const late of [false, true]) test("a reset supersedes an unacknowledged injection, late ack=" + late, async t => {
+  const h = setup(t, { sessionInstructions: true }); await h.manager.ensureSession("1");
+  const calls = delayed(t, h), runtime = h.manager["runtimes"].get("1")!, live = runtime.session!;
+  await h.manager.prompt("1", "first");
+  const old = calls[0]!, set = t.mock.method(h.store, "set");
+  h.manager["runtimes"].markInstructionsPending("1", runtime);
+  assert.equal(set.mock.callCount(), 0); assert.equal(live.instructionsRevision, 1);
+  if (!late) old.ack();
+  assert.equal(pending(h), true);
+  writeFileSync(resolve(h.cwd, "MEMORY.md"), "Flushed fact");
+  await h.manager.prompt("1", "new");
+  assert.match(calls[1]!.text, /Flushed fact/);
+  if (late) old.ack();
+  assert.equal(live.skillSnapshot, undefined);
+  assert.equal(pending(h), true); assert.equal(persisted(h), true);
+  await h.manager.prompt("1", "steer"); assert.equal(calls[2]!.text, "steer");
+  calls[1]!.ack(); assert.ok(live.skillSnapshot); assert.equal(persisted(h), undefined);
+  assert.doesNotMatch(readFileSync(h.stateFile, "utf8"), /instructionsRevision|InFlight|compactTurn/);
+  for (const call of calls) call.resolve();
+});
+
+test("compaction save failure keeps the live re-arm without failing compact or pausing the queue", async t => {
+  const h = busySetup(t, "pi"), logs: string[] = [];
+  await h.manager.resumeSession("1", { sessionId: "existing", cwd: h.cwd });
+  t.mock.method(console, "log", (line: unknown) => logs.push(String(line)));
+  const save = t.mock.method(h.store, "set", () => { throw new Error("private diagnostic"); });
+  assert.equal((await h.manager.compact("1", undefined, { skipFlush: true }))?.tokensBefore, 100);
+  h.update("existing", autoCompact);
+  assert.equal(h.manager["runtimes"].get("1")!.session!.instructionsRevision, 2);
+  assert.equal(save.mock.callCount(), 1);
+  assert.deepEqual(logs.map(line => JSON.parse(line).event), ["state_invalid"]);
+  assert.doesNotMatch(logs.join(""), /private/);
+  assert.equal(h.manager.listQueue("1").paused, false);
+  save.mock.restore();
+  await h.manager.prompt("1", "next"); assert.match(h.prompts[0]!.text, header);
+});
+
+test("only live, enabled bindings can re-arm; deleting and stopping cannot save", async t => {
+  const h = busySetup(t, "pi");
+  await h.manager.resumeSession("1", { sessionId: "existing", cwd: h.cwd });
+  const runtimes = h.manager["runtimes"], r = runtimes.get("1")!, live = r.session!;
+  const save = t.mock.method(h.store, "set");
+  runtimes.markInstructionsPending("1", r, { expectedSessionId: "old" });
+  runtimes.markInstructionsPending("1", r, { expectedEpoch: r.sessionEpoch - 1 });
+  runtimes.markInstructionsPending("1", { ...r });
+  const done = h.manager["controls"].beginDeletion("1");
+  h.update("existing", autoCompact); done();
+  await h.manager.dispose();
+  runtimes.markInstructionsPending("1", r);
+  assert.equal(live.instructionsRevision, 0); assert.equal(save.mock.callCount(), 0);
+
+  const disabled = setup(t);
+  await disabled.manager.ensureSession("1");
+  await disabled.manager.compact("1"); await until(() => !disabled.manager.snapshot("1").turn);
+  assert.equal(disabled.manager["runtimes"].get("1")!.session!.instructionsRevision, 0);
+  assert.equal(persisted(disabled), undefined);
+});
+
+test("native backends never infer compaction from ordinary prompts, skipped results or rejected RPCs", async t => {
+  const h = busySetup(t, "pi");
+  await h.manager.resumeSession("1", { sessionId: "existing", cwd: h.cwd });
+  await h.manager.prompt("1", "/compact");
+  h.prompts[0]!.resolve({ stopReason: "end_turn" }); await until(() => !h.manager.snapshot("1").turn);
+  for (const skippedReason of ["nothing_to_compact", "already_compacted"] as const) {
+    h.client.compact = async () => ({ skippedReason });
+    await h.manager.compact("1", undefined, { skipFlush: true });
+  }
+  h.client.compact = async () => { h.update("existing", { sessionUpdate: "usage_update", contextReset: true }); throw new Error("failed"); };
+  await assert.rejects(h.manager.compact("1", undefined, { skipFlush: true }), /failed/);
+  assert.equal(h.manager["runtimes"].get("1")!.session!.instructionsRevision, 0);
+  assert.equal(h.store.get("1")?.sessionInstructionsPending, undefined);
+});
+for (const stop of ["cancelled", "interrupted", "error", "loop", "steer", "limit"])
+  test("agy never re-arms from an unsuccessful or non-root compact: " + stop, async t => {
+    const h = busySetup(t);
+    await h.manager.resumeSession("1", { sessionId: "existing", cwd: h.cwd });
+    if (stop === "steer") await h.manager.prompt("1", "root");
+    await h.manager.prompt("1", "/compact details");
+    if (stop === "loop") h.manager["runtimes"].get("1")!.tracker.activeTurn!.loopAborted = true;
+    for (const p of h.prompts) {
+      if (stop === "error") p.reject(new Error("failed"));
+      else p.resolve({ stopReason: stop === "cancelled" || stop === "limit" ? stop : "end_turn", interrupted: stop === "interrupted" });
+    }
+    await until(() => !h.manager.snapshot("1").turn);
+    assert.equal(h.manager["runtimes"].get("1")!.session!.compactTurn, undefined);
+    assert.equal(h.manager.snapshot("1").state.sessionInstructionsPending, undefined);
+  });
 
 test("first actual delivery after a pipe failure still includes bridge, BOT and MEMORY instructions", async t => {
   const h = setup(t, { sessionInstructions: true });

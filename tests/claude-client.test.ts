@@ -133,6 +133,12 @@ test("Claude session launch isolation, onSent, image framing, partial snapshots,
   const compact = h.client.compact(id, "short"); assert.throws(() => h.client.prompt(id, "concurrent"));
   assert.deepEqual(await compact, { tokensBefore: 90, estimatedTokensAfter: 40 });
   assert.equal(h.replies()[0].behavior, "deny"); assert.equal(h.rows().findLast(f => f.type === "user").message.content, "/compact short");
+  await h.client.prompt(id, "auto-boundary").promise;
+  assert.deepEqual(updates.filter(u => u.contextReset), [
+    { sessionUpdate: "usage_update", contextReset: true, compacted: true },
+    { sessionUpdate: "usage_update", contextReset: true },
+    { sessionUpdate: "usage_update", contextReset: true, compacted: true },
+  ]);
   await assert.rejects(h.client.prompt(id, "error").promise, { kind: "rate_limited" });
   await h.client.closeSession(id); assert.ok(!existsSync(file));
 });

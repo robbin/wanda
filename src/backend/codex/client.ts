@@ -28,11 +28,13 @@ interface Session extends Settings {
 }
 interface Turn {
   id?: string; cancelled: boolean; compact: boolean; denies: DenyCircuitBreaker; onPermissionAbort?: () => void; patches: PatchIndex;
+  postCompactUsed?: number; unpairedCompaction?: "item/completed" | "thread/compacted";
   streamed: Set<string>; done: ReturnType<typeof Promise.withResolvers<PromptResult>>;
 }
 interface Callback { server: CodexServer; session: Session; turn: Turn; method: string; id: RpcId; form: boolean; itemId?: string }
 const toolNames = new Set(["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "webSearch", "imageView", "imageGeneration"]);
 const invalid = () => new Error("codex_invalid_response");
+const unavailable = () => new Error("codex_session_unavailable");
 
 /** One app-server for all threads, with local, non-reusable callback IDs across reconnects. */
 export class CodexAppServerClient extends BackendEvents implements AgentBackend {
@@ -95,7 +97,7 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
   async dispose() { this.disposed = true; await this.forceReset("disposed"); }
   private get(id: string) {
     const session = this.sessions.get(id);
-    if (!session || !this.connected) throw new Error("codex_session_unavailable");
+    if (!session || !this.connected) throw unavailable();
     return session;
   }
   newSession(cwd: string, options: SessionOpenOptions = {}) { return this.open(cwd, options); }
@@ -220,8 +222,9 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
     const timer = setTimeout(() => { if (s.turn === turn) void this.forceReset("compact_timeout"); }, options.timeoutMs ?? 120_000);
     try {
       await this.server!.call("thread/compact/start", { threadId: id }, options);
-      await turn.done.promise;
-      return { tokensBefore, estimatedTokensAfter: s.used };
+      const result = await turn.done.promise;
+      if (result.stopReason === "cancelled") throw unavailable();
+      return { tokensBefore, estimatedTokensAfter: turn.postCompactUsed };
     } finally { clearTimeout(timer); if (s.turn === turn) this.finish(s, turn, invalid()); }
   }
   private async interrupt(server: CodexServer, s: Session, turn: Turn) {
@@ -253,18 +256,36 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
     const turn = s?.turn;
     if (f.id !== undefined) { this.request(server, f.method, f.id, p, s); return; }
     if (!s || !turn) return;
-    if (f.method === "turn/started" && turn.compact && !turn.id && object(p.turn) && validId(p.turn.id)) turn.id = p.turn.id;
+    if (f.method === "turn/started" && turn.compact && !turn.id && object(p.turn) && validId(p.turn.id)) {
+      turn.id = p.turn.id;
+      if (turn.cancelled) void this.interrupt(server, s, turn).catch(() => {});
+    }
     if (!turn.id) return;
     if (f.method === "turn/completed" && object(p.turn) && p.turn.id === turn.id) {
       if (p.turn.status === "interrupted") turn.cancelled = true;
       const failed = !turn.cancelled && (p.turn.status !== "completed" || p.turn.error != null);
+      // A successful manual RPC may complete without either notification or fresh usage.
+      if (turn.compact && !failed && !turn.cancelled && turn.postCompactUsed === undefined && s.used !== undefined) {
+        s.used = undefined;
+        this.emit(s.id, { sessionUpdate: "usage_update", contextReset: true });
+      }
       this.finish(s, turn, failed ? BackendRpcError.from(-1, "", p.turn.error) : undefined);
       return;
     }
     if (p.turnId !== turn.id || turn.cancelled) return;
-    if (f.method === "thread/tokenUsage/updated" && object(p.tokenUsage) && object(p.tokenUsage.last)) {
+    if (f.method === "thread/compacted" || (f.method === "item/completed" && object(p.item) && p.item.type === "contextCompaction")) {
+      // Servers can send both formats in either order, with fresh usage in between.
+      if (turn.unpairedCompaction && turn.unpairedCompaction !== f.method) {
+        turn.unpairedCompaction = undefined;
+        return;
+      }
+      turn.unpairedCompaction = f.method;
+      s.used = turn.postCompactUsed = undefined;
+      this.emit(s.id, { sessionUpdate: "usage_update", contextReset: true, ...(turn.compact ? {} : { compacted: true }) });
+    } else if (f.method === "thread/tokenUsage/updated" && object(p.tokenUsage) && object(p.tokenUsage.last)) {
       const used = p.tokenUsage.last.totalTokens, size = p.tokenUsage.modelContextWindow;
       if (typeof used === "number" && Number.isSafeInteger(used) && used >= 0 && typeof size === "number" && Number.isSafeInteger(size) && size > 0) {
+        if (turn.compact) turn.postCompactUsed = used;
         s.used = used; this.emit(s.id, { sessionUpdate: "usage_update", used, size });
       }
     } else if (f.method === "item/agentMessage/delta" && validId(p.itemId) && typeof p.delta === "string" && !turn.compact) {

@@ -70,11 +70,16 @@ export const updateSchema = z.object({
   toolCallId: z.string().nullish(), title: z.string().nullish(), status: z.string().nullish(),
   configOptions: z.array(configOptionSchema).nullish(),
 }).passthrough().transform(update => {
-  // Only local backend adapters can attest to a parsed business result.
+  // Only local backend adapters can attest to a write receipt or automatic compaction.
   delete update.brainWriteReceipt;
+  delete update.compacted;
   return update;
 });
-export type SessionUpdate = z.infer<typeof updateSchema> & { brainWriteReceipt?: BrainWriteReceiptDraft };
+export type SessionUpdate = z.infer<typeof updateSchema> & {
+  brainWriteReceipt?: BrainWriteReceiptDraft;
+  contextReset?: boolean; // Invalidate usage and warning tiers, even when usage is simply unknown.
+  compacted?: boolean; // Only a confirmed automatic compaction re-arms instructions via usage_update.
+};
 export const permissionSchema = z.object({
   sessionId: z.string(),
   toolCall: z.object({ title: z.string().nullish(), kind: z.string().nullish(), rawInput: z.unknown() }).passthrough(),

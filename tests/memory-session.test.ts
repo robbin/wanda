@@ -90,6 +90,16 @@ test("native and direct slash commands and automatic recovery input never enter 
   assert.deepEqual(records(h).filter(r => r.role === "user").map(r => r.text), ["silent-hold"]);
   assert.ok(!JSON.stringify(records(h)).includes(continuationPrompt(1)));
 });
+test("a stalled agy compact is cancelled without a continuation or instruction re-arm", async t => {
+  const h = setup(t, { sessionInstructions: true, stallRecoveryEnabled: true, stallTimeoutMs: 1000, stallBackoffBaseMs: 0 });
+  await h.manager.resumeSession("1", { sessionId: "existing", cwd: h.cwd });
+  await h.manager.compact("1", undefined, { skipFlush: true });
+  h.client.sessions.turns.get("existing")!.recovery!.tick(Date.now() + 1100);
+  await idle(h);
+  assert.equal(h.sent.filter(f => f.method === "session/prompt").length, 1);
+  assert.ok(h.events.some(e => e.kind === "notice" && e.code === "stallCancelOnly"));
+  assert.equal(h.manager.snapshot("1").state.sessionInstructionsPending, undefined);
+});
 test("partial and async assistant text strips send-file directives; topic deletion preserves archives", async t => {
   const h = setup(t, { asyncOutput: { textSettleMs: 60_000 } });
   await h.manager.prompt("1:10", "silent-hold");

@@ -111,6 +111,11 @@ for await (const raw of createInterface({ input: process.stdin })) {
     if (current.startsWith("error:")) { result({ is_error: true, result: current.slice(6) }); continue; }
     if (current === "error") { result({ is_error: true, result: "429 rate limit" }); continue; }
     if (current.startsWith("/compact")) { boundary(); ask("Read", { file_path: "README" }); continue; }
+    if (current === "auto-boundary") {
+      event({ type: "system", subtype: "compact_boundary", parent_tool_use_id: "subagent" });
+      event({ type: "system", subtype: "compact_boundary", compact_metadata: { future: true } });
+      message(); continue;
+    }
     if (current === "stream") {
       boundary(); stream("message_start", { message: { id: "message" } });
       for (const [index, value] of ["你", "好"].entries()) {

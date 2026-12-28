@@ -72,6 +72,29 @@ function harness(t: TestContext, kind: "agy" | "pi" = "agy", overrides: Partial<
     elapse: (ms: number) => { now += ms; }, created: () => created, update: (update: SessionUpdate) => updates.forEach(fn => fn(runtime().state.activeSessionId!, update)) };
 }
 
+test("confirmed automatic compaction survives turn failure and hibernation, but replayed metadata cannot re-arm", async t => {
+  const h = harness(t, "pi", { sessionInstructions: true });
+  await h.manager.prompt("1", "first");
+  const reset = { sessionUpdate: "usage_update", contextReset: true, compacted: true };
+  h.update({ sessionUpdate: "usage_update", used: 90, size: 100 });
+  h.update({ sessionUpdate: "usage_update", used: 1, size: 100 });
+  h.update({ sessionUpdate: "usage_update", contextReset: true });
+  assert.equal(h.runtime().state.sessionInstructionsPending, undefined);
+  h.update(reset); h.requests[0]!.reject(new Error("after compaction")); await drain();
+  assert.equal(h.store.get("1")?.sessionInstructionsPending, true);
+  await h.advance(); assert.equal(h.manager.snapshot("1").sessionStatus, "hibernated");
+  writeFileSync(resolve(h.cwd, "MEMORY.md"), "Updated while asleep");
+  await h.manager.prompt("1", "after"); await h.finish();
+  assert.match(h.prompts[1]!, /Telegram Bridge Session Instructions[\s\S]+Updated while asleep/);
+  await h.advance();
+  const resume = h.client.resumeSession.bind(h.client);
+  t.mock.method(h.client, "resumeSession", (...args: Parameters<typeof resume>) => { h.update(reset); return resume(...args); });
+  await h.manager.prompt("1", "ordinary"); await h.finish();
+  assert.deepEqual(h.resumed, ["s-1", "s-1"]);
+  assert.equal(h.prompts[2], "ordinary");
+  assert.equal(h.runtime().session!.instructionsRevision, 0);
+});
+
 test("idle timeout config defaults to 120 minutes, accepts 0/5/10080 and rejects malformed/out-of-range values", t => {
   const root = temp(t), env = { TELEGRAM_BOT_TOKEN: "fake", TELEGRAM_ALLOWED_USER_IDS: "1", DEFAULT_CWD: resolve(root, "work"), STATE_FILE: resolve(root, "state.json"), ALLOWED_CWD_ROOTS: root };
   const load = (value?: string) => loadConfig({ ...env, ...(value === undefined ? {} : { SESSION_IDLE_TIMEOUT_MINUTES: value }) }, root, { readOnly: true });
@@ -226,7 +249,8 @@ const gates: Record<string, (h: H) => () => void> = {
   question: h => { h.manager["interactions"].questions.set("q", { token: "q", chatId: "1", sessionId: "s-1", text: "", selected: new Set(), seenCallbacks: new Set(), request: { rpcId: 1, sessionId: "s-1", mode: "form", message: "", requestedSchema: {} }, form: { kind: "text", field: "answer", minLength: 0, maxLength: 100 } }); return () => { h.manager["interactions"].questions.clear(); }; },
   tool: h => { h.manager["asyncOutput"].observe("1", "s-1", { sessionUpdate: "tool_call", toolCallId: "t", status: "in_progress" }); return () => h.manager["asyncOutput"].resetSession("1"); },
   buffer: h => { h.manager["asyncOutput"].observe("1", "s-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "buffer" } }); return () => h.manager["asyncOutput"].resetSession("1"); },
-  instructions: h => { h.runtime().session!.instructionsInFlight = Symbol(); return () => { h.runtime().session!.instructionsInFlight = undefined; }; },
+  instructions: h => { h.runtime().session!.injectInFlight = { token: Symbol(), revision: 0 }; return () => { h.runtime().session!.injectInFlight = undefined; }; },
+  handoff: h => { h.runtime().session!.handoffInFlight = Symbol(); return () => { h.runtime().session!.handoffInFlight = undefined; }; },
   queue: h => { h.manager["controls"]["queues"].set("1", Promise.resolve()); return () => { h.manager["controls"]["queues"].delete("1"); }; },
   switching: h => { h.manager["switching"] = Promise.resolve(true); return () => { h.manager["switching"] = undefined; }; },
   stopping: h => { h.manager["stopping"] = true; return () => { h.manager["stopping"] = false; }; },

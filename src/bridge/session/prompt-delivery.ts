@@ -23,7 +23,7 @@ import type { Watch } from "./watch.js";
 export const MEMORY_FLUSH_PROMPT = "[Memory Flush] Before compaction, review this session for important settled facts, decisions or user preferences not yet saved to MEMORY.md. Save only these via memory_write (or give a brief proposal if approval is needed). If nothing needs saving, briefly say so. Do not start new tasks or repeat completed work.";
 
 interface DeliveryPorts {
-  runtimes: Pick<SessionRuntimes, "get" | "acquire" | "resetIdle" | "ownsSession" | "busy" | "provider" | "save" | "memoryOptions" | "locale" | "cwd">;
+  runtimes: Pick<SessionRuntimes, "get" | "acquire" | "resetIdle" | "ownsSession" | "busy" | "provider" | "save" | "markInstructionsPending" | "memoryOptions" | "locale" | "cwd">;
   lifecycle: Pick<SessionLifecycle, "ensure">;
   interactions: Pick<InteractionCoordinator, "hasForegroundPending" | "invalidateApprovals">;
   queue: Pick<SessionTaskQueue, "pause" | "schedule">;
@@ -34,7 +34,10 @@ interface DeliveryPorts {
   archive(key: string, role: "user", kind: "message", text: string, sessionId?: string, origin?: HistoryOrigin): void;
 }
 
+const compactCommand = /^\s*\/compact(?:\s|$)/i;
+
 interface DeliveryOptions {
+  compactTurn?: boolean;
   injectInstructions?: boolean;
   archive?: boolean;
   archiveText?: string;
@@ -68,7 +71,7 @@ export class PromptDelivery {
 
   private rolloverBlocked(chatKey: string, r: Runtime): boolean {
     return !!(r.tracker.activeTurn || r.taskQueue.length || r.queueDrain || r.compactFlushPending ||
-      r.session?.instructionsInFlight || this.host.failedInputs.get(chatKey) || this.host.interactions.hasForegroundPending(chatKey) ||
+      r.session?.injectInFlight || r.session?.handoffInFlight || this.host.failedInputs.get(chatKey) || this.host.interactions.hasForegroundPending(chatKey) ||
       this.host.asyncOutput.hasPending(chatKey) || (r.state.activeSessionId && this.env.client().hasBackgroundWork?.(r.state.activeSessionId, true)));
   }
   private interactiveInput(chatKey: string) {
@@ -130,17 +133,20 @@ export class PromptDelivery {
     const sanitize = (text: string) => this.env.client().sanitizeInjectedContext?.(sessionId, text) ?? text;
     const mode = liveSession.options.find(o => o.id === "mode");
     if (mode && !isApprovalMode(mode.currentValue)) throw new UiError(UiErrorCode.InvalidApprovalMode);
-    const handoff = !liveSession.instructionsInFlight && options?.injectInstructions !== false ? r.handoffPending : undefined;
+    const handoff = !liveSession.handoffInFlight && options?.injectInstructions !== false ? r.handoffPending : undefined;
     const handoffText = handoff ? buildHandoff({
       ...this.host.runtimes.memoryOptions(), historyArchiveEnabled: this.env.config.historyArchiveEnabled,
       now: handoff.reason === "session_rollover" ? new Date(options?.interactiveAt ?? this.env.now()) : undefined,
     }, { chatKey, ...handoff, toProvider: this.host.runtimes.provider(), excludeUserText: options?.excludeHandoffUserText }) : undefined;
     if (handoffText) content = applySessionInstructions(content, sanitize(handoffText));
-    const inject = this.instructionsEnabled && options?.injectInstructions !== false && r.state.sessionInstructionsPending === true && !liveSession.instructionsInFlight &&
-      !(typeof content === "string" && /^\/compact(?:\s|$)/i.test(content));
+    const inject = this.instructionsEnabled && options?.injectInstructions !== false && r.state.sessionInstructionsPending === true &&
+      liveSession.injectInFlight?.revision !== liveSession.instructionsRevision && !(typeof content === "string" && compactCommand.test(content));
+    const injectRevision = inject ? liveSession.instructionsRevision : undefined;
     // Suppress duplicate deltas while an earlier pipe write is still pending. Only
     // a contiguous chain of acknowledged writes may advance the committed baseline.
-    const previousSkills = liveSession.skillSnapshotPending ?? liveSession.skillSnapshot, epoch = r.sessionEpoch;
+    // A fresh injection supersedes any unacknowledged baseline from before compaction.
+    const previousSkills = inject ? liveSession.skillSnapshot : liveSession.skillSnapshotPending ?? liveSession.skillSnapshot;
+    const epoch = r.sessionEpoch;
     const checkSkills = this.instructionsEnabled && options?.injectInstructions !== false &&
       !command;
     let nextSkills;
@@ -161,14 +167,15 @@ export class PromptDelivery {
       if (topicMemorySkipped) log("topic_memory_skipped");
       if (knowledgeIndexSkipped) log("knowledge_index_skipped");
       nextSkills = skillSnapshot;
-      content = applySessionInstructions(content, sanitize(text));
+      const delta = previousSkills && skillSnapshot && formatSkillDeltaNotice(previousSkills, skillSnapshot);
+      content = applySessionInstructions(content, sanitize(delta ? text + "\n\n" + delta : text));
     } else if (checkSkills) {
       const currentSkills = snapshotBotSkills(this.host.runtimes.memoryOptions());
       const delta = currentSkills && previousSkills ? formatSkillDeltaNotice(previousSkills, currentSkills) : undefined;
       if (!previousSkills || delta) nextSkills = currentSkills;
       if (delta) content = applySessionInstructions(content, sanitize(delta));
     }
-    return { prepared: content, epoch, inject, handoff, nextSkills, previousSkills };
+    return { prepared: content, epoch, injectRevision, handoff, nextSkills, previousSkills };
   }
 
   startPrompt(chatKey: string, r: Runtime, content: string | PromptContentBlock[], options?: DeliveryOptions): ActiveTurn {
@@ -179,7 +186,7 @@ export class PromptDelivery {
     const replayable = !r.tracker.activeTurn && archive && (options?.origin ?? "interactive") === "interactive";
     const inputContent = replayable ? (typeof content === "string" ? content : content.map(block => ({ ...block }))) : undefined;
     const liveSession = r.session!;
-    const { prepared, epoch, inject, handoff, nextSkills, previousSkills } =
+    const { prepared, epoch, injectRevision, handoff, nextSkills, previousSkills } =
       this.prepare(chatKey, r, content, originalText, command, options);
     this.host.asyncOutput.flush(chatKey);
     const origin = options?.origin ?? "interactive";
@@ -191,11 +198,19 @@ export class PromptDelivery {
     if (nextSkills) liveSession.skillSnapshotPending = nextSkills;
     // Reserve before prompt(): injected clients may acknowledge synchronously.
     // A steer/command without this token cannot consume or release the first write.
-    const instructionToken = inject || handoff ? Symbol() : undefined;
-    if (instructionToken) liveSession.instructionsInFlight = instructionToken;
+    const injectToken = injectRevision === undefined ? undefined : { token: Symbol(), revision: injectRevision };
+    const handoffToken = handoff ? Symbol() : undefined;
+    if (injectToken) liveSession.injectInFlight = injectToken;
+    if (handoffToken) liveSession.handoffInFlight = handoffToken;
     const releaseInstructions = () => {
-      if (instructionToken && liveSession.instructionsInFlight === instructionToken) liveSession.instructionsInFlight = undefined;
+      const injectAcked = !!injectToken && liveSession.injectInFlight?.token === injectToken.token;
+      const handoffAcked = !!handoffToken && liveSession.handoffInFlight === handoffToken;
+      if (injectAcked) liveSession.injectInFlight = undefined;
+      if (handoffAcked) liveSession.handoffInFlight = undefined;
+      return { injectAcked, handoffAcked };
     };
+    const compactTurn = !r.tracker.activeTurn && !this.env.client().compact &&
+      (options?.compactTurn || (typeof content === "string" && prepared === content && compactCommand.test(content)));
     let request: ReturnType<AgentBackend["prompt"]>;
     let started: ActiveTurn | undefined;
     try {
@@ -209,14 +224,15 @@ export class PromptDelivery {
         // Resuming the same session id still requires a fresh epoch. Deleted chats
         // must never be resurrected by a late write, including after setLocale().
         const live = this.host.runtimes.get(chatKey) === r && r.session && r.sessionEpoch === epoch && r.state.activeSessionId === sessionId;
-        const instructionsSent = !!instructionToken && liveSession.instructionsInFlight === instructionToken;
-        if (live && instructionsSent) {
-          releaseInstructions();
-          if (inject) delete r.state.sessionInstructionsPending;
-          if (handoff && r.handoffPending === handoff) r.handoffPending = undefined;
+        const { injectAcked, handoffAcked } = releaseInstructions();
+        if (live) {
+          const consumed = injectAcked && liveSession.instructionsRevision === injectRevision;
+          const handedOff = handoffAcked && r.handoffPending === handoff;
+          if (consumed) delete r.state.sessionInstructionsPending;
+          if (handedOff) r.handoffPending = undefined;
+          if (nextSkills && liveSession.skillSnapshot === previousSkills && (!injectToken || consumed)) liveSession.skillSnapshot = nextSkills;
+          this.commitInteraction(chatKey, r, options?.interactiveAt, consumed || handedOff);
         }
-        if (live) this.commitInteraction(chatKey, r, options?.interactiveAt, instructionsSent);
-        if (nextSkills && live && liveSession.skillSnapshot === previousSkills) liveSession.skillSnapshot = nextSkills;
         clearPendingSkills();
       } });
     } catch (error) { releaseInstructions(); clearPendingSkills(); throw error; }
@@ -227,6 +243,7 @@ export class PromptDelivery {
     }
     if (archive) this.host.archive(chatKey, "user", "message", archiveText, undefined, origin);
     started = this.trackPrompt(r, request, options?.explicitSkill, () => { releaseInstructions(); clearPendingSkills(); });
+    if (compactTurn) liveSession.compactTurn = started;
     return started;
   }
   private trackPrompt(r: Runtime, request: { rpcId: RpcId; promise: Promise<PromptResult> },
@@ -310,10 +327,15 @@ export class PromptDelivery {
       const compact = async () => {
         const client = this.env.checkedClient();
         if (client.compact) {
-          try { const result = await client.compact(r.state.activeSessionId!, instructions); this.host.queue.schedule(chatKey, r); return result; }
-          catch (error) { this.host.queue.pause(chatKey, r); throw error; }
+          const expectedSessionId = r.state.activeSessionId!, expectedEpoch = r.sessionEpoch;
+          try {
+            const result = await client.compact(expectedSessionId, instructions);
+            if (!result.skippedReason) this.host.runtimes.markInstructionsPending(chatKey, r, { expectedEpoch, expectedSessionId });
+            this.host.queue.schedule(chatKey, r);
+            return result;
+          } catch (error) { this.host.queue.pause(chatKey, r); throw error; }
         }
-        this.startPrompt(chatKey, r, "/compact" + (options?.commandSuffix ?? (instructions ? " " + instructions : "")), { injectInstructions: false, archive: false });
+        this.startPrompt(chatKey, r, "/compact" + (options?.commandSuffix ?? (instructions ? " " + instructions : "")), { injectInstructions: false, archive: false, compactTurn: true });
         return undefined;
       };
       if (options?.skipFlush || r.state.sessionInstructionsPending || !this.instructionsEnabled)

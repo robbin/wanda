@@ -30,6 +30,21 @@ if (scenario === "review-descendant") {
 const finish = (threadId, turnId, status = "completed") => event("turn/completed", { threadId, turn: { id: turnId, status } });
 const request = (method, p) => new Promise(resolve => { const id = `callback-${++rpc}`; pending.set(id, resolve); send({ id, method, params: p }); });
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+function compaction(threadId, turnId, scenario) {
+  const common = { threadId, turnId };
+  const item = id => event("item/completed", { ...common, item: { type: "contextCompaction", id } });
+  const legacy = () => event("thread/compacted", common);
+  const usage = totalTokens => event("thread/tokenUsage/updated", { ...common, tokenUsage: { last: { totalTokens }, modelContextWindow: 100 } });
+  event("thread/compacted", { ...common, turnId: "stale" });
+  usage(83);
+  if (scenario === "compact-legacy") return legacy();
+  if (scenario === "compact-usage-only") return;
+  if (scenario === "compact-reverse") legacy(); else item("one");
+  if (scenario === "compact-single") return;
+  usage(24);
+  if (scenario === "compact-reverse") item("one"); else legacy();
+  if (scenario === "auto-compact") { item("two"); usage(12); item("three"); }
+}
 async function work(threadId, turnId, text) {
   const common = { threadId, turnId }, itemId = "item", ids = { ...common, itemId };
   const item = (type, fields = {}) => event("item/started", { ...common, item: { id: itemId, type, ...fields } });
@@ -50,6 +65,10 @@ async function work(threadId, turnId, text) {
     event("item/agentMessage/delta", { ...ids, delta: answer });
     event("item/completed", { ...common, item: { type: "agentMessage", id: itemId, text: answer } });
     finish(threadId, turnId); return;
+  }
+  if (text === "auto-compact" || text === "compact-legacy") {
+    compaction(threadId, turnId, text);
+    return finish(threadId, turnId);
   }
   if (text === "hang") return;
   if (text === "silent-abort") return finish(threadId, turnId, "interrupted");
@@ -141,7 +160,10 @@ createInterface({ input: process.stdin }).on("line", async line => {
     if (scenario === "slow-turn") await pause(50);
     reply(method === "turn/start" ? { turn } : {}); event("turn/started", { threadId: p.threadId, turn });
     if (method === "turn/start") await work(p.threadId, turn.id, p.input.find(b => b.type === "text")?.text ?? "");
-    else finish(p.threadId, turn.id);
+    else if (scenario !== "compact-hold") {
+      if (scenario.startsWith("compact-")) compaction(p.threadId, turn.id, scenario);
+      finish(p.threadId, turn.id, scenario === "compact-cancel" ? "interrupted" : "completed");
+    }
     return;
   }
   if (method === "turn/steer") { reply({ turnId: p.expectedTurnId }); steered.resolve(); return; }

@@ -100,12 +100,42 @@ test("single-flight startup retries SQLite before work, mounts only allowed skil
   assert.equal(updates.filter(u => u.sessionUpdate === "agent_message_chunk").length, 1);
   assert.deepEqual(updates.at(-1), { sessionUpdate: "usage_update", used: 81, size: 100 });
   assert.doesNotMatch(JSON.stringify(updates), /PRIVATE|\.env/);
-  assert.equal((await h.client.compact(id)).tokensBefore, 81);
+  assert.deepEqual(await h.client.compact(id), { tokensBefore: 81, estimatedTokensAfter: undefined });
+  assert.deepEqual(updates.at(-1), { sessionUpdate: "usage_update", contextReset: true });
+  assert.equal((await h.client.compact(id)).tokensBefore, undefined);
   await h.client.closeSession(id);
   assert.equal((await h.client.listSessions())[0]?.updatedAt, "1970-01-01T00:01:40.000Z");
   assert.equal((await h.client.resumeSession("stored", h.cwd)).sessionId, "stored");
   assert.ok(h.calls("thread/resume")[0].excludeTurns);
   assert.equal(h.calls("thread/unsubscribe").length, 1);
+});
+
+test("Codex pairs automatic compaction events without suppressing further compactions in the same turn", async t => {
+  const h = setup(t), { sessionId } = await h.client.newSession(h.cwd), updates: SessionUpdate[] = [];
+  h.client.onSessionUpdate((_, u) => updates.push(u));
+  await h.client.prompt(sessionId, "auto-compact").promise;
+  const reset = { sessionUpdate: "usage_update", contextReset: true, compacted: true };
+  const usage = (used: number) => ({ sessionUpdate: "usage_update", used, size: 100 });
+  assert.deepEqual(updates, [usage(83), reset, usage(24), reset, usage(12), reset]);
+  assert.equal((await h.client.compact(sessionId)).tokensBefore, undefined);
+  updates.length = 0;
+  await h.client.prompt(sessionId, "compact-legacy").promise;
+  assert.deepEqual(updates, [usage(83), reset]);
+});
+for (const [scenario, after] of [["compact-pair", 24], ["compact-reverse", 24], ["compact-single", undefined],
+  ["compact-legacy", undefined], ["compact-usage-only", 83]] as const)
+  test("Codex manual compact reports only fresh measurements: " + scenario, async t => {
+    const h = setup(t, scenario), { sessionId } = await h.client.newSession(h.cwd), updates: SessionUpdate[] = [];
+    h.client.onSessionUpdate((_, u) => updates.push(u));
+    assert.deepEqual(await h.client.compact(sessionId), { tokensBefore: undefined, estimatedTokensAfter: after });
+    assert.deepEqual(updates.filter(u => u.contextReset), scenario === "compact-usage-only" ? [] : [{ sessionUpdate: "usage_update", contextReset: true }]);
+    assert.deepEqual(await h.client.compact(sessionId), { tokensBefore: after, estimatedTokensAfter: after });
+  });
+for (const scenario of ["compact-cancel", "compact-hold"]) test("Codex rejects interrupted manual compaction: " + scenario, async t => {
+  const h = setup(t, scenario), { sessionId } = await h.client.newSession(h.cwd);
+  const compact = h.client.compact(sessionId, undefined, { timeoutMs: 3000 });
+  if (scenario === "compact-hold") await h.client.cancel(sessionId);
+  await assert.rejects(compact, /codex_session_unavailable/);
 });
 
 for (const mode of ["default", "plan", "auto"] as const) test(`Codex mode ${mode} has explicit thread and turn policy`, async t => {

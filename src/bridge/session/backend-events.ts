@@ -13,7 +13,7 @@ import { detachSession, type AvailableCommand, type LiveSession, type Runtime } 
 import type { Watch } from "./watch.js";
 
 interface EventPorts {
-  runtimes: Pick<SessionRuntimes, "all" | "findSession" | "busy" | "resetIdle">;
+  runtimes: Pick<SessionRuntimes, "all" | "findSession" | "busy" | "resetIdle" | "markInstructionsPending">;
   watch: Pick<Watch, "activity">;
   asyncOutput: Pick<AsyncOutputBuffer, "recordTurnUpdate" | "hasPending" | "observe" | "flush" | "resetSession">;
   interactions: Pick<InteractionCoordinator, "handlePermission" | "handleQuestion" | "withdraw" | "invalidateApprovals" | "invalidateQuestions">;
@@ -118,6 +118,8 @@ export class BackendEvents {
         }
         const [chatKey, runtime] = match;
         this.metadata(runtime.session!, update);
+        if (update.sessionUpdate === "usage_update" && update.compacted === true)
+          this.host.runtimes.markInstructionsPending(chatKey, runtime, { expectedSessionId: id });
         if (update.sessionUpdate === "config_option_update" && update.configOptions) {
           const before = runtime.session!.options.find(o => o.id === "mode")?.currentValue;
           const after = update.configOptions.find(o => o.id === "mode")?.currentValue;

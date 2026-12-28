@@ -35,14 +35,14 @@ test("Telegram delta: first baseline, added/modified/removed each once, raw arch
 test("Telegram missing directory baseline notices first skill; slash and no-inject preserve pending changes", async t => {
   const h = setup(t, { sessionInstructions: true, mode: "native-commands" });
   await h.manager.prompt("1", "first"); await idle(h); put(h);
-  await h.manager.nativeCommand("1", "/compact --skip-flush"); await idle(h); assert.equal(prompts(h)[1], "/compact");
+  await h.manager.prompt("1", [{ type: "text", text: "/other slash" }]); await idle(h);
+  assert.equal(prompts(h)[1], "/other slash");
+  await h.manager.nativeCommand("1", "/compact --skip-flush"); await idle(h); assert.equal(prompts(h)[2], "/compact");
   const runtime = h.manager["runtimes"].get("1")!;
   h.manager["delivery"]["startPrompt"]("1", runtime, "internal", { injectInstructions: false, archive: false }); await idle(h);
-  assert.equal(prompts(h)[2], "internal");
-  await h.manager.prompt("1", [{ type: "text", text: "/other slash" }]); await idle(h);
-  assert.equal(prompts(h)[3], "/other slash");
+  assert.equal(prompts(h)[3], "internal");
   await h.manager.prompt("1", [{ type: "image", data: "eA==", mimeType: "image/png" }]); await idle(h);
-  assert.match(prompts(h)[4]!, /added: demo/);
+  assert.match(prompts(h)[4]!, /Telegram Bridge Session Instructions[\s\S]+Bot Skills Delta[\s\S]+added: demo/);
   await h.manager.prompt("1", "last"); await idle(h); assert.equal(prompts(h)[5], "last");
 });
 test("Telegram actual auto-recovery skips delta and the next user turn receives it", async t => {

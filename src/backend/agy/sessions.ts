@@ -98,7 +98,7 @@ export class AgySessions {
     if (turn) { turn.cancelled ??= user ? "user" : "internal"; turn.recovery?.stop(); }
   }
   prompt(send: Prompt, ...args: Parameters<Prompt>): ReturnType<Prompt> {
-    const [id, , options] = args, first = send(...args);
+    const [id, content, options] = args, first = send(...args);
     const turn: Turn = this.turns.get(id) ?? { id: String(first.rpcId), text: "", count: 0,
       active: new Set(), denies: new DenyCircuitBreaker() };
     turn.abort = options?.onPermissionAbort ?? turn.abort;
@@ -111,12 +111,14 @@ export class AgySessions {
     let pending = first.promise;
     const input = options?.superseded;
     if (this.config.stallRecoveryEnabled && turn.count === 1 && !options?.signal && !input?.aborted) {
+      // Keep the stall watchdog, but a continuation cannot complete a cancelled slash command.
+      const compact = typeof content === "string" && /^\s*\/compact(?:\s|$)/i.test(content);
       const recovery = turn.recovery = new Recovery({
         sessionId: id, notice: this.notice,
         busy: () => !!(turn.active.size || turn.overflow || tasks.size || [...this.pending.values()].some(p => p.id === id)),
         cancel: () => this.cancelWire(id),
         reset: reason => { void this.backend.forceReset(reason).catch(() => {}); },
-      }, this.config);
+      }, compact ? { ...this.config, stallMaxRetries: 0 } : this.config);
       input?.addEventListener("abort", recovery.stop, { once: true });
       pending = recovery.run(pending, content => send(id, content).promise)
         .finally(() => input?.removeEventListener("abort", recovery.stop));
