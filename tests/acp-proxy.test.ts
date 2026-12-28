@@ -22,7 +22,7 @@ function putSkill(cwd: string, name = "demo", body = "workflow") {
 type Frame = Record<string, any>;
 const wire = (value: Frame) => JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n";
 const fixture = resolve("tests/fixture-acp-proxy.mjs");
-function setup(t: TestContext, extra: NodeJS.ProcessEnv = {}, target?: "generic") {
+function setup(t: TestContext, extra: NodeJS.ProcessEnv = {}, target?: "agy" | "generic") {
   const root = realpathSync(mkdtempSync(resolve(tmpdir(), "acp-proxy-"))), cwd = resolve(root, "brain"), other = resolve(root, "project");
   mkdirSync(other);
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -195,14 +195,14 @@ test("generic ACP indexes local skills and preserves annotated blocks and extens
     const path = putSkill(h.cwd, "demo", "---\nname: demo\ndescription: Local helper\n---\nPRIVATE_BODY");
     h.up({ method: "session/new", id: 1, params: { cwd: h.cwd } }); h.down({ id: 1, result: { sessionId: "s1" } });
     assert.equal(h.prompt("/compact").params.prompt, "/compact");
-    const blocks = [{ type: "resource_link", uri: "file:///a" }, { type: "text", text: "[System Auto-Recovery] hello", ...metadata },
+    const blocks = [{ type: "resource_link", uri: "file:///a" }, { type: "text", text: "hello", ...metadata },
       { type: "audio", data: "eA==", mimeType: "audio/wav" }];
     const result = h.prompt(blocks, 3).params.prompt;
     assert.deepEqual(result.slice(1), blocks);
     assert.equal(result[0].type, "text"); assert.ok(result[0].text.includes(path));
     assert.doesNotMatch(result[0].text, /cross-cwd|PRIVATE_BODY|native discovery/);
     assert.deepEqual(h.prompt(blocks, 4).params.prompt, blocks);
-    assert.deepEqual(h.history().map(row => row.text), Array(2).fill("[attachment]\n[System Auto-Recovery] hello\n[attachment]"));
+    assert.deepEqual(h.history().map(row => row.text), Array(2).fill("[attachment]\nhello\n[attachment]"));
   }
 });
 
@@ -757,6 +757,186 @@ test("AGY checks the final byte size before committing first instructions or his
   assert.deepEqual(h.history(), before); assert.equal(h.proxy["prompts"].has(4), false);
   assert.equal(h.prompt(body, 5).params.prompt, body.replace("/plan", "／plan"));
 });
+
+const endTurn = { stopReason: "end_turn" };
+const promptFrame = (id: number | string, prompt: unknown, sessionId = "s1") =>
+  wire({ id, method: "session/prompt", params: { sessionId, prompt } });
+
+for (const target of ["agy", "generic"] as const) {
+  test(`${target}: confirmed compact refreshes the full brain and pending skill delta exactly once`, t => {
+    const h = setup(t, {}, target), path = putSkill(h.cwd);
+    writeFileSync(resolve(h.cwd, "MEMORY.md"), "Original memory");
+    h.up({ id: 1, method: "session/new", params: { cwd: h.cwd } }); h.down({ id: 1, result: { sessionId: "s1" } });
+    const first = h.prompt("first").params.prompt;
+    assert.match(first, /Original memory/); assert.doesNotMatch(first, /Bot Skills Delta/);
+    h.down({ id: 2, result: endTurn });
+    const session = h.proxy["sessions"].get("s1")!;
+    for (const [i, command] of ["/compact", [{ type: "text", text: "  /CoMpAcT" }, { type: "text", text: "keep decisions", _meta: { vendor: 1 } }]].entries()) {
+      writeFileSync(path, "edit " + i);
+      const raw = "  " + promptFrame(3, command).trimEnd() + "\r\n";
+      assert.equal(h.proxy.upstream(raw), raw);
+      assert.equal(h.proxy["prompts"].size, 0); assert.equal(session.instructionsPending, false);
+      h.chunk("private compact summary");
+      h.down({ id: 3, result: endTurn }); h.down({ id: 3, result: endTurn });
+      assert.equal(h.proxy["compacts"].size, 0); assert.equal(session.instructionsRevision, i + 1);
+      writeFileSync(resolve(h.cwd, "MEMORY.md"), "Fresh memory " + i);
+      writeFileSync(resolve(h.cwd, "BOT.md"), "Current bot " + i);
+      for (const skip of ["/swarm work", "/compactly", "\n[System Auto-Recovery] continue"]) {
+        assert.equal(h.prompt(skip, 4).params.prompt, skip); h.down({ id: 4, result: endTurn });
+      }
+      assert.equal(session.instructionsRevision, i + 1); assert.equal(session.instructionsPending, true);
+      const next = h.prompt("after", 5).params.prompt;
+      for (const marker of ["[Shared Brain Session Instructions]", "Current bot " + i, "Fresh memory " + i, "Bot Skills Delta", "modified: demo"])
+        assert.ok(next.includes(marker), marker);
+      assert.doesNotMatch(next, /Original memory/); assert.ok(next.endsWith("\n\nafter"));
+      h.down({ id: 5, result: endTurn });
+      assert.equal(h.prompt("ordinary", 6).params.prompt, "ordinary"); h.down({ id: 6, result: endTurn });
+    }
+    assert.deepEqual(h.history().map(row => row.text), ["first", "after", "ordinary", "after", "ordinary"]);
+    assert.equal(existsSync(h.config.stateFile), false);
+  });
+
+  test(`${target}: compact needs both end_turn and successful write+drain, even when the reply wins the race`, async t => {
+    const h = setup(t, { HISTORY_ARCHIVE_ENABLED: "false" }, target); h.create();
+    h.prompt("first"); h.down({ id: 2, result: endTurn });
+    const session = h.proxy["sessions"].get("s1")!, raw = promptFrame(3, "/compact private instruction");
+    for (const fail of [true, false]) {
+      let commit: (() => void) | undefined;
+      const sink = new Writable({ highWaterMark: 1, write(data, _encoding, done) {
+        assert.equal(String(data), raw);
+        h.chunk("private assistant text"); h.down({ id: 3, result: endTurn });
+        assert.equal(session.instructionsPending, false); assert.equal(h.proxy["prompts"].size, 0);
+        const entry = h.proxy["compacts"].get(3)!;
+        assert.deepEqual(entry, { sessionId: "s1", session, forwarded: false, responseOk: true });
+        assert.doesNotMatch(JSON.stringify(entry), /private instruction|private assistant text/);
+        done(fail ? new Error("send failed") : undefined);
+      } });
+      const send = forwardNdjson(Readable.from([raw]), sink, frame => h.proxy.upstream(frame, fn => { commit = fn; }), () => commit?.());
+      if (fail) await assert.rejects(send, /send failed/); else await send;
+      assert.equal(session.instructionsPending, !fail); assert.equal(session.instructionsRevision, Number(!fail));
+    }
+    assert.match(h.prompt("after").params.prompt, /Shared Brain/);
+    assert.deepEqual(h.history(), []);
+  });
+
+  test(`${target}: delayed ordinary or full-injection commits cannot consume a newer compact revision`, t => {
+    const h = setup(t, {}, target); h.create();
+    const session = h.proxy["sessions"].get("s1")!;
+    for (const full of [true, false]) {
+      if (full) putSkill(h.cwd);
+      const baseline = session.skillSnapshot;
+      let commit!: () => void;
+      const sent = h.proxy.upstream(promptFrame(2, "before"), fn => { commit = fn; });
+      assert.equal(sent.includes("Shared Brain Session Instructions"), full);
+      h.prompt("/compact", 3); h.down({ id: 3, result: endTurn }); commit();
+      assert.equal(session.instructionsPending, true);
+      if (full) assert.equal(session.skillSnapshot, baseline);
+      assert.match(h.prompt("after", 4).params.prompt, /Shared Brain/);
+      assert.equal(h.prompt("ordinary", 5).params.prompt, "ordinary");
+    }
+  });
+
+  test(`${target}: compact rejects errors and every non-end_turn response, including before forward`, t => {
+    const h = setup(t, {}, target); h.create(); h.prompt("first"); h.down({ id: 2, result: endTurn });
+    const session = h.proxy["sessions"].get("s1")!;
+    for (const response of [{ error: { code: -1 } }, { error: null, result: endTurn }, { result: {} }, { result: null },
+      ...["cancelled", "refusal", "max_tokens", "max_turn_requests", "unknown"].map(stopReason => ({ result: { stopReason } }))]) {
+      let commit!: () => void;
+      h.proxy.upstream(promptFrame(3, "/compact"), fn => { commit = fn; });
+      h.down({ id: 3, ...response }); assert.equal(h.proxy["compacts"].has(3), false);
+      commit(); h.down({ id: 3, result: endTurn });
+      assert.equal(session.instructionsRevision, 0); assert.equal(session.instructionsPending, false);
+    }
+    assert.equal(h.prompt("ordinary").params.prompt, "ordinary");
+  });
+
+  test(`${target}: RPC reuse retires the old owner across tables without conflating numeric and string IDs`, t => {
+    const h = setup(t, {}, target); h.create(); h.create("s2");
+    h.prompt("one", 2); h.chunk("partial"); h.prompt("two", "2", { sessionId: "s2" });
+    let old!: () => void;
+    h.proxy.upstream(promptFrame(2, "/compact"), fn => { old = fn; });
+    assert.deepEqual([...h.proxy["prompts"].keys()], ["2"]); assert.equal(h.history().at(-1)!.kind, "partial");
+    h.prompt("/compact", "2", { sessionId: "s2" });
+    assert.equal(h.proxy["compacts"].size, 2);
+    h.down({ id: "2", result: endTurn });
+    assert.equal(h.proxy["sessions"].get("s2")!.instructionsPending, true);
+    const s1 = h.proxy["sessions"].get("s1")!;
+    h.down({ id: 2, result: endTurn });
+    h.up({ id: 2, method: "session/new", params: { cwd: h.cwd } }); old();
+    assert.equal(h.proxy["compacts"].has(2), false); assert.equal(s1.instructionsPending, false);
+    h.prompt("/compact", 2); assert.equal(h.proxy["pending"].has(2), false);
+    h.prompt("ordinary", 2); h.down({ id: 2, result: endTurn });
+    assert.equal(s1.instructionsRevision, 0);
+    for (const replacement of [promptFrame(2, "/swarm"), promptFrame(2, "untracked", "unknown"),
+      wire({ id: 2, method: "session/list", params: {} }), wire({ id: 2, method: "vendor/ping" }),
+      wire({ id: 2, method: "vendor/list", params: [] })]) {
+      h.prompt("/compact", 2); assert.equal(h.proxy.upstream(replacement), replacement);
+      h.down({ id: 2, result: endTurn }); assert.equal(s1.instructionsRevision, 0);
+    }
+    h.prompt("/compact", 2); h.down({ id: 2, method: "session/request_permission", params: {} });
+    h.proxy.upstream(wire({ id: 2, result: endTurn }));
+    assert.equal(h.proxy["compacts"].size, 1);
+    h.down({ id: 2, result: endTurn }); assert.equal(s1.instructionsRevision, 1);
+  });
+
+  test(`${target}: only valid new requests supersede compact; old write acknowledgements cannot commit a reused ID`, t => {
+    const h = setup(t, {}, target); h.create(); h.create("s2");
+    const session = h.proxy["sessions"].get("s1")!;
+    let old!: () => void, current!: () => void;
+    const raw = promptFrame("same", "/compact");
+    h.proxy.upstream(raw, fn => { old = fn; });
+    h.proxy.upstream(raw, fn => { current = fn; });
+    const entry = h.proxy["compacts"].get("same");
+    for (const invalid of [promptFrame("same", null), promptFrame("same", []), promptFrame("same", [null]),
+      promptFrame("same", [{ type: "text", text: 1 }]), promptFrame("same", "/compact", ""),
+      wire({ id: "same", method: "session/load", params: { sessionId: "s1" } }),
+      wire({ id: "same", method: "session/prompt" }), wire({ id: "same", method: "session/new" }),
+      wire({ id: "same", method: "vendor/list", params: false }), wire({ id: "same", params: {} }),
+      wire({ id: "same", method: "session/prompt", params: {}, error: {} })]) {
+      assert.equal(h.proxy.upstream(invalid), invalid);
+      assert.equal(h.proxy["compacts"].get("same"), entry);
+    }
+    h.down({ id: "same", result: endTurn }); old(); assert.equal(session.instructionsRevision, 0);
+    current(); current(); assert.equal(session.instructionsRevision, 1);
+    h.prompt("/compact", "same");
+    h.up({ id: "same", method: "session/close", params: { sessionId: "s2" } });
+    h.down({ id: "same", result: endTurn }); assert.equal(session.instructionsRevision, 1);
+    assert.deepEqual(h.history(), []);
+  });
+
+  for (const method of ["session/load", "session/resume"]) test(`${target}: ${method} fences compacts only on success; close retires only its own session`, t => {
+    const h = setup(t, {}, target); h.create(); h.create("s2");
+    const restore = { id: 4, method, params: { sessionId: "s1", cwd: h.other } };
+    h.prompt("first"); h.down({ id: 2, result: endTurn });
+    h.prompt("/compact", 3); h.up(restore); h.down({ id: 4, error: { code: -1 } });
+    h.down({ id: 3, result: endTurn }); assert.match(h.prompt("after", 5).params.prompt, /Shared Brain/);
+    let late!: () => void;
+    h.proxy.upstream(promptFrame(6, "/compact"), fn => { late = fn; }); h.down({ id: 6, result: endTurn });
+    h.prompt("/compact", 7, { sessionId: "s2" });
+    h.up(restore); h.down({ id: 4, result: {} }); late();
+    assert.deepEqual([...h.proxy["compacts"].keys()], [7]);
+    assert.equal(h.proxy["sessions"].get("s1")!.instructionsRevision, 0);
+    assert.equal(h.prompt("restored", 8).params.prompt, "restored");
+    h.prompt("/compact", 9); h.up({ method: "session/close", params: { sessionId: "s1" } });
+    assert.deepEqual([...h.proxy["compacts"].keys()], [7]);
+    h.up(restore); h.down({ id: 4, result: {} }); h.down({ id: 9, result: endTurn });
+    assert.equal(h.prompt("reopened", 10).params.prompt, "reopened");
+    h.down({ id: 7, result: endTurn }); assert.equal(h.proxy["sessions"].get("s2")!.instructionsRevision, 1);
+  });
+
+  test(`${target}: compact correlation is bounded and cannot re-arm a replaced session`, t => {
+    const h = setup(t, { HISTORY_ARCHIVE_ENABLED: "false" }, target); h.create();
+    const original = h.proxy["sessions"].get("s1")!;
+    for (let id = 0; id <= MAX_TRACKED_SESSIONS; id++) h.prompt("/compact", id);
+    assert.equal(h.proxy["compacts"].size, MAX_TRACKED_SESSIONS);
+    assert.equal(h.proxy["compacts"].has(0), false);
+    h.down({ id: 0, result: endTurn }); assert.equal(original.instructionsRevision, 0);
+    h.down({ id: 1, result: endTurn }); assert.equal(original.instructionsRevision, 1);
+    h.create("s1", "replace"); h.down({ id: 2, result: endTurn });
+    assert.equal(original.instructionsRevision, 1); assert.equal(h.proxy["sessions"].get("s1")!.instructionsRevision, 0);
+    h.up({ method: "session/close", params: { sessionId: "s1" } }); assert.equal(h.proxy["compacts"].size, 0);
+  });
+}
 
 test("ACP delta establishes first-turn baseline and emits each change once without archiving wrappers", t => {
   const h = setup(t), path = putSkill(h.cwd); h.create();

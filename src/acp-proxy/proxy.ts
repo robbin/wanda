@@ -52,7 +52,7 @@ function boundedSet<K, V>(map: Map<K, V>, key: K, value: V): void {
   map.delete(key); map.set(key, value);
   if (map.size > MAX_TRACKED_SESSIONS) map.delete(map.keys().next().value!);
 }
-interface Session { cwd: string; instructionsPending: boolean; skillSnapshot?: SkillSnapshot }
+interface Session { cwd: string; instructionsPending: boolean; instructionsRevision: number; skillSnapshot?: SkillSnapshot }
 interface PendingSession { cwd: string; sessionId?: string; restore: boolean; commands?: PromptCommandSnapshot }
 interface ActivePrompt { sessionId: string; cwd: string; text: string; usedSkills: Set<string>; hadToolFailure: boolean }
 
@@ -62,6 +62,7 @@ export class AcpProxy {
   private readonly sessions = new Map<string, Session>();
   private readonly pending = new Map<RpcId, PendingSession>();
   private readonly prompts = new Map<RpcId, ActivePrompt>();
+  private readonly compacts = new Map<RpcId, { sessionId: string; session: Session; forwarded: boolean; responseOk?: boolean }>();
   private readonly current = new Map<string, RpcId>();
   private readonly brain;
   private readonly brainMcp?: StdioMcpServer;
@@ -96,15 +97,36 @@ export class AcpProxy {
   private finishSessionPrompts(sessionId: string): void {
     for (const [id, prompt] of this.prompts) if (prompt.sessionId === sessionId) this.finish(id, true);
   }
+  private clearRpcId(id: RpcId): void {
+    this.pending.delete(id);
+    this.compacts.delete(id);
+    this.finish(id, true);
+  }
+  private clearSessionCompacts(sessionId: string): void {
+    for (const [id, entry] of this.compacts) if (entry.sessionId === sessionId) this.compacts.delete(id);
+  }
+  // The downstream response can arrive before the upstream write drains.
+  private tryCommitCompact(id: RpcId): void {
+    const entry = this.compacts.get(id);
+    if (!entry) return;
+    if (entry.responseOk === false) { this.compacts.delete(id); return; }
+    if (!entry.forwarded || !entry.responseOk) return;
+    this.compacts.delete(id);
+    if (this.sessions.get(entry.sessionId) === entry.session) {
+      entry.session.instructionsPending = true;
+      entry.session.instructionsRevision++;
+    }
+  }
   // The stdio pump defers commit until write+drain succeed; pure interception callers
   // treat the returned frame as forwarded. No per-request snapshot queue is retained.
   upstream = (frame: string, onForward: (commit: () => void) => void = commit => commit()): string => {
     const message = parse(frame), params = object(message?.params);
-    if (!message || message.jsonrpc !== "2.0" || !params || "result" in message || "error" in message) return frame;
-    const id = message.id, sessionId = params.sessionId;
-    if ((message.method === "session/new" || message.method === "session/load" || message.method === "session/resume") && rpcId(id)) {
-      if (typeof params.cwd === "string" && params.cwd.length > 0 && params.cwd.length <= 2048 &&
+    if (!message || message.jsonrpc !== "2.0" || typeof message.method !== "string" || "result" in message || "error" in message) return frame;
+    const id = message.id, sessionId = params?.sessionId;
+    if (message.method === "session/new" || message.method === "session/load" || message.method === "session/resume") {
+      if (rpcId(id) && params && typeof params.cwd === "string" && params.cwd.length > 0 && params.cwd.length <= 2048 &&
           (message.method === "session/new" && sessionId === undefined || sessionKey(sessionId))) {
+        this.clearRpcId(id);
         // Only resume permits omission. Never repair malformed arrays or rewrite a failed mount.
         const candidate = this.generic && message.method === "session/resume" && this.brainMcp && params.mcpServers === undefined
           ? { ...params, mcpServers: [] } : params;
@@ -117,23 +139,45 @@ export class AcpProxy {
         boundedSet(this.pending, id, { cwd: params.cwd, restore: message.method !== "session/new",
           sessionId: typeof sessionId === "string" ? sessionId : undefined });
       }
+      return frame;
     }
-    if (!sessionKey(sessionId)) return frame;
+    if (message.method !== "session/prompt" && message.method !== "session/close") {
+      // Even an untracked request takes ownership of its response ID.
+      if (rpcId(id) && (message.params === undefined || params || Array.isArray(message.params))) this.clearRpcId(id);
+      return frame;
+    }
+    if (!params || !sessionKey(sessionId)) return frame;
     if (message.method === "session/close") {
+      if (rpcId(id)) this.clearRpcId(id);
+      this.clearSessionCompacts(sessionId);
       this.sessions.delete(sessionId);
       this.promptCommands?.delete(sessionId);
       for (const [key, pending] of this.pending) if (pending.sessionId === sessionId) this.pending.delete(key);
       this.finishSessionPrompts(sessionId);
       return frame;
     }
-    if (message.method !== "session/prompt" || !rpcId(id)) return frame;
-    const session = this.sessions.get(sessionId), content = params.prompt;
-    if (!session || !(typeof content === "string" || Array.isArray(content))) return frame;
+    if (!rpcId(id)) return frame;
+    const content = params.prompt;
+    if (!(typeof content === "string" || Array.isArray(content))) return frame;
     // Malformed content is left to the upstream implementation, not repaired here.
     if (Array.isArray(content) && (!content.length || !content.every(block => object(block) &&
       typeof block.type === "string" && (block.type !== "text" || typeof block.text === "string")))) return frame;
+    this.clearRpcId(id);
+    const session = this.sessions.get(sessionId);
+    if (!session) return frame;
     const text = typeof content === "string" ? content : content.filter(b => b.type === "text").map(b => b.text).join("\n");
-    if (text.trim().startsWith("/") || (!this.generic && text.trim().startsWith("[System Auto-Recovery]"))) return frame;
+    const trimmed = text.trim();
+    if (/^\/compact(?:\s|$)/i.test(trimmed)) {
+      const entry = { sessionId, session, forwarded: false };
+      boundedSet(this.compacts, id, entry);
+      onForward(() => {
+        if (this.compacts.get(id) !== entry) return;
+        entry.forwarded = true;
+        this.tryCommitCompact(id);
+      });
+      return frame;
+    }
+    if (trimmed.startsWith("/") || trimmed.startsWith("[System Auto-Recovery]")) return frame;
     // Only the first text block can carry a host history prefix. Archive the unmodified content.
     const commands = this.promptCommands;
     const first = Array.isArray(content) ? content.findIndex(block => block.type === "text") : -1;
@@ -150,10 +194,11 @@ export class AcpProxy {
     }
     const rawUserText = typeof content === "string" ? content : content.map(b =>
       b.type === "text" ? b.text : b.type === "image" ? "[image]" : "[attachment]").join("\n");
+    const injectFull = session.instructionsPending, injectRevision = session.instructionsRevision;
     const previousSkills = session.skillSnapshot;
     let currentSkills: SkillSnapshot | undefined;
     let instructionText: string | undefined;
-    if (session.instructionsPending) {
+    if (injectFull) {
       const instructions = buildSessionInstructions({ ...this.brain, sessionCwd: session.cwd, firstUserText: text, channel: "acp", indexLocalSkills: this.generic, captureSkillSnapshot: true });
       currentSkills = instructions.skillSnapshot;
       if (instructions.customSkipped) log("bot_instructions_skipped");
@@ -164,10 +209,9 @@ export class AcpProxy {
       if (instructions.topicMemorySkipped) log("topic_memory_skipped");
       if (instructions.knowledgeIndexSkipped) log("knowledge_index_skipped");
       instructionText = instructions.text;
-    } else {
-      currentSkills = snapshotBotSkills(this.brain);
-      if (previousSkills && currentSkills) instructionText = formatSkillDeltaNotice(previousSkills, currentSkills);
-    }
+    } else currentSkills = snapshotBotSkills(this.brain);
+    const delta = previousSkills && currentSkills && formatSkillDeltaNotice(previousSkills, currentSkills);
+    if (delta) instructionText = instructionText ? instructionText + "\n\n" + delta : delta;
     if (instructionText) {
       instructionText = commands?.sanitize(sessionId, instructionText) ?? instructionText;
       prompt = firstText && ("annotations" in firstText || "_meta" in firstText)
@@ -181,11 +225,11 @@ export class AcpProxy {
     }
     onForward(() => {
       if (this.sessions.get(sessionId) !== session) return;
-      session.instructionsPending = false;
-      if (currentSkills && session.skillSnapshot === previousSkills) session.skillSnapshot = currentSkills;
+      const sameRevision = session.instructionsRevision === injectRevision;
+      if (injectFull && sameRevision) session.instructionsPending = false;
+      if (currentSkills && session.skillSnapshot === previousSkills && (!injectFull || sameRevision)) session.skillSnapshot = currentSkills;
     });
     if (this.config.historyArchiveEnabled) this.archive(sessionId, session.cwd, "user", rawUserText, "message");
-    if (this.prompts.has(id)) this.finish(id, true);
     if (this.prompts.size >= MAX_TRACKED_SESSIONS) this.finish(this.prompts.keys().next().value!, true);
     this.prompts.set(id, { sessionId, cwd: session.cwd, text: "", usedSkills: new Set(), hadToolFailure: false });
     boundedSet(this.current, sessionId, id);
@@ -222,16 +266,23 @@ export class AcpProxy {
     }
     if (message.method === undefined && rpcId(message.id) && ("result" in message || "error" in message)) {
       const result = object(message.result), pending = this.pending.get(message.id);
+      const compact = this.compacts.get(message.id);
+      if (compact) {
+        compact.responseOk = !("error" in message) && result?.stopReason === "end_turn";
+        this.tryCommitCompact(message.id);
+        return frame;
+      }
       if (pending) {
         this.pending.delete(message.id);
         // load/resume may return {}; the requested id remains authoritative.
         const sessionId = pending.restore ? pending.sessionId : result?.sessionId;
         if (!("error" in message) && result && sessionKey(sessionId)) {
           if (pending.restore) {
+            this.clearSessionCompacts(sessionId);
             this.finishSessionPrompts(sessionId);
             if (pending.commands) this.promptCommands?.observe(sessionId, pending.commands);
           }
-          boundedSet(this.sessions, sessionId, { cwd: pending.cwd, instructionsPending: !pending.restore,
+          boundedSet(this.sessions, sessionId, { cwd: pending.cwd, instructionsPending: !pending.restore, instructionsRevision: 0,
             skillSnapshot: pending.restore ? snapshotBotSkills(this.brain) : undefined });
         }
       }
