@@ -27,7 +27,7 @@ export const MEMORY_LIST_TOOL = defineTool("memory_list",
   "Active topics + optional dormant list (256 each, newest first). Reference only.",
   { type: "object", properties: { includeDormant: { type: "boolean" } }, additionalProperties: false });
 export const MEMORY_WRITE_TOOL = defineTool("memory_write",
-  "Backed up. Read first; pass expectedVersion. add appends. patch (including batch operations) replaces unique exact oldText with text (not newText). remove unique oldText. Atomic batch. On stopRetry stop and reply.",
+  "Read first. add appends. patch (batch operations too): replace unique oldText with text (not newText). remove unique oldText. Stop on stopRetry. topic_growing_large: keep stage, decisions, links; put details in a knowledge base if configured.",
   { type: "object", additionalProperties: false, required: ["expectedVersion", "op"], properties: {
     expectedVersion: { type: "string" }, topic: { type: "string", maxLength: 48 }, ...operationProperties, op: { type: "string", enum: ["add", "patch", "remove", "batch"] },
     operations: { type: "array", minItems: 1, maxItems: 32, items: { type: "object", additionalProperties: false, required: ["op"], properties: operationProperties } },

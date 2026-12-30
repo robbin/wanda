@@ -26,6 +26,21 @@ test("only verified business results contribute budget state; receipts contain n
   assert.equal(brainWriteCall(memory + "_extra", {}), undefined);
 });
 
+test("only successful topic writes above 4 KiB may carry the growth hint", () => {
+  const hint = "topic_growing_large";
+  for (const [bytes, budgetState] of [[4097, "normal"], [12288, "soft_warn"], [20000, "oversized"]] as const) {
+    assert.deepEqual(parseBrainWriteReceipt(file, JSON.stringify({ ...saved(bytes), topic, hint }), false),
+      { tool: "memory_write", targetKind: "topic", outcome: "ok", budgetState });
+    assert.deepEqual(parseBrainWriteReceipt(core, JSON.stringify({ ...saved(bytes), hint }), false),
+      { tool: "memory_write", targetKind: "core", outcome: "uncertain" });
+  }
+  for (const invalid of [{ ...saved(4096), topic, hint }, { ...saved(0), topic, hint },
+    { ...saved(4097), topic, hint: "unknown" }, { ...saved(4097), topic, hint: null },
+    { ...saved(4097), topic, hint, text: "PRIVATE" }, { kind: "error", error: "budget", topic, hint }])
+    assert.deepEqual(parseBrainWriteReceipt(file, JSON.stringify(invalid), invalid.kind === "error"),
+      { tool: "memory_write", targetKind: "topic", outcome: "uncertain" });
+});
+
 test("errors use a closed vocabulary and stopRetry is literal true only", () => {
   const codes: BrainWriteErrorCode[] = ["budget", "conflict", "no_match", "multiple_matches", "unsafe_content", "sensitive_content",
     "invalid_input", "invalid_text", "lock_timeout", "uncertain", "circuit_open", "unavailable", "unknown"];

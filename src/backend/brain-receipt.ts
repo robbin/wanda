@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { classifyMemoryBudget, MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES, type MemoryBudgetState } from "../core/memory-budget.js";
+import { classifyMemoryBudget, MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES, TOPIC_SOFT_HINT_BYTES, type MemoryBudgetState } from "../core/memory-budget.js";
 import { isPlainObject } from "../core/values.js";
 import { confirmInDefault, type BrainWriteTool } from "../policy/brain-tools.js";
 export type { BrainWriteTool };
@@ -52,7 +52,7 @@ export function brainWriteCall(name: unknown, args: unknown): BrainWriteCall | u
 const memorySuccess = z.strictObject({
   kind: z.literal("ok"), exists: z.literal(true), version: z.string().regex(/^[a-f0-9]{64}$/),
   bytes: z.int().min(0).max(MAX_MEMORY_FILE_BYTES), limit: z.literal(MAX_MEMORY_BYTES), percent: z.int(),
-  topic: z.string().optional(), backupId: z.string().optional(),
+  topic: z.string().optional(), backupId: z.string().optional(), hint: z.enum(["topic_growing_large"]).optional(),
 });
 const cronSuccess = z.strictObject({ kind: z.literal("ok"), tool: z.string(), id: z.string().min(1).max(48) });
 const captureSuccess = z.strictObject({
@@ -72,6 +72,7 @@ export function parseBrainWriteReceipt(call: BrainWriteCall, text: unknown, isEr
   if (result.target !== undefined && result.target !== target ||
       result.topic !== undefined && result.topic !== call.topic ||
       result.mode !== undefined && result.mode !== call.mode) return uncertain;
+  if (tool === "memory_write" && result.hint !== undefined && result.kind !== "ok") return uncertain;
   if (result.kind === "error" && typeof result.error === "string") {
     const errorCode = errorCodes.find(code => code === result.error) ?? "unknown";
     return { tool, targetKind, outcome: isError && errorCode !== "uncertain" ? "error" : "uncertain", errorCode,
@@ -81,6 +82,7 @@ export function parseBrainWriteReceipt(call: BrainWriteCall, text: unknown, isEr
   if (tool === "memory_write") {
     const saved = memorySuccess.safeParse(result).data;
     if (!saved || saved.topic !== call.topic || saved.percent !== Math.round(saved.bytes / saved.limit * 100)) return uncertain;
+    if (saved.hint && (targetKind !== "topic" || !saved.topic || saved.bytes <= TOPIC_SOFT_HINT_BYTES)) return uncertain;
     return { tool, targetKind, outcome: "ok", budgetState: classifyMemoryBudget(saved.bytes) };
   }
   if (confirmInDefault(tool)) {

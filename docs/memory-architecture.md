@@ -58,6 +58,10 @@ Keep a date and searchable clue for tracing the original discussion with `sessio
 
 Read the current version with `memory_read` before making exact edits with `memory_write`. For a new note, the version is `missing`. On conflict, reread and review. Direct requests can update memory during a chat. Reviews only propose changes to existing topics and require approval.
 
+A successful `memory_write` that leaves a topic above 4 KiB returns `hint: "topic_growing_large"`. This is advice, not a new limit: keep the current stage, key decisions and pointers in the topic. Store detailed references separately, for example in a configured knowledge base. Wanda does not move or delete anything in response to the hint. It never applies to `MEMORY.md`.
+
+If exact text is missing or matches more than once, the tool can suggest up to five redacted excerpts. Treat them as references, not replacements. They omit line numbers because redaction and pending batch edits can shift lines.
+
 Check older files when upgrading: metadata is now ordinary text, not migrated automatically. Move the title to the first line. Old `locked` fields, read-only file modes, bindings and file-level expiry are not application-level protections. Keep notes you do not want the agent to edit outside managed memory.
 
 ## 5. Anti-Entropy Hygiene & Lightweight Pre-Write Backups

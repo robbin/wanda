@@ -7,6 +7,8 @@ import { resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { McpSession, runMcp, MAX_MCP_FRAME_BYTES, MCP_VERSIONS } from "../src/mcp/server.js";
 import { BRAIN_ENV_KEYS, brainEnvironment } from "../src/mcp/entry.js";
+import { brainWriteCall, parseBrainWriteReceipt } from "../src/backend/brain-receipt.js";
+import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { buildBrainMcp } from "../src/backend/brain-mcp.js";
 import { KNOWLEDGE_RG_PATHS } from "../src/bridge/knowledge/search.js";
 
@@ -34,6 +36,7 @@ test("MCP version negotiation, lifecycle, ping, four compact tools and structure
   assert.equal(tools.length, 4); assert.deepEqual(tools.map((t: Frame) => t.name), ["session_search", "memory_read", "memory_list", "memory_write"]); assert.equal(tools[0].name, "session_search"); assert.equal(tools[0].annotations.readOnlyHint, true);
   assert.equal(tools[0].inputSchema.additionalProperties, false); assert.equal(tools[0].inputSchema.properties.path, undefined);
   assert.deepEqual(tools[0].inputSchema.properties.view, { type: "string", enum: ["sessions", "messages"] });
+  assert.match(tools[3].description, /topic_growing_large.*knowledge base if configured/);
   assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < 3500);
   assert.equal(h.call(initialize())!.error.code, -32600);
   assert.equal(h.call({ id: 4, method: "resources/list" })!.error.code, -32601);
@@ -50,6 +53,30 @@ test("MCP rejects batches, invalid IDs/params and malformed JSON without leaking
   }
   assert.equal((s.handle(wire({ id: 1, method: "initialize", params: {} })) as Frame).error.code, -32602);
 });
+test("MCP topic guidance reaches the model without changing tracked budget state or leaking into receipts", t => {
+  const h = setup(t); h.call(initialize()); h.call(initialized);
+  const tracker = new TurnTracker(() => {}, () => {}, { backendKind: "pi" }), turn = tracker.register("s", 1);
+  const name = "mcp__wanda_brain__memory_write", topic = "private-topic", text = "😀".repeat(1024);
+  const write = (id: number, args: object) => {
+    const toolCallId = String(id);
+    tracker.update({ sessionUpdate: "tool_call", toolCallId, name, rawInput: args, status: "in_progress" });
+    const result = h.call({ id, method: "tools/call", params: { name: "memory_write", arguments: args } })!.result;
+    const body = result.content[0].text;
+    const receipt = parseBrainWriteReceipt(brainWriteCall(name, args)!, body, result.isError ?? false);
+    tracker.update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed", brainWriteReceipt: receipt });
+    return JSON.parse(body);
+  };
+  const exact = write(2, { op: "add", text, topic, expectedVersion: "missing" });
+  assert.equal(exact.bytes, 4096); assert.ok(!("hint" in exact));
+  const larger = write(3, { op: "add", topic, text: "x", expectedVersion: exact.version });
+  assert.equal(larger.bytes, 4097); assert.equal(larger.hint, "topic_growing_large");
+  const main = write(4, { op: "add", text: text + "x", expectedVersion: "missing" });
+  assert.equal(main.bytes, 4097); assert.ok(!("hint" in main));
+  tracker.settle(1);
+  assert.deepEqual(turn.brainWriteReceipts, ["topic", "topic", "core"].map((targetKind, i) =>
+    ({ seq: i + 1, tool: "memory_write", targetKind, outcome: "ok", budgetState: "normal" })));
+});
+
 test("MCP calls share redacted queries, reject paths/write parameters; unavailable config does not kill protocol", t => {
   const h = setup(t); h.call(initialize()); h.call(initialized);
   const response = h.call({ id: "find", method: "tools/call", params: { name: "session_search", arguments: { query: "needle" } } })!;

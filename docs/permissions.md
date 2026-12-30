@@ -90,6 +90,12 @@ With `filesystem.enforceRoots: true`, specify at least one absolute path in `all
 
 Relative paths start at the session working directory. Each operation checks containment and blocks symlinks, multiply linked files, non-regular files, sensitive files and protected state. `deniedPaths` hides whole subtrees and `readOnlyPaths` prevents writes. These checks also apply in `auto`.
 
+Recoverable deletion is off by default. To enable `fs_trash`, configure `filesystem.trash` with absolute paths for its private store (`dir`), metadata base (`relativeTo`), lock (`lockPath`) and permitted roots (`includePaths`). Only files below those roots qualify. Use `excludePaths` to protect subtrees. The store and lock are off limits to file tools.
+
+- Use `fs_trash` only when the user explicitly requests deletion. Read first: `fs_read` returns `content` and a `version` (SHA-256 of all original bytes, even for a masked or partial read). Pass that version as `expectedVersion`. If the file changed, reread and review. Never retry a result with `stopRetry: true`.
+- Each call needs one-time approval in `default`. Interactive `auto` skips confirmation, not the path or version checks. `plan` and unattended tasks cannot use `fs_trash`, even with full execution access.
+- The host can recover the copy using `trashId` before `expiresAt`. Defaults: 30 days, 50 MiB per file, 200 MiB total, 500 entries. A full store rejects new deletions rather than evicting unexpired copies.
+
 These are tool boundaries, not an OS sandbox. For file isolation also disable shell and dynamic discovery and restrict extensions and MCP servers. The same filesystem roots and denied paths also restrict `[[send-file: ...]]`, in addition to the normal outbound roots. `wanda-brain` retains its own access scope.
 
 ## Pi extension tools

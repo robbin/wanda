@@ -3,6 +3,8 @@ import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import { canonicalPath, within } from "../../core/paths.js";
 import { hash } from "../../core/canonical-hash.js";
+import { editCandidates } from "../../core/edit-candidates.js";
+import { TOPIC_SOFT_HINT_BYTES } from "../../core/memory-budget.js";
 import { withFileLock, LockError } from "../../core/file-lock.js";
 import { fsyncDirectory, isMissing, optionalStat, sameNode, writeFileAtomic } from "../../core/safe-fs.js";
 import { redactHistory } from "../../core/text-redaction.js";
@@ -10,6 +12,8 @@ import { TOPIC_NAME_RE, MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES, memoryLocation,
   type MemoryOptions, type MemoryWarning, type RawMemory } from "./memory.js";
 import { createMemoryBackup, readMemoryBackup, type BackupEntry } from "./backups.js";
 import { scanDormantTopics, scanTopics, validTopicSlug, type DormantTopicSummary } from "./topics.js";
+
+export { TOPIC_SOFT_HINT_BYTES };
 
 const text = z.string().refine(v => v.isWellFormed() && !v.includes("\0") && Buffer.byteLength(v) <= MAX_MEMORY_FILE_BYTES);
 const required = text.min(1);
@@ -51,6 +55,7 @@ export interface MemoryReadResult {
 }
 export interface MemoryWriteResult {
   kind: "ok"; version: string; bytes: number; limit: number; percent: number; exists: true; topic?: string; backupId?: string;
+  hint?: "topic_growing_large";
 }
 export interface MemoryRemoveResult {
   kind: "ok"; topic: string; deleted: true; previousVersion: string; backupId?: string;
@@ -60,6 +65,7 @@ export interface MemoryRestoreResult {
   backup?: BackupEntry; backupVersion?: string; currentExists?: boolean; currentVersion?: string; currentBytes?: number;
   canRestore?: boolean; blockedReason?: string;
   restoredFrom?: string; version?: string; bytes?: number; limit?: number; percent?: number; backupId?: string;
+  hint?: MemoryWriteResult["hint"];
 }
 function failure(error: string, message: string, extra: Partial<MemoryFailure> = {}): MemoryFailure { return { kind: "error", error, message, ...extra }; }
 const targetLabel = (topic?: string) => topic ? `memory/${topic}.md` : "MEMORY.md";
@@ -103,11 +109,6 @@ export function memoryList(options: MemoryOptions, includeDormant = false) {
   return includeDormant ? withMemoryLock(options, undefined, list) : list();
 }
 
-// Redact the WHOLE source before clipping, so a clipped credential cannot evade redaction.
-function candidates(text: string): string[] {
-  return redactHistory(text).split(/\r?\n/).filter(line => line.trim()).slice(0, 3)
-    .map(line => scanMemory(line).includes("injection_pattern") ? "[unsafe reference omitted]" : Array.from(line).slice(0, 160).join(""));
-}
 export function isOverMemoryBudget(nextBytes: number, originalBytes: number): boolean {
   return nextBytes > MAX_MEMORY_BYTES && (originalBytes <= MAX_MEMORY_BYTES || nextBytes >= originalBytes);
 }
@@ -125,7 +126,11 @@ export function previewMemoryWrite(original: string, input: MemoryWriteInput): {
         return failure(
           at < 0 ? "no_match" : "multiple_matches",
           `${at < 0 ? `oldText was not found in ${target}.` : `oldText matched multiple times in ${target}.`}${hint} oldText must match exactly once. Candidates are read-only references, not replacements.`,
-          { target, candidates: candidates(text) },
+          // Redaction can collapse lines, and earlier batch operations can move them.
+          { target, candidates: editCandidates(redactHistory(text), op.oldText, {
+            reason: at < 0 ? "not_found" : "multiple_matches", withLineNumbers: false,
+            filterLine: line => !scanMemory(line).includes("injection_pattern"),
+          }) },
         );
       }
       text = text.slice(0, at) + (op.op === "patch" ? op.text : "") + text.slice(at + op.oldText.length);
@@ -206,7 +211,8 @@ function replace(options: MemoryOptions, topic: string | undefined, prepare: (ra
     const backupId = raw.data.length > 0 && !raw.data.equals(data) ? createMemoryBackup(options, topic, raw) : undefined;
     const written = publish(file, data);
     if (written.uncertain) return failure("uncertain", "Memory was replaced but durability is uncertain. Read again before retrying.", { target, stopRetry: true });
-    return { kind: "ok", exists: true, version: hash(data), ...metrics(data.length), ...(topic ? { topic } : {}), ...(backupId ? { backupId } : {}) };
+    return { kind: "ok", exists: true, version: hash(data), ...metrics(data.length), ...(topic ? { topic } : {}),
+      ...(topic && data.length > TOPIC_SOFT_HINT_BYTES ? { hint: "topic_growing_large" } : {}), ...(backupId ? { backupId } : {}) };
   });
 }
 

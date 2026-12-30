@@ -16,7 +16,7 @@ function frames(tool: string, args: unknown, business: unknown, isError = false)
   const result = { content, details: { server: "wanda-brain", tool }, structuredContent: { content, ...flags }, ...flags };
   return [{ type: "tool_execution_start", ...id, args }, { type: "tool_execution_end", ...id, result, isError, durationMs: 3 }] as const;
 }
-const saved = { kind: "ok", bytes: 16384, limit: 16384, percent: 100, exists: true, version: "a".repeat(64), topic: "private" };
+const saved = { kind: "ok", bytes: 16384, limit: 16384, percent: 100, exists: true, version: "a".repeat(64), topic: "private", hint: "topic_growing_large" };
 const [start, end] = frames("memory_write", { topic: "private", text: "PRIVATE" }, saved);
 const payload = (frames: unknown[], crash = false) => "frames:" + JSON.stringify({ frames, crash });
 
@@ -26,7 +26,7 @@ test("Pi cross-checks both identities, both content copies and all error flags",
     eventUpdate(initial, tools, enabled);
     const update = eventUpdate({ ...end, ...patch }, tools, enabled)!;
     assert.equal(tools.size, 0);
-    assert.doesNotMatch(JSON.stringify(update), /PRIVATE\.md|private|oldText|backupId/);
+    assert.doesNotMatch(JSON.stringify(update), /PRIVATE\.md|private|oldText|backupId|topic_growing_large/);
     return update.brainWriteReceipt;
   }
   assert.deepEqual(receipt({}), { tool: "memory_write", targetKind: "topic", outcome: "ok", budgetState: "soft_warn" });
