@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs, { existsSync, linkSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { sandboxedRead, sandboxedWrite, sandboxedEdit, sandboxedList, sandboxedSearch, SandboxedFsError } from "../src/core/sandboxed-fs.js";
+import { hash } from "../src/core/canonical-hash.js";
 import * as api from "../src/core-runtime.js";
 import { isSensitivePath } from "../src/policy/sensitive-paths.js";
 import { isProtectedStatePath, protectedStatePaths } from "../src/policy/state-paths.js";
@@ -141,13 +142,38 @@ test("bounded UTF-8 reads, private atomic creation, literal edits and concurrent
     sync(fd);
     if (fs.fstatSync(fd).size === Buffer.byteLength("x\n$&\n$&")) writeFileSync(path(name), "manual change");
   });
-  assert.throws(() => sandboxedEdit(name, { oldText: "one", newText: "x" }, policy), blocked("edit_conflict"));
+  assert.throws(() => sandboxedEdit(name, { oldText: "one", newText: "x" }, policy),
+    { code: "edit_conflict", details: { reason: "concurrent_change" } });
   assert.equal(sandboxedRead(name, policy).content, "manual change");
   writeNote(cwd, "binary", "abc\0"); writeNote(cwd, "invalid", Buffer.from([255]));
   for (const binary of ["binary", "invalid"]) assert.throws(() => sandboxedRead(binary, policy), blocked("binary_file"));
   assert.equal(sandboxedRead("binary", policy, { rejectBinary: false }).content, "abc\0");
   assert.throws(() => sandboxedRead(name, { ...policy, maxReadBytes: 3 }), blocked("size_limit"));
   assert.throws(() => sandboxedWrite(name, "中文", { ...policy, maxWriteBytes: 4 }), blocked("size_limit"));
+});
+
+test("read versions cover every raw byte before slicing, UTF-8 decoding and redaction", t => {
+  const { cwd, policy } = setup(t);
+  const text = "\ufefffirst\r\n-----BEGIN PRIVATE KEY-----\nbody\n-----END PRIVATE KEY-----\nlast";
+  writeNote(cwd, "note", text);
+  const result = sandboxedRead("note", policy, { offset: 2, limit: 1, redactSecrets: true });
+  assert.equal(result.content, "[credential hidden]");
+  assert.equal(result.version, hash(text));
+  assert.equal(sandboxedRead("note", policy).version, result.version);
+  const data = Buffer.from([0, 0xff, 0xc0]);
+  writeNote(cwd, "binary", data);
+  assert.equal(sandboxedRead("binary", policy, { rejectBinary: false }).version, hash(data));
+});
+
+test("edit diagnostics use only full-document redaction with original line numbers", t => {
+  const { cwd, policy } = setup(t);
+  writeNote(cwd, "note", "# Heading\n-----BEGIN PRIVATE KEY-----\nneedle\n-----END PRIVATE KEY-----\nneedle context\nend");
+  const edit = (oldText: string) => sandboxedEdit("note", { oldText, newText: "new" }, policy);
+  assert.throws(() => edit("needle"), { code: "edit_conflict", message: "edit_conflict",
+    details: { reason: "multiple_matches", candidates: ["L3: [credential hidden]", "L5: … context"] } });
+  assert.throws(() => edit("needle not present"), { code: "edit_conflict",
+    details: { reason: "not_found", candidates: ["L5: needle context"] } });
+  assert.throws(() => edit(""), { code: "edit_conflict", details: { reason: "not_found", candidates: ["L1: # Heading"] } });
 });
 
 test("edits reject mixed-separator traversal and non-string inputs, and bound the complete UTF-8 result before joining", t => {

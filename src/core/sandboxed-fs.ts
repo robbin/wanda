@@ -1,8 +1,11 @@
 import { mkdirSync, opendirSync, realpathSync, type Stats } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { isUtf8 } from "node:buffer";
-import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
+import { hash } from "./canonical-hash.js";
+import { editCandidates } from "./edit-candidates.js";
+import { isTrashPathAllowed, normalizeTrashPolicy, type SandboxedTrashPolicy, type TrashPolicy } from "./trash-policy.js";
+import { TrashStoreError, trashWithStore } from "./trash-store.js";
 import { normalizeSnapshotPolicy, type PreWriteSnapshotPolicy, type SnapshotPolicy } from "./snapshot-policy.js";
 import { writeWithSnapshot } from "./pre-write-snapshot.js";
 import { acquireLock, LockError } from "./file-lock.js";
@@ -19,6 +22,7 @@ export interface SandboxedFsPolicy extends Partial<typeof defaults> {
   defaultCwd?: string;
   lockDir?: string;
   preWriteSnapshot?: PreWriteSnapshotPolicy;
+  trash?: SandboxedTrashPolicy;
   readOnlyPaths?: readonly string[];
   deniedPaths?: readonly string[];
   isSensitivePath?: (path: string) => boolean;
@@ -26,14 +30,18 @@ export interface SandboxedFsPolicy extends Partial<typeof defaults> {
 }
 export class SandboxedFsError extends Error {
   constructor(readonly code: "invalid_path" | "outside_roots" | "denied_path" | "read_only" | "symlink" | "hardlink" |
-    "not_file" | "not_directory" | "not_found" | "size_limit" | "binary_file" | "edit_conflict" | "timeout" | "limit_exceeded" | "io_error") {
+    "not_file" | "not_directory" | "not_found" | "size_limit" | "binary_file" | "edit_conflict" | "timeout" | "limit_exceeded" | "io_error",
+    readonly details?: { reason?: "not_found" | "multiple_matches" | "concurrent_change"; candidates?: string[] }) {
     super(code); this.name = "SandboxedFsError";
   }
 }
-function fail(code: SandboxedFsError["code"]): never { throw new SandboxedFsError(code); }
+function fail(code: SandboxedFsError["code"]): never {
+  throw new SandboxedFsError(code, code === "edit_conflict" ? { reason: "concurrent_change" } : undefined);
+}
 function guarded<T>(operation: () => T): T {
   try { return operation(); } catch (error) {
     if (error instanceof SandboxedFsError) throw error;
+    if (error instanceof TrashStoreError) fail(error.code);
     if (error instanceof LockError) fail(error.reason === "occupied" ? "edit_conflict" : "io_error");
     if (error instanceof BinaryFileError) fail("binary_file");
     if (error instanceof FileReadLimitError) fail("size_limit");
@@ -79,7 +87,7 @@ function writerLock(target: string, dir: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stat = optionalStat(dir);
   if (!stat?.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & 0o077) fail("denied_path");
-  const digest = createHash("sha256").update(pathRuleKey(target)).digest("hex");
+  const digest = hash(pathRuleKey(target));
   return acquireLock(resolve(dir, digest + ".lock"));
 }
 
@@ -88,6 +96,7 @@ class Sandbox {
   private readonly names: string[];
   private readonly denied: string[];
   readonly snapshot?: SnapshotPolicy;
+  readonly trash?: TrashPolicy;
   private readonly readOnly: string[];
   constructor(private policy: SandboxedFsPolicy) {
     if (!Array.isArray(policy.allowedRoots) || !policy.allowedRoots.length) fail("outside_roots");
@@ -100,7 +109,9 @@ class Sandbox {
       return realpathSync(root);
     });
     if (policy.preWriteSnapshot !== undefined) this.snapshot = normalizeSnapshotPolicy(policy.preWriteSnapshot);
+    if (policy.trash !== undefined) this.trash = normalizeTrashPolicy(policy.trash);
     this.denied = rules([...(policy.deniedPaths ?? []), policy.lockDir ?? defaultLocks,
+      ...(this.trash ? [this.trash.dir, this.trash.lockPath] : []),
       ...(this.snapshot ? [this.snapshot.dir, this.snapshot.lockPath] : [])]);
     this.readOnly = rules(policy.readOnlyPaths);
   }
@@ -157,7 +168,7 @@ class Sandbox {
     });
     if (canonical !== entry.path || !sameNode(entry.stat!, stat)) fail("edit_conflict");
     if (rejectBinary && !isUtf8(data)) fail("binary_file");
-    return { content: data.toString("utf8"), stat };
+    return { content: data.toString("utf8"), stat, data };
   }
 }
 
@@ -165,13 +176,56 @@ class Sandbox {
 export function sandboxedRead(path: string, policy: SandboxedFsPolicy,
   options: { offset?: number; limit?: number; rejectBinary?: boolean; redactSecrets?: boolean } = {}) {
   return guarded(() => {
-    const result = new Sandbox(policy).read(path, limit(policy.maxReadBytes, defaults.maxReadBytes), options.rejectBinary);
+    const { content, stat, data } = new Sandbox(policy).read(path, limit(policy.maxReadBytes, defaults.maxReadBytes), options.rejectBinary);
+    const result = { content, stat, version: hash(data) };
     if (options.redactSecrets) result.content = redactSecretsPreserveLines(result.content);
     if (options.offset === undefined && options.limit === undefined) return result;
     const start = options.offset ?? 0;
     if (!Number.isSafeInteger(start) || start < 0) fail("limit_exceeded");
     const lines = result.content.split("\n").slice(start, start + limit(options.limit, Infinity));
     return { ...result, content: lines.join("\n") };
+  });
+}
+
+function verifyBaseline(expected: Stats | null, current?: Stats) {
+  if (expected ? !current || !sameNode(expected, current) || expected.size !== current.size ||
+      expected.mtimeMs !== current.mtimeMs || expected.ctimeMs !== current.ctimeMs : current) fail("edit_conflict");
+}
+
+function trashOriginalPath(target: string, trash: TrashPolicy) {
+  const base = canonicalPath(trash.relativeTo), key = pathRuleKey(target);
+  if (!within(target, base) || target === base || rules(trash.excludePaths).some(rule => within(key, rule))) fail("denied_path");
+  // Resolve the trusted base once. A symlink below it must not redirect an include rule.
+  const roots = trash.includePaths.map(root => resolve(base, relative(trash.relativeTo, root)));
+  if (roots.some(root => pathRuleKey(root) === key) ||
+      !roots.some(root => within(target, root) && isTrashPathAllowed(relative(root, target), trash))) fail("denied_path");
+  return relative(base, target);
+}
+
+export function sandboxedTrash(path: string, expectedVersion: string, policy: SandboxedFsPolicy) {
+  return guarded(() => {
+    const sandbox = new Sandbox(policy), { trash } = sandbox;
+    if (!trash) fail("denied_path");
+    if (typeof expectedVersion !== "string" || !/^[a-f0-9]{64}$/.test(expectedVersion)) fail("edit_conflict");
+    const entry = sandbox.inspect(path, true), { stat } = entry;
+    const originalPath = trashOriginalPath(entry.path, trash);
+    if (!stat) fail("not_found");
+    file(stat);
+    if (stat.size > trash.maxFileBytes) fail("size_limit");
+    const verify = (current?: Stats) => {
+      verifyBaseline(stat, current);
+      if (current?.nlink !== 1) fail("edit_conflict");
+    };
+    const lock = writerLock(entry.path, policy.lockDir ?? defaultLocks);
+    try {
+      return trashWithStore(trash, { path: entry.path, originalPath, stat, expectedVersion, verify, beforeUnlink() {
+        lock.verify();
+        if (trashOriginalPath(entry.path, trash) !== originalPath) fail("edit_conflict");
+        const current = sandbox.inspect(entry.path, true);
+        if (!current.parent || !entry.parent || !sameNode(entry.parent, current.parent)) fail("edit_conflict");
+        verify(current.stat);
+      } });
+    } finally { lock.release(); }
   });
 }
 
@@ -185,10 +239,7 @@ export function sandboxedWrite(path: string, content: string, policy: SandboxedF
     const entry = sandbox.inspect(path, true, !options.expectedStat);
     if (entry.stat) file(entry.stat);
     const expectedStat = options.createOnly ? null : options.expectedStat === undefined ? entry.stat ?? null : options.expectedStat;
-    const verify = (stat?: Stats) => {
-      if (expectedStat ? !stat || !sameNode(expectedStat, stat) || expectedStat.size !== stat.size ||
-          expectedStat.mtimeMs !== stat.mtimeMs || expectedStat.ctimeMs !== stat.ctimeMs : stat) fail("edit_conflict");
-    };
+    const verify = (stat?: Stats) => verifyBaseline(expectedStat, stat);
     verify(entry.stat);
     // Serialize cooperating publishers, not arbitrary external writers. Always
     // recheck the pre-lock baseline and keep the final pre-rename checks.
@@ -217,7 +268,12 @@ export function sandboxedEdit(path: string, edit: { oldText: string; newText: st
   const { content, stat } = sandboxedRead(path, policy);
   guarded(() => new Sandbox(policy).inspect(path, true));
   const first = content.indexOf(oldText);
-  if (!oldText || first < 0 || (!replaceAll && content.indexOf(oldText, first + 1) >= 0)) fail("edit_conflict");
+  if (!oldText || first < 0 || (!replaceAll && content.indexOf(oldText, first + 1) >= 0)) {
+    const reason = !oldText || first < 0 ? "not_found" : "multiple_matches";
+    const candidates = editCandidates(redactSecretsPreserveLines(content), oldText,
+      { reason, withLineNumbers: true, matchSource: content });
+    throw new SandboxedFsError("edit_conflict", { reason, candidates });
+  }
   const pieces = content.split(oldText), replacements = pieces.length - 1;
   const bytes = Buffer.byteLength(content) + replacements * (Buffer.byteLength(newText) - Buffer.byteLength(oldText));
   if (bytes > limit(policy.maxWriteBytes, defaults.maxWriteBytes)) fail("size_limit");

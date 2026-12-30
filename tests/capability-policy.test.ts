@@ -10,6 +10,7 @@ import { loadConfig } from "../src/config.js";
 import { AGENT_BACKENDS, BACKEND_CAPABILITY_MATRIX, CapabilityPolicyError, SessionManager, StateStore,
   capabilityDenial, createSessionClient, deserializeCapabilityPolicy, loadCoreRuntimeConfig, normalizeCapabilityPolicy,
   requiredSecurityCapabilities, serializeCapabilityPolicy, validateCapabilityPolicy, type CapabilityPolicy } from "../src/core-runtime.js";
+import { isTrashPathAllowed, normalizeTrashPolicy, type SandboxedTrashPolicy } from "../src/core/trash-policy.js";
 import { acpCapabilityTool } from "../src/policy/permission-policy.js";
 import { busySetup } from "./busy-helpers.js";
 import { knowledgeFixture, until } from "./fixture-helpers.js";
@@ -40,6 +41,47 @@ test("all six advertised security levels match the portable matrix; weaker adapt
   assert.throws(() => validateCapabilityPolicy({ kind: "pi", security: { ...BACKEND_CAPABILITY_MATRIX.pi, disableShell: "bestEffort" } }, shell),
     { ...unsupported, unsupported: [{ capability: "disableShell", level: "bestEffort" }] });
   assert.throws(() => validateCapabilityPolicy({ kind: "agy", security: BACKEND_CAPABILITY_MATRIX.pi }, shell), unsupported);
+});
+
+test("trash policy is portable, canonical, immutable and independently requires filesystem isolation", () => {
+  const input = { dir: "/private//trash/", lockPath: "/private/lock", relativeTo: "/work/.", includePaths: ["/work/a/", "/work/a"],
+    excludePaths: ["/work/a/b"], deniedSegmentNames: ["Output", "output"], deniedSegmentPrefixes: ["tmp-"],
+    deniedSegmentSuffixes: [".lock"], deniedSegmentSubstrings: ["~"], maxDepth: 2, maxSegmentBytes: 12,
+    rejectDotNames: true, rejectDoubleDot: true };
+  const trash = normalizeTrashPolicy(input);
+  assert.deepEqual(trash, { ...input, dir: "/private/trash", relativeTo: "/work", includePaths: ["/work/a"],
+    deniedSegmentNames: ["output"], maxFileBytes: 50 * 1024 * 1024, maxTotalBytes: 200 * 1024 * 1024, maxEntries: 500, retentionDays: 30 });
+  assert.ok(Object.isFrozen(trash) && Object.values(trash).every(value => Object.isFrozen(value)));
+  const policy = { filesystem: { ...filesystem, enforceRoots: false, trash: input } };
+  const normalized = normalizeCapabilityPolicy(policy);
+  assert.deepEqual(normalized?.filesystem?.trash, trash);
+  assert.deepEqual(deserializeCapabilityPolicy(serializeCapabilityPolicy(policy)), normalized);
+  assert.deepEqual(requiredSecurityCapabilities(policy), ["filesystemIsolation"]);
+  assert.throws(() => validateCapabilityPolicy("agy", policy), unsupported);
+  for (const path of ["", ".", "..", "a/../b", "/note", "a//b", "a/", "a\\b", "a\0b", ".draft.md", "foo..bar.md",
+    "OUTPUT/a", "a/tmp-b", "project.LOCK", "a~b", "a/b/c", "一二三四5"]) assert.equal(isTrashPathAllowed(path, trash), false, path);
+  for (const path of ["一二三四", "a/notes.md", "output2/a"]) assert.ok(isTrashPathAllowed(path, trash));
+  const basic = normalizeTrashPolicy({ dir: "/trash", lockPath: "/lock", relativeTo: "/", includePaths: ["/work"] });
+  assert.ok(isTrashPathAllowed(".draft/foo..bar.md", basic));
+});
+
+test("invalid trash values, prototypes, getters and non-serializable lists fail closed", () => {
+  const input = { dir: "/trash", lockPath: "/lock", relativeTo: "/work", includePaths: ["/work"] };
+  const check = (trash: SandboxedTrashPolicy) => normalizeCapabilityPolicy({ filesystem: { ...filesystem, trash } });
+  const getter = () => { assert.fail("must not invoke getter"); };
+  let accessed = false;
+  const array = Object.defineProperty(["/work"], 0, { get() { accessed = true; return "/work"; } });
+  for (const bad of [{ extra: true }, { [Symbol()]: true }, { dir: "/" }, { dir: "/lock" }, { dir: "/../trash" }, { lockPath: "/" },
+    { relativeTo: "relative" }, { includePaths: [] }, { includePaths: ["/work-other"] }, { includePaths: array },
+    { includePaths: Array(1) }, { excludePaths: ["/work\\name"] }, { excludePaths: null }, { deniedSegmentPrefixes: ["a/b"] },
+    { deniedSegmentNames: [""] }, { deniedSegmentSuffixes: ["\n"] }, { deniedSegmentSubstrings: [1] }, { rejectDotNames: 1 },
+    { rejectDoubleDot: null }, { maxFileBytes: 0 }, { maxTotalBytes: Infinity }, { retentionDays: Number.MAX_SAFE_INTEGER },
+    { maxEntries: -1 }, { maxDepth: 1.1 }, { maxSegmentBytes: NaN }])
+    assert.throws(() => check({ ...input, ...bad } as SandboxedTrashPolicy), invalid);
+  assert.equal(accessed, false);
+  assert.throws(() => check(Object.create(input)), invalid);
+  assert.throws(() => check(Object.defineProperty({ ...input }, "dir", { get: getter })), invalid);
+  assert.throws(() => normalizeCapabilityPolicy({ filesystem: { enforceRoots: false, allowedRoots: [], trash: input } }), invalid);
 });
 
 test("empty policy is inert, empty MCP allowlist denies all, snapshots are deterministic and immutable", () => {

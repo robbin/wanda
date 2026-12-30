@@ -19,6 +19,9 @@ export function sandboxedRead(path: string, policy: SandboxedFsPolicy, options?:
 export function sandboxedWrite(path: string, content: string, policy: SandboxedFsPolicy, options?: Parameters<typeof fs.sandboxedWrite>[3]) {
   return fs.sandboxedWrite(path, content, secureSandboxPolicy(policy), options);
 }
+export function sandboxedTrash(path: string, expectedVersion: string, policy: SandboxedFsPolicy) {
+  return fs.sandboxedTrash(path, expectedVersion, secureSandboxPolicy(policy));
+}
 export function sandboxedEdit(path: string, edit: Parameters<typeof fs.sandboxedEdit>[1], policy: SandboxedFsPolicy) {
   return fs.sandboxedEdit(path, edit, secureSandboxPolicy(policy));
 }
