@@ -1,3 +1,5 @@
+import { REDACTION_MARKER_RE } from "../core/display-safety.js";
+
 export type Locale = "en" | "zh" | "zh-TW";
 export type LocalePreference = "auto" | Locale;
 
@@ -556,8 +558,9 @@ export function t(locale: Locale, key: MessageKey, values: Record<string, string
   return messages[locale][key].replace(/\{(\w+)\}/g, (match, name: string) => Object.hasOwn(values, name) ? String(values[name]) : match);
 }
 // Sanitized cross-layer data uses stable English markers; translate them only at presentation time.
+const redactionMarkers = new RegExp(REDACTION_MARKER_RE.source, "g");
 export function localizeRedactions(value: string, locale: Locale): string {
   const keys = { URL: "redactedUrl", credential: "redactedCredential", "sensitive field": "redactedField", "sensitive argument": "redactedArgument" } as const;
-  return value.replace(/\[(URL|credential|sensitive field|sensitive argument) hidden\]/g,
+  return value.replace(redactionMarkers,
     (_, marker: keyof typeof keys) => t(locale, keys[marker]));
 }

@@ -239,6 +239,25 @@ test("async history never archives a continuation flushed after the settlement d
   }
 });
 
+test("an empty prompt flush releases an overflow guard without exposing late async continuations", async t => {
+  const h = setup(t, { asyncOutput: { textSettleMs: 2 } });
+  await h.manager.ensureSession("1");
+  const send = async (value: string) => {
+    await emitUpdate(h, message(value));
+    await until(() => !h.manager["asyncOutput"].hasPending("1"));
+  };
+  const token = "a".repeat(16);
+  await send("Authorization: Bearer " + token + "\n" + "a".repeat(10000));
+  await emitUpdate(h, tool("between", "running"));
+  await emitUpdate(h, tool("between", "completed"));
+  await send("PRIVATE continuation");
+  assert.deepEqual(asyncEvents(h).map(e => e.text), ["[credential hidden]", "[credential hidden]"]);
+  await h.manager.prompt("1", "silent-hold");
+  await finish(h);
+  await send("fresh reply: " + token + " done");
+  assert.equal(asyncEvents(h).at(-1)?.text, "fresh reply: [credential hidden] done");
+});
+
 test("truncated async output withholds a key cut below the full detection threshold", t => {
   const h = buffer(t, { ...fast, maxBufferChars: 8 });
   const prefix = "x".repeat(8192) + " ";

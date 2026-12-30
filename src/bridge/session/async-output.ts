@@ -100,7 +100,8 @@ export class AsyncOutputBuffer {
   }
   observe(chatKey: string, sessionId: string, update: SessionUpdate): void {
     if (this.stopped || !["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "usage_update"].includes(update.sessionUpdate)) return;
-    if (this.pending.get(chatKey)?.sessionId !== sessionId) this.flush(chatKey);
+    const previous = this.pending.get(chatKey);
+    if (previous && previous.sessionId !== sessionId) this.flush(chatKey);
     if (this.stopped || (update.sessionUpdate === "usage_update" && !this.pending.has(chatKey))) return;
     const memory = this.memory(chatKey, sessionId);
     let pending = this.pending.get(chatKey);
@@ -141,7 +142,7 @@ export class AsyncOutputBuffer {
         memory.activeTools.delete(id); remember(memory.retiredToolIds, id, 512);
         if (pending && !this.hasActiveTools(chatKey, sessionId)) {
           if (this.hasText(pending)) this.settle(chatKey, pending, this.options.textSettleMs);
-          else this.flush(chatKey);
+          else this.drain(chatKey, false);
         }
       } else {
         pending = this.buffer(chatKey, sessionId);
@@ -169,7 +170,13 @@ export class AsyncOutputBuffer {
   flush(chatKey: string): void { this.drain(chatKey, true); }
   private drain(chatKey: string, final: boolean) {
     const pending = this.pending.get(chatKey);
-    if (!pending) return;
+    if (!pending) {
+      // An idle timer can drain all text before the next prompt ends the
+      // stream. Only an explicit final flush releases the overflow guard.
+      const memory = this.sessions.get(chatKey);
+      if (final && memory?.blockedUntilFinal) memory.blockedUntilFinal = false;
+      return;
+    }
     const memory = this.memory(chatKey, pending.sessionId);
     // Usage events add display separators, not credential boundaries.
     const parts = [...pending.completedSegments];
@@ -180,6 +187,7 @@ export class AsyncOutputBuffer {
       const safe = redactSettledSecrets(part, memory, final && !pending.truncated && i === parts.length - 1);
       return part.trim() && safe.trim() ? safe : "";
     }).filter(Boolean).join("\n\n");
+    if (final) memory.blockedUntilFinal = false; // Also covers truncated or empty batches.
     this.deliver(chatKey, pending, text);
   }
   private deliver(chatKey: string, pending: PendingOutput, text: string): void {

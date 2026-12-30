@@ -158,7 +158,7 @@ test("Pi enables trash only on an approved mount and requires a fresh delete dec
   const dialog = decodePiDialog({ type: "extension_ui_request", id: "a", method: "select", ...h.prompts[0]! }, "s");
   assert.ok(dialog?.kind === "permission");
   assert.deepEqual(dialog.request.toolCall.rawInput, { path });
-  for (const path of [undefined, "", "[REDACTED]", "x".repeat(501), "bad\nname", "bad\u202ename", "token=HIDDEN", "bad\ud800"]) {
+  for (const path of [undefined, "", "[REDACTED]", "notes/[URL hidden].md", "x".repeat(501), "bad\nname", "bad\u202ename", "token=HIDDEN", "bad\ud800"]) {
     const title = APPROVAL_PREFIX + JSON.stringify({ toolName: name, summary: { path } });
     assert.equal(decodePiDialog({ type: "extension_ui_request", id: "a", method: "select", title, options: ["allow_once", "deny"] }, "s"), undefined);
     assert.equal((await h.call(name, { ...input, path }))?.block, true);

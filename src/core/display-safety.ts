@@ -1,3 +1,7 @@
+// These markers are translated at presentation time. Literal identifiers
+// containing one cannot be displayed verbatim in every locale.
+export const REDACTION_MARKER_RE = /\[(URL|credential|sensitive field|sensitive argument) hidden\]/;
+
 // Allow LF, TAB and ZWJ for compound emoji, but not other controls or invisible separators.
 export const UNSAFE_DISPLAY_CONTROL_RE = /(?![\n\t\u200D])[\p{Cc}\p{Cf}\u034F\u2028\u2029]/u;
 export const hasUnsafeDisplayControl = (text: string): boolean => UNSAFE_DISPLAY_CONTROL_RE.test(text);

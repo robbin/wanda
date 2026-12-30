@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { t as text } from "../src/i18n.js";
 import { setup, until } from "./helpers.js";
+import { formatApprovalCard } from "../src/telegram/bot-events.js";
 import { cardMessageId, mockTelegram } from "./telegram-helpers.js";
 import { loadConfig, loadCoreRuntimeConfig, WANDA_CONFIG_KEYS } from "../src/config.js";
 import { sanitizeChildEnv } from "../src/backend/child-environment.js";
@@ -403,11 +404,17 @@ test("ACP trash shows the literal nested path and cancels missing, conflicting o
   const card = approvalFor(h, "trash")!;
   assert.equal(card.text, "wanda-fs.fs_trash\npath: " + path);
   assert.equal(card.truncated, false);
+  for (const locale of ["en", "zh", "zh-TW"] as const) {
+    const rendered = formatApprovalCard(card, locale);
+    assert.equal(rendered.split("\n").at(-1), "path: notes/a%2Fb.md");
+    assert.doesNotMatch(rendered, /notes\/a\/b\.md/);
+  }
   assert.ok(await h.manager.approve("1", card.token, 1));
   for (const [i, call] of [
     { rawInput: { ...rawInput, Arguments: {} } },
     { rawInput: { ...rawInput, path, Arguments: undefined } },
     { rawInput: { ...rawInput, Arguments: { path: "notes/token=PRIVATE" } } },
+    { rawInput: { ...rawInput, Arguments: { path: "notes/[URL hidden].md" } } },
     { rawInput: { ...rawInput, Arguments: { path: "fake\npath" } } },
     { rawInput, args: { ...rawInput, Arguments: { path: "other" } } },
   ].entries()) {

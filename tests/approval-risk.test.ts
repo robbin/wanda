@@ -5,6 +5,7 @@ import { assessShellCommand, classifyAcpPermissionToolCall, type ApprovalRiskRea
 import { parseShellSegments } from "../src/policy/shell-lexer.js";
 import { classify as claude } from "../src/backend/claude/approvals.js";
 import { classify as codex, commandMethod, patchMethod, PatchIndex, mcpMethod } from "../src/backend/codex/approvals.js";
+import { registerSecret } from "../src/core/secrets.js";
 import { approvalDisplay } from "../src/bridge/session/approval-display.js";
 import { formatApprovalReason } from "../src/i18n.js";
 import { formatApprovalCard } from "../src/telegram/bot-events.js";
@@ -142,12 +143,16 @@ test("approval event is a bounded projection: redact before clipping, never expo
 });
 
 test("direct trash approval uses only the exact path, never a prepared summary or a hidden target", () => {
+  registerSecret("path: notes/label-boundary.md");
   for (const name of ["mcp__wanda_fs__fs_trash", "mcp__wanda-fs__fs_trash"]) {
     const display = (rawInput: unknown) => approvalDisplay({ sessionId: "s", rpcId: 1,
       toolCall: { name, rawInput }, options: [], summary: "wrong" });
     for (const path of ["notes/a%2Fb.md", "notes/a%zz  b.md"]) {
       assert.deepEqual(display({ path }), { text: "wanda-fs.fs_trash\npath: " + path, truncated: false });
     }
+    for (const marker of ["URL", "credential", "sensitive field", "sensitive argument"])
+      assert.equal(display({ path: `notes/[${marker} hidden].md` }), undefined);
+    assert.equal(display({ path: "notes/label-boundary.md" }), undefined);
     for (const input of [undefined, {}, { path: "one", file_path: "two" }, { path: "a\rname" }, { path: "x".repeat(501) }])
       assert.equal(display(input), undefined);
   }

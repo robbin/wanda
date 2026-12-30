@@ -267,7 +267,7 @@ test("Codex gates controlled trash before generic MCP auto-approval and denies u
   for (const mode of ["default", "plan", "auto"] as const) assert.equal(call(mode, true), "deny");
   assert.equal(call("auto", false, "WANDA-FS"), "deny");
   assert.equal(call("default", false, "wanda-fs", {}), "deny");
-  for (const path of ["one\ntwo", "token=PRIVATE", "x".repeat(501)])
+  for (const path of ["one\ntwo", "token=PRIVATE", "notes/[URL hidden].md", "x".repeat(501)])
     assert.equal(call("default", false, "wanda-fs", { ...tool_params, path }), "deny");
   assert.equal(call("default", false, "external"), "allow");
 });

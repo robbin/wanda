@@ -99,7 +99,11 @@ function trashDisplay({ name, rawInput, args }: ToolCall): Display | undefined {
     path = rawInput.Arguments.path;
   }
   if (!reviewableTrashPath(path) || containsHighRiskSecret(path) || redact(path) !== path) return;
-  return { text: "wanda-fs.fs_trash\npath: " + path, truncated: false };
+  // The shared path check excludes localized markers. Check the complete
+  // rendered line too, in case a registered secret spans the label boundary.
+  const line = "path: " + path;
+  if (redact(line) !== line) return;
+  return { text: "wanda-fs.fs_trash\n" + line, truncated: false };
 }
 
 export function approvalDisplay({ toolCall, summary: prepared, commandLineCount }: PermissionRequest,

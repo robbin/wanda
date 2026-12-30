@@ -309,7 +309,7 @@ const trashPolicy = { ...restricted, filesystem: { ...filesystem,
 test("Claude enforces trash opt-in, one-time approvals and unattended denial through can_use_tool", async t => {
   const input = { path: "notes/a.md", expectedVersion: "a".repeat(64) };
   assert.equal(classify(fsTrash, input, "auto", "/work", undefined, undefined, restricted), "deny");
-  for (const path of ["one\ntwo", "token=PRIVATE", "x".repeat(501)])
+  for (const path of ["one\ntwo", "token=PRIVATE", "notes/[URL hidden].md", "x".repeat(501)])
     assert.equal(classify(fsTrash, { ...input, path }, "default", "/work", undefined, undefined, trashPolicy), "deny");
   assert.equal(classify(fsTrash, input, "auto", "/work", undefined, undefined, { ...trashPolicy, allowedTools: [fsRead] }), "deny");
   for (const mode of modes) assert.equal(classify(fsTrash, input, mode, "/work", undefined, undefined, trashPolicy, true), "deny");
