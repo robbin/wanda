@@ -392,6 +392,34 @@ test("agy default mode auto-approves ordinary tools & external MCP with allow_on
   await h.manager.cancel("1");
 });
 
+test("ACP trash shows the literal nested path and cancels missing, conflicting or masked targets", async t => {
+  const h = setup(t);
+  await h.manager.prompt("1", "hold");
+  const session = h.manager.snapshot("1").state.activeSessionId!;
+  const name = "call_mcp_tool", path = "notes/a%2Fb.md";
+  const rawInput = { ServerName: "wanda-fs", ToolName: "fs_trash", Arguments: { path, expectedVersion: "f".repeat(64) } };
+  await sendPermission(h, session, "trash", { name, rawInput, title: "notes/a/b.md" });
+  await until(() => approvalFor(h, "trash"));
+  const card = approvalFor(h, "trash")!;
+  assert.equal(card.text, "wanda-fs.fs_trash\npath: " + path);
+  assert.equal(card.truncated, false);
+  assert.ok(await h.manager.approve("1", card.token, 1));
+  for (const [i, call] of [
+    { rawInput: { ...rawInput, Arguments: {} } },
+    { rawInput: { ...rawInput, path, Arguments: undefined } },
+    { rawInput: { ...rawInput, Arguments: { path: "notes/token=PRIVATE" } } },
+    { rawInput: { ...rawInput, Arguments: { path: "fake\npath" } } },
+    { rawInput, args: { ...rawInput, Arguments: { path: "other" } } },
+  ].entries()) {
+    const id = "bad-trash-" + i;
+    await sendPermission(h, session, id, { name, ...call });
+    await until(() => replyFor(h, id));
+    assert.deepEqual(replyFor(h, id)!.result, { outcome: { outcome: "cancelled" } });
+    assert.equal(approvalFor(h, id), undefined);
+  }
+  await h.manager.cancel("1");
+});
+
 test("agy auto never grants persistent access or sends an empty approval card", async t => {
   const h = setup(t);
   await h.manager.setConfig("1", "mode", "auto");

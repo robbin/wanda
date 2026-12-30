@@ -3,7 +3,7 @@
 import { isPlainObject as isRecord } from "../../core/values.js";
 import { capabilityDenial, mcpServerAllowed, deserializeCapabilityPolicy, serializeCapabilityPolicy,
   type NormalizedCapabilityPolicy } from "../../policy/capability-policy.js";
-import { SANDBOXED_FS_MCP_SERVER_NAME, SANDBOXED_FS_TOOLS, sandboxedFsToolEnabled, type SandboxedFsToolName } from "../../policy/sandboxed-fs-tools.js";
+import { SANDBOXED_FS_MCP_SERVER_NAME, SANDBOXED_FS_TOOLS, reviewableTrashPath, sandboxedFsToolEnabled, type SandboxedFsToolName } from "../../policy/sandboxed-fs-tools.js";
 import { INTERNAL_POLICY_COMMAND, PI_TOOL_NAME, POLICY_REPORT, piCapabilityTool,
   piMcpServerAllowed, piToolAllowed, requiresPiProfileIsolation } from "./capabilities.js";
 import { approvedPiMcpServers, stdioConfig, type PiMcpServerConfig, type StdioConfig } from "./mcp.js";
@@ -158,9 +158,12 @@ function maskCommandArguments(command: string): string {
 function summarizeField(value: string, field: string): string {
   if (value.length > MAX_FIELD_CHARS) return REDACTED;
   let inspected: string;
-  // Strip raw URLs first: decoding %20 must not split a credential or query.
-  try { inspected = decodeURIComponent(stripUrlSecrets(value)); } catch { return REDACTED; }
-  inspected = inspected.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ");
+  if (field === "trashPath") inspected = value;
+  else {
+    // Strip raw URLs first: decoding %20 must not split a credential or query.
+    try { inspected = decodeURIComponent(stripUrlSecrets(value)); } catch { return REDACTED; }
+    inspected = inspected.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ");
+  }
   if (field === "command") inspected = maskCommandArguments(inspected);
   const safe = stripUrlSecrets(inspected);
   if (/(?:api[-_ ]?key|token|secret|passw(?:or)?d(?! \[REDACTED\])|authorization|bearer|cookie|credential|private[-_ ]?key|\bsk[-_]|\bgh[pousr]_|github_pat_|\bAIza|\bAKIA|\bASIA|\beyJ|\b\d{6,}:[a-z\d_-]+)/i.test(safe)
@@ -338,6 +341,12 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
         return { block: true, reason: "Blocked by capability policy." };
     }
     if (trash && isolated) return { block: true, reason: "Denied in unattended isolated task." };
+    let trashPath: string | undefined;
+    if (trash) {
+      try { trashPath = ownString(input, "path"); } catch { /* Deny uninspectable targets. */ }
+      if (!reviewableTrashPath(trashPath) || summarizeField(trashPath, "trashPath") !== trashPath)
+        return { block: true, reason: "Deletion target cannot be reviewed safely." };
+    }
     const cron = piCronTool(toolName);
     const target = () => ownString(input, "path") ?? ownString(input, "file_path");
     if (cron && (!brainReadTools.has(toolName) && !brainWriteTools.has(toolName) || isolated && !allowInIsolated(cron)))
@@ -384,7 +393,7 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
     const requestedRevision = revision;
     if (ctx.hasUI) try {
       let fields: Record<string, string> = {};
-      try { fields = summary(input, toolName); } catch { /* Never serialize uninspectable input. */ }
+      try { fields = trashPath ? { path: trashPath } : summary(input, toolName); } catch { /* Never serialize uninspectable input. */ }
       const frame = confirmInDefault(cron) ? cronFrame(toolName, input) : approvalFrame(toolName, fields, risk);
       if (!frame) return { block: true, reason: "Schedule change cannot be reviewed safely." };
       const choice = await ctx.ui.select(frame, ["allow_once", "deny"]);

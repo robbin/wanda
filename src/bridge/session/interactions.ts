@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { scheduleTarget } from "../../backend/approval-safety.js";
 import { isPlainObject } from "../../core/values.js";
 import { cronDestination } from "./runtime.js";
-import { approvalDisplay, approvalLabel, cronApprovalDisplay } from "./approval-display.js";
+import { approvalDisplay, approvalLabel, cronApprovalDisplay, isTrashApproval } from "./approval-display.js";
 import { allowInIsolated, brainToolEnabled, confirmInDefault, isCronTool } from "../../policy/brain-tools.js";
 import { capabilityDenial } from "../../policy/capability-policy.js";
 import { acpCapabilityTool, classifyAcpPermissionToolCall, isApprovalMode, acpScheduleWrite } from "../../policy/permission-policy.js";
@@ -215,6 +215,9 @@ export class InteractionCoordinator {
     };
     const acp = client.trackAcpPermission || client.capabilities.kind === "agy";
     const { name, rawInput, args } = req.toolCall;
+    const trash = isTrashApproval(req.toolCall);
+    const deletion = trash ? approvalDisplay(req) : undefined;
+    if (trash && (!deletion || acp && name !== "call_mcp_tool")) return reply();
     const tool = acp ? classify().brainTool : typeof name === "string" && /^mcp__wanda[-_]brain__(\w+)$/.exec(name)?.[1];
     if (acp && [rawInput, args].some(v => isPlainObject(v) && isCronTool(v.ToolName) && v.ServerName === "wanda-brain")) {
       if (!isCronTool(tool) || !isPlainObject(rawInput) ||
@@ -250,7 +253,7 @@ export class InteractionCoordinator {
     const config = this.env.config;
     const display = confirmInDefault(tool) ? cronApprovalDisplay(tool, acp && isPlainObject(rawInput) ? rawInput.Arguments : rawInput,
       { ...config, agentBackend: client.capabilities.kind, allowedRoots: config.allowedCwdRoots, cronDestination: cronDestination(config, chatKey) })
-      : approvalDisplay(req, client.capabilities.kind === "pi" ? undefined : risk.line);
+      : deletion ?? approvalDisplay(req, client.capabilities.kind === "pi" ? undefined : risk.line);
     if (!display) return reply();
     client.trackAcpPermission?.(req, false);
     let token: string;

@@ -24,6 +24,13 @@ export function canonicalPath(path: string): string {
   return resolve(canonicalPath(parent), basename(absolute));
 }
 
+interface PrivateStore { dir: string; lockPath: string }
+
+/** Private recovery data must be inaccessible to file tools and outbound attachments alike. */
+export function privateStorePaths(policy: { trash?: PrivateStore; preWriteSnapshot?: PrivateStore }) {
+  return [policy.trash, policy.preWriteSnapshot].flatMap(store => store ? [store.dir, store.lockPath] : []);
+}
+
 // Fold aliases for deny rules and cooperative lock identities, never to broaden an allowed root.
 export function pathRuleKey(path: string): string {
   return process.platform === "darwin" ? path.normalize("NFC").toLowerCase() : path;

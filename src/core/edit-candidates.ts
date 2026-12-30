@@ -39,7 +39,8 @@ function matchLines(source: string, query: string) {
 }
 
 /** Pass the already redacted full text. Never interpolate the caller's query into a hint. */
-export function editCandidates(text: string, oldText: string, options: CandidateOptions): string[] {
+export function editCandidates(text: string | undefined, oldText: string, options: CandidateOptions): string[] {
+  if (text === undefined) return [];
   const matches = options.reason === "multiple_matches" ? matchLines(options.matchSource ?? text, oldText) : undefined;
   const tokens = matches ? [] : terms(oldText);
   const best: { score: number; value: string }[] = [];

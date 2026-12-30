@@ -17,7 +17,7 @@ export function registerSecret(secret?: string): void {
 }
 
 // Fixed vendor prefixes only. The sk- family includes sk-ant- and project keys.
-const hidden = "[credential hidden]";
+export const hidden = "[credential hidden]";
 const tokens = [
   ["sk-", "[A-Za-z0-9_-]", 20],
   ["AIza", "[A-Za-z0-9_-]", 20],
@@ -57,6 +57,10 @@ const vendorStart = new RegExp("^(?:" + vendors.join("|") + ")");
 const partialStart = new RegExp("^" + partial.source);
 const maxCarry = 8192;
 const maxBearers = 64;
+// A single small input can match thousands of overlapping literals at every
+// offset. Bound both the number of intervals and the work even for misses.
+const maxRepeatWork = 8 * 1024 * 1024;
+const maxRepeatRanges = 8192;
 interface Matches {
   ranges: Array<{ start: number; end: number }>;
   bearers?: Set<string>;
@@ -64,6 +68,7 @@ interface Matches {
 export interface SecretStreamState {
   carryTail: string;
   inPemBlock: boolean;
+  blockedUntilFinal?: boolean;
   bearers?: Set<string>;
   // An exceptionally long registered prefix already has storage in the registry.
   registeredPrefix?: { secret: string; length: number };
@@ -134,13 +139,22 @@ function headerStartsWith(headers: readonly string[], value: string) {
 function repeats(text: string, streaming: boolean, { bearers, ranges }: Matches) {
   if (!bearers) return text.length;
   let tail = text.length;
-  // Punctuation and adjacent paragraphs can contain valid token characters.
-  for (const value of [...bearers].sort((a, b) => b.length - a.length)) {
+  // Charge one scan per distinct literal up front, then charge overlap
+  // and suffix comparisons separately. Never use a partially masked result.
+  let work = maxRepeatWork - text.length * bearers.size;
+  if (work < 0) return;
+  let remaining = maxRepeatRanges;
+  for (const value of bearers) {
     if (!value) continue;
-    for (let i = text.indexOf(value); i !== -1; i = text.indexOf(value, i + 1))
+    for (let i = text.indexOf(value); i !== -1; i = text.indexOf(value, i + 1)) {
+      work -= value.length;
+      if (work < 0 || --remaining < 0) return;
       ranges.push({ start: i, end: i + value.length });
+    }
     if (!streaming) continue;
     for (let length = Math.min(value.length - 1, text.length); length > text.length - tail; length--) {
+      work -= length;
+      if (work < 0) return;
       if (text.endsWith(value.slice(0, length))) { tail = text.length - length; break; }
     }
   }
@@ -166,10 +180,19 @@ function redact(text: string, streaming: boolean, preserveLines = false, state?:
     }
     found.inPemBlock ||= fresh.inPemBlock;
   }
-  found.tail = Math.min(found.tail, repeats(input, streaming, matches));
+  const repeatTail = repeats(input, streaming, matches);
+  if (repeatTail !== undefined) found.tail = Math.min(found.tail, repeatTail);
   if (state) {
     state.bearers = matches.bearers;
     while (state.bearers && state.bearers.size > maxBearers) state.bearers.delete(state.bearers.values().next().value!);
+    // A partial repeat could straddle this and a later settled chunk.
+    if (repeatTail === undefined || state.blockedUntilFinal) {
+      state.blockedUntilFinal = streaming;
+      state.carryTail = "";
+      state.inPemBlock = false;
+      state.registeredPrefix = undefined;
+      return;
+    }
     state.inPemBlock = found.inPemBlock;
     state.registeredPrefix = found.inPemBlock ? undefined : found.registeredPrefix;
     const tail = input.slice(found.tail);
@@ -178,6 +201,7 @@ function redact(text: string, streaming: boolean, preserveLines = false, state?:
     state.carryTail = found.inPemBlock ? tail.slice(-maxCarry) : !streaming || state.registeredPrefix ? "" :
       tail.length <= maxCarry ? tail : tail.slice(0, maxCarry / 2) + tail.slice(-maxCarry / 2);
   }
+  if (repeatTail === undefined) return;
   // Match the original input independently: a shorter registered secret must
   // not hide a vendor prefix from the scanner or expose the rest of its value.
   if (!ranges.length) return { text, trailing: false };
@@ -197,7 +221,7 @@ function redact(text: string, streaming: boolean, preserveLines = false, state?:
 
 /** Usage boundaries are display hints, not credential or streaming boundaries. */
 export function redactTurnSegments(parts: readonly string[], streaming: boolean, firstVisible = 0): string[] {
-  if (parts.length < 2) return parts.map(part => redact(part, streaming).text);
+  if (parts.length < 2) return parts.map(part => redact(part, streaming)?.text ?? hidden);
   const joined = parts.join(""), matches: Matches = { ranges: [] };
   const { bearerRanges } = scan(joined, streaming, matches);
   const joinedBearers = matches.bearers && [...matches.bearers].sort();
@@ -231,7 +255,7 @@ export function redactTurnSegments(parts: readonly string[], streaming: boolean,
       if (headerStartsWith(joinedBearers, match[0])) addBearer(matches, match[0]);
     }
   }
-  repeats(joined, streaming, matches);
+  if (repeats(joined, streaming, matches) === undefined) return parts.map((_, i) => i === firstVisible ? hidden : "");
   const { ranges } = matches;
   if (!ranges.length) return [...parts];
   ranges.sort((a, b) => a.start - b.start);
@@ -257,30 +281,35 @@ export function redactTurnSegments(parts: readonly string[], streaming: boolean,
   return result;
 }
 
+/** No partial excerpts when a full-document scan exceeds its budget. */
+export function checkedRedaction(text: string, preserveLines = false): string | undefined {
+  return redact(text, false, preserveLines)?.text;
+}
+
 /** Preserve ordinary URLs/content; suitable for history and handoff text. */
 export function redactSecrets(text: string): string {
-  return redact(text, false).text;
+  return checkedRedaction(text) ?? hidden;
 }
 
 /** Mask a complete file before selecting lines or excerpts, keeping source line numbers intact. */
 export function redactSecretsPreserveLines(text: string): string {
-  return redact(text, false, true).text;
+  return checkedRedaction(text, true) ?? hidden + ("\n" + hidden).repeat(text.match(/\n/g)?.length ?? 0);
 }
 
 /** Pass the cumulative stream, not isolated deltas. Resolve provisional
  * suffixes with redactSecrets only when the response is complete.
  */
 export function redactStreamingSecrets(text: string): string {
-  return redact(text, true).text;
+  return redact(text, true)?.text ?? hidden;
 }
 
 /** Idle settlement is not a message boundary. Return only the new, safe portion. */
 export function redactSettledSecrets(text: string, state: SecretStreamState, final: boolean): string {
-  return redact(text, !final, false, state).text;
+  return redact(text, !final, false, state)?.text ?? hidden;
 }
 
 /** A size-limited buffer must not flush in the middle of a growing match. */
 export function redactStreamingBatch(text: string): string | undefined {
   const batch = redact(text, true);
-  return batch.trailing ? undefined : batch.text;
+  return !batch || batch.trailing ? undefined : batch.text;
 }

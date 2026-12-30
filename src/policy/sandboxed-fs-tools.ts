@@ -4,6 +4,12 @@ export const SANDBOXED_FS_TOOLS = {
   fs_list: { readOnly: true }, fs_search: { readOnly: true }, fs_trash: { readOnly: false },
 } as const;
 export type SandboxedFsToolName = keyof typeof SANDBOXED_FS_TOOLS;
+// A destructive approval must fit the tightest dialog without decoding,
+// clipping or folding whitespace. Control characters are also invalid in trash.
+export function reviewableTrashPath(path: unknown): path is string {
+  return typeof path === "string" && path.length > 0 && path.length <= 500 && path.trim() === path && path !== "[REDACTED]" &&
+    path.isWellFormed() && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\\]/u.test(path) && !path.split("/").includes("..");
+}
 export function sandboxedFsToolEnabled(name: SandboxedFsToolName, filesystem?: { trash?: unknown }): boolean {
   return name !== "fs_trash" || !!filesystem?.trash;
 }

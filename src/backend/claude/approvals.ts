@@ -5,7 +5,7 @@ import { protectedStatePaths } from "../../policy/state-paths.js";
 import { redact } from "../../logger.js";
 import { BRAIN_TOOL_SCHEMAS } from "../../brain-tool-schemas.js";
 import { SANDBOXED_FS_TOOL_SCHEMAS } from "../../sandboxed-fs-tool-schemas.js";
-import { isSandboxedFsTool, sandboxedFsToolEnabled, SANDBOXED_FS_MCP_SERVER_NAME } from "../../policy/sandboxed-fs-tools.js";
+import { isSandboxedFsTool, reviewableTrashPath, sandboxedFsToolEnabled, SANDBOXED_FS_MCP_SERVER_NAME } from "../../policy/sandboxed-fs-tools.js";
 import { capabilityDenial, mcpServerAllowed, type CapabilityPolicy } from "../../policy/capability-policy.js";
 import { cronInput } from "../../cron-tool-input.js";
 import { confirmInDefault, brainToolEnabled, isBrainTool } from "../../policy/brain-tools.js";
@@ -85,8 +85,8 @@ export function classify(name: string, input: Input, mode: Mode, cwd: string, br
   const title = `Claude: ${name}`;
   const entry = mcp.get(name);
   if (entry?.tool.name === "fs_trash") {
-    if (unattended) return "deny";
-    return mode === "auto" ? "allow" : { title, risk: DELETE_TOOL_RISK, rawInput: { path: redact(input.path as string) } };
+    if (unattended || !reviewableTrashPath(input.path) || redact(input.path) !== input.path) return "deny";
+    return mode === "auto" ? "allow" : { title, risk: DELETE_TOOL_RISK, rawInput: { path: input.path } };
   }
   if (entry && confirmInDefault(entry.tool.name)) {
     if (unattended || !cronInput(entry.tool.name, input)) return "deny";

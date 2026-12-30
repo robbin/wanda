@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { reviewableTrashPath, SANDBOXED_FS_MCP_SERVER_NAME } from "../../policy/sandboxed-fs-tools.js";
 import type { PermissionRequest } from "../../backend/types.js";
 import { containsHighRiskSecret } from "../../core/text-redaction.js";
 import { isPlainObject as isRecord } from "../../core/values.js";
@@ -75,8 +77,34 @@ export function cronApprovalDisplay(name: "cron_upsert" | "cron_delete", args: u
   } catch { return; } // Changed, inaccessible or invalid definitions cannot be confirmed.
 }
 
+type ToolCall = PermissionRequest["toolCall"];
+const directTrash = (name: unknown) => typeof name === "string" && /^mcp__wanda[-_]fs__fs_trash$/.test(name);
+export function isTrashApproval(call: ToolCall) {
+  return directTrash(call.name) || [call.rawInput, call.args].some(input => isRecord(input) &&
+    typeof input.ServerName === "string" && input.ServerName.trim().toLowerCase() === SANDBOXED_FS_MCP_SERVER_NAME &&
+    typeof input.ToolName === "string" && input.ToolName.trim().toLowerCase() === "fs_trash");
+}
+
+// ACP wraps MCP arguments. Never let a title, prepared summary or sibling
+// path override the actual deletion target, even in an ambiguous request.
+function trashDisplay({ name, rawInput, args }: ToolCall): Display | undefined {
+  if (!isRecord(rawInput)) return;
+  let path: unknown;
+  if (directTrash(name)) {
+    if (args !== undefined || Object.keys(rawInput).some(k => k !== "path" && k !== "expectedVersion")) return;
+    path = rawInput.path;
+  } else {
+    if (name !== "call_mcp_tool" || rawInput.ServerName !== SANDBOXED_FS_MCP_SERVER_NAME || rawInput.ToolName !== "fs_trash" ||
+        !isRecord(rawInput.Arguments) || args !== undefined && !isDeepStrictEqual(args, rawInput)) return;
+    path = rawInput.Arguments.path;
+  }
+  if (!reviewableTrashPath(path) || containsHighRiskSecret(path) || redact(path) !== path) return;
+  return { text: "wanda-fs.fs_trash\npath: " + path, truncated: false };
+}
+
 export function approvalDisplay({ toolCall, summary: prepared, commandLineCount }: PermissionRequest,
-  line?: number): Display {
+  line?: number): Display | undefined {
+  if (isTrashApproval(toolCall)) return trashDisplay(toolCall);
   const input = toolCall.rawInput;
   const title = approvalLabel(toolCall.title || (typeof toolCall.name === "string" ? toolCall.name : "") || toolCall.kind || "");
   if (prepared !== undefined) return summaryWindow(title, clean(prepared));

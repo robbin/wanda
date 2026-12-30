@@ -38,6 +38,14 @@ function expired(entry: string, id: string, size: number, now: number) {
   } catch { return false; }
 }
 
+// A partial recursive removal must never leave a damaged live entry.
+function purgeEntry(dir: string, entry: string) {
+  const purge = resolve(dir, ".purge-" + randomUUID());
+  fs.renameSync(entry, purge);
+  fsyncDirectory(dir);
+  fs.rmSync(purge, { recursive: true });
+}
+
 function reserve(policy: TrashPolicy, size: number, now: number) {
   const { dir } = policy, names = fs.readdirSync(dir);
   for (const name of names) {
@@ -53,10 +61,7 @@ function reserve(policy: TrashPolicy, size: number, now: number) {
     const content = optionalStat(resolve(entry, "content.bin"));
     if (!content?.isFile() || content.nlink !== 1) throw new TrashStoreError("denied_path");
     if (!optionalStat(resolve(dir, ".stage-" + id)) && expired(entry, id, content.size, now)) {
-      const purge = resolve(dir, ".purge-" + randomUUID());
-      fs.renameSync(entry, purge);
-      fsyncDirectory(dir);
-      fs.rmSync(purge, { recursive: true });
+      purgeEntry(dir, entry);
       continue;
     }
     count++;
@@ -127,7 +132,7 @@ export function trashWithStore(policy: TrashPolicy, target: TrashTarget) {
       // A rename can report an error after publication. Only remove our own entry.
       try {
         const current = optionalStat(published);
-        if (staged && current && sameNode(staged, current)) fs.rmSync(published, { recursive: true });
+        if (staged && current && sameNode(staged, current)) purgeEntry(dir, published);
       } finally { fs.rmSync(stage, { recursive: true, force: true }); }
       throw error;
     }
@@ -140,7 +145,7 @@ export function trashWithStore(policy: TrashPolicy, target: TrashTarget) {
       let intact = false;
       try { intact = hash(readOriginal()) === sha256; } catch { /* retain the copy */ }
       if (intact) {
-        try { fs.rmSync(published, { recursive: true }); } finally { fs.rmdirSync(stage); }
+        try { purgeEntry(dir, published); } finally { fs.rmdirSync(stage); }
         throw error;
       }
       uncertain = true;

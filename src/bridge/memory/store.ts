@@ -7,7 +7,7 @@ import { editCandidates } from "../../core/edit-candidates.js";
 import { TOPIC_SOFT_HINT_BYTES } from "../../core/memory-budget.js";
 import { withFileLock, LockError } from "../../core/file-lock.js";
 import { fsyncDirectory, isMissing, optionalStat, sameNode, writeFileAtomic } from "../../core/safe-fs.js";
-import { redactHistory } from "../../core/text-redaction.js";
+import { checkedHistoryRedaction } from "../../core/text-redaction.js";
 import { TOPIC_NAME_RE, MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES, memoryLocation, topicLocations, readMemoryFile, scanMemory, truncateMemory,
   type MemoryOptions, type MemoryWarning, type RawMemory } from "./memory.js";
 import { createMemoryBackup, readMemoryBackup, type BackupEntry } from "./backups.js";
@@ -127,7 +127,7 @@ export function previewMemoryWrite(original: string, input: MemoryWriteInput): {
           at < 0 ? "no_match" : "multiple_matches",
           `${at < 0 ? `oldText was not found in ${target}.` : `oldText matched multiple times in ${target}.`}${hint} oldText must match exactly once. Candidates are read-only references, not replacements.`,
           // Redaction can collapse lines, and earlier batch operations can move them.
-          { target, candidates: editCandidates(redactHistory(text), op.oldText, {
+          { target, candidates: editCandidates(checkedHistoryRedaction(text), op.oldText, {
             reason: at < 0 ? "not_found" : "multiple_matches", withLineNumbers: false,
             filterLine: line => !scanMemory(line).includes("injection_pattern"),
           }) },

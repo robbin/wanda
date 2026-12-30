@@ -3,6 +3,7 @@ import { containsHighRiskSecret } from "../../core/text-redaction.js";
 import { redact } from "../../logger.js";
 import { cronInput } from "../../cron-tool-input.js";
 import { confirmInDefault } from "../../policy/brain-tools.js";
+import { reviewableTrashPath } from "../../policy/sandboxed-fs-tools.js";
 import { piCronTool, APPROVAL_PREFIX, PI_TOOL_NAME, SUMMARY_FIELDS } from "./extension.js";
 import { APPROVAL_RISK_CATEGORIES, APPROVAL_RISK_SUBREASONS, isApprovalOperation, type ApprovalRiskReason } from "../../policy/permission-policy.js";
 import type { TypedFrame } from "../jsonl.js";
@@ -53,6 +54,8 @@ export function decodePiDialog(frame: TypedFrame, sessionId: string): PiDialog |
       if (!rawInput) return;
     } else {
       if (!summary || Object.entries(summary).some(([k, v]) => !allowedSummaryKeys.includes(k) || typeof v !== "string" || v.length > (k === "command" ? 1000 : 500))) return;
+      if (data.toolName === "mcp__wanda_fs__fs_trash" && (Object.keys(summary).length !== 1 ||
+          !reviewableTrashPath(summary.path) || redact(summary.path) !== summary.path)) return;
       rawInput = Object.fromEntries(Object.entries(summary).map(([k, v]) => [k,
         k === "title" && containsHighRiskSecret(String(v)) ? "[REDACTED]" : clean(String(v), k === "title" ? 80 : k === "command" ? 1000 : 500)]));
     }

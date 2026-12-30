@@ -141,15 +141,29 @@ test("approval event is a bounded projection: redact before clipping, never expo
   assert.deepEqual(h.permissions, [{ id: "card", outcome: { outcome: "selected", optionId: "PRIVATE" } }]);
 });
 
+test("direct trash approval uses only the exact path, never a prepared summary or a hidden target", () => {
+  for (const name of ["mcp__wanda_fs__fs_trash", "mcp__wanda-fs__fs_trash"]) {
+    const display = (rawInput: unknown) => approvalDisplay({ sessionId: "s", rpcId: 1,
+      toolCall: { name, rawInput }, options: [], summary: "wrong" });
+    for (const path of ["notes/a%2Fb.md", "notes/a%zz  b.md"]) {
+      assert.deepEqual(display({ path }), { text: "wanda-fs.fs_trash\npath: " + path, truncated: false });
+    }
+    for (const input of [undefined, {}, { path: "one", file_path: "two" }, { path: "a\rname" }, { path: "x".repeat(501) }])
+      assert.equal(display(input), undefined);
+  }
+});
+
 test("unverified line mappings use a prefix; long single lines and redaction across the cutoff stay bounded", () => {
   const display = (command: string, line: number, commandLineCount?: number) => approvalDisplay({ sessionId: "s", rpcId: 1,
     toolCall: { rawInput: { command } }, options: [], commandLineCount }, line);
   const result = display("echo start\n" + "echo ok\n".repeat(250) + "echo --token 'PRIVATE\nHIDDEN'\nsudo ls", 254);
+  assert.ok(result);
   assert.equal(result.omittedBefore, undefined);
   assert.ok(result.truncated && result.text.includes("echo start"));
   const native = display("echo start\n" + "echo ok\n".repeat(250) + "sudo ls", 252, 253);
+  assert.ok(native);
   assert.equal(native.omittedBefore, undefined);
   const single = display("sudo echo " + "x ".repeat(680) + "--token 'PRIVATE" + " y".repeat(1000) + "'" + " z".repeat(500), 1);
-  assert.ok(single.truncated && single.text.length <= 1401);
+  assert.ok(single?.truncated && single.text.length <= 1401);
   assert.doesNotMatch(single.text, /PRIVATE/);
 });

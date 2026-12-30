@@ -1,4 +1,4 @@
-import { redactSecrets } from "./secrets.js";
+import { checkedRedaction, hidden, redactSecrets } from "./secrets.js";
 
 const sensitiveName = String.raw`(?:[\w-]*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization|credential)[\w-]*|key|auth|sig|signature|session|cookie)`;
 const secretValue = String.raw`(?:\[(?:sensitive field|credential|sensitive argument) hidden\]|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|` +
@@ -10,7 +10,12 @@ const hiddenField = "[sensitive field hidden]";
 
 /** Unlike log redaction, ordinary web links remain useful in the archive. */
 export function redactHistory(text: string): string {
-  text = redactSecrets(text);
+  return checkedHistoryRedaction(text) ?? hidden;
+}
+
+export function checkedHistoryRedaction(input: string): string | undefined {
+  const text = checkedRedaction(input);
+  if (text === undefined) return;
   let secrets: Set<string> | undefined;
   const learn = (raw: string): string => {
     const value = /^(["'`])[\s\S]*\1$/.test(raw) ? raw.slice(1, -1) : raw;

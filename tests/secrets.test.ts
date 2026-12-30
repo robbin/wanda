@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getSecretRegistryRevision, redactSecrets, redactStreamingSecrets, registerSecret } from "../src/core/secrets.js";
+import { getSecretRegistryRevision, redactSecrets, redactSecretsPreserveLines, redactSettledSecrets, redactStreamingBatch,
+  redactStreamingSecrets, redactTurnSegments, registerSecret } from "../src/core/secrets.js";
+import { redactHistory } from "../src/core/text-redaction.js";
+import { sandboxedEdit } from "../src/core/sandboxed-fs.js";
+import { previewMemoryWrite } from "../src/bridge/memory/store.js";
+import { workspaceFixture, writeNote } from "./fixture-helpers.js";
 import { turnText, TurnTracker } from "../src/bridge/session/turn-tracker.js";
 
 const hidden = "[credential hidden]";
@@ -48,6 +53,48 @@ test("non-credentials and short resolved prefixes survive, including common iden
     assert.equal(redactSecrets(prefix), prefix);
     assert.equal(redactStreamingSecrets(prefix + "!"), prefix + "!");
   }
+});
+
+test("overlapping bearer repeats fail closed within bounded work across redactors and both edit tools", t => {
+  const { cwd } = workspaceFixture(t);
+  const header = (length: number) => "Authorization: Bearer " + "a".repeat(length) + "\n";
+  const headers = Array.from({ length: 200 }, (_, i) => header(16 + i)).join("");
+  // The first case would allocate tens of millions of ranges. The second
+  // exhausts the interval limit even though it needs only one literal scan.
+  for (const prefix of [headers, header(16)]) {
+    const text = "# visible\n" + prefix + "a".repeat(180000) + "\nneedle one\nneedle two";
+    const start = performance.now();
+    assert.equal(redactSecrets(text), hidden);
+    const elapsed = performance.now() - start;
+    t.diagnostic(`${text.length} bytes: ${elapsed.toFixed(2)} ms`);
+    assert.ok(elapsed < 500);
+    assert.equal(redactHistory(text), hidden);
+    assert.equal(redactSecretsPreserveLines(text), text.split("\n").map(() => hidden).join("\n"));
+    assert.equal(redactStreamingSecrets(text), hidden);
+    assert.equal(redactStreamingBatch(text), undefined);
+    assert.deepEqual(redactTurnSegments([text, "PRIVATE"], false, 1), ["", hidden]);
+    const state = { carryTail: "", inPemBlock: false };
+    assert.equal(redactSettledSecrets(text, state, false), hidden);
+    assert.equal(redactSettledSecrets("PRIVATE suffix", state, true), hidden);
+    assert.equal(redactSettledSecrets("next", state, true), "next");
+    const path = writeNote(cwd, "note", text);
+    for (const oldText of ["needle", "credential missing"]) {
+      assert.throws(() => sandboxedEdit(path, { oldText, newText: "" }, { allowedRoots: [cwd] }),
+        { code: "edit_conflict", details: { reason: oldText === "needle" ? "multiple_matches" : "not_found", candidates: [] } });
+      const result = previewMemoryWrite(text, { op: "remove", oldText, expectedVersion: "missing" });
+      assert.equal(result.kind, "error");
+      assert.deepEqual(result.candidates, []);
+    }
+  }
+});
+
+test("repeat scanning preserves overlaps within budget and bounds streaming suffix comparisons", () => {
+  const token = "a".repeat(16);
+  assert.equal(redactSecrets("before " + token + "aaa\nAuthorization: Bearer " + token + "\nafter"),
+    "before " + hidden + "\n" + hidden + "\nafter");
+  const header = "Authorization: Bearer " + "x".repeat(8192) + "! end";
+  assert.equal(redactStreamingSecrets(header), hidden);
+  assert.equal(redactSecrets(header), hidden + "! end");
 });
 
 test("exact, escaped and generic ranges merge without leaking fragments", () => {

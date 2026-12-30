@@ -9,8 +9,8 @@ import { TrashStoreError, trashWithStore } from "./trash-store.js";
 import { normalizeSnapshotPolicy, type PreWriteSnapshotPolicy, type SnapshotPolicy } from "./snapshot-policy.js";
 import { writeWithSnapshot } from "./pre-write-snapshot.js";
 import { acquireLock, LockError } from "./file-lock.js";
-import { redactSecretsPreserveLines } from "./secrets.js";
-import { canonicalPath, pathRuleKey, within } from "./paths.js";
+import { checkedRedaction, redactSecretsPreserveLines } from "./secrets.js";
+import { canonicalPath, pathRuleKey, privateStorePaths, within } from "./paths.js";
 import { BinaryFileError, FilePolicyError, FileReadLimitError, optionalStat, readBoundedFile, sameNode, writeFileAtomic } from "./safe-fs.js";
 
 const defaults = {
@@ -104,15 +104,19 @@ class Sandbox {
     this.roots = this.names.map(root => {
       const stat = optionalStat(root);
       if (!stat) fail("not_found");
-      if (stat.isSymbolicLink()) fail("symlink");
+      if (stat.isSymbolicLink()) {
+        // Only the host's fixed aliases may themselves be declared roots.
+        if (process.platform === "darwin" && (root === "/tmp" || root === "/var") &&
+            realpathSync(root) === "/private" + root) return "/private" + root;
+        fail("symlink");
+      }
       if (!stat.isDirectory()) fail("not_directory");
       return realpathSync(root);
     });
     if (policy.preWriteSnapshot !== undefined) this.snapshot = normalizeSnapshotPolicy(policy.preWriteSnapshot);
     if (policy.trash !== undefined) this.trash = normalizeTrashPolicy(policy.trash);
     this.denied = rules([...(policy.deniedPaths ?? []), policy.lockDir ?? defaultLocks,
-      ...(this.trash ? [this.trash.dir, this.trash.lockPath] : []),
-      ...(this.snapshot ? [this.snapshot.dir, this.snapshot.lockPath] : [])]);
+      ...privateStorePaths({ trash: this.trash, preWriteSnapshot: this.snapshot })]);
     this.readOnly = rules(policy.readOnlyPaths);
   }
   private check(path: string, write: boolean) {
@@ -192,11 +196,25 @@ function verifyBaseline(expected: Stats | null, current?: Stats) {
       expected.mtimeMs !== current.mtimeMs || expected.ctimeMs !== current.ctimeMs : current) fail("edit_conflict");
 }
 
-function trashOriginalPath(target: string, trash: TrashPolicy) {
-  const base = canonicalPath(trash.relativeTo), key = pathRuleKey(target);
+// Follow host aliases only up to a sandbox root. Never let a link inside a
+// root redefine either the metadata base or an included subtree.
+function trashRule(parent: string, suffix: string, roots: string[]) {
+  for (const part of suffix.split(sep)) {
+    if (!part) continue;
+    const path = resolve(parent, part);
+    if (optionalStat(path)?.isSymbolicLink()) {
+      if (roots.some(root => within(pathRuleKey(parent), pathRuleKey(root)))) fail("denied_path");
+      parent = realpathSync(path);
+      if (!roots.some(root => within(root, parent))) fail("denied_path");
+    } else parent = path;
+  }
+  return parent;
+}
+
+function trashOriginalPath(target: string, trash: TrashPolicy, allowedRoots: string[]) {
+  const base = trashRule("/", trash.relativeTo, allowedRoots), key = pathRuleKey(target);
   if (!within(target, base) || target === base || rules(trash.excludePaths).some(rule => within(key, rule))) fail("denied_path");
-  // Resolve the trusted base once. A symlink below it must not redirect an include rule.
-  const roots = trash.includePaths.map(root => resolve(base, relative(trash.relativeTo, root)));
+  const roots = trash.includePaths.map(root => trashRule(base, relative(trash.relativeTo, root), allowedRoots));
   if (roots.some(root => pathRuleKey(root) === key) ||
       !roots.some(root => within(target, root) && isTrashPathAllowed(relative(root, target).split(sep).join("/"), trash))) fail("denied_path");
   return relative(base, target).split(sep).join("/");
@@ -208,7 +226,7 @@ export function sandboxedTrash(path: string, expectedVersion: string, policy: Sa
     if (!trash) fail("denied_path");
     if (typeof expectedVersion !== "string" || !/^[a-f0-9]{64}$/.test(expectedVersion)) fail("edit_conflict");
     const entry = sandbox.inspect(path, true), { stat } = entry;
-    const originalPath = trashOriginalPath(entry.path, trash);
+    const originalPath = trashOriginalPath(entry.path, trash, sandbox.roots);
     if (!stat) fail("not_found");
     file(stat);
     if (stat.size > trash.maxFileBytes) fail("size_limit");
@@ -220,7 +238,7 @@ export function sandboxedTrash(path: string, expectedVersion: string, policy: Sa
     try {
       return trashWithStore(trash, { path: entry.path, originalPath, stat, expectedVersion, verify, beforeUnlink() {
         lock.verify();
-        if (trashOriginalPath(entry.path, trash) !== originalPath) fail("edit_conflict");
+        if (trashOriginalPath(entry.path, trash, sandbox.roots) !== originalPath) fail("edit_conflict");
         const current = sandbox.inspect(entry.path, true);
         if (!current.parent || !entry.parent || !sameNode(entry.parent, current.parent)) fail("edit_conflict");
         verify(current.stat);
@@ -270,7 +288,7 @@ export function sandboxedEdit(path: string, edit: { oldText: string; newText: st
   const first = content.indexOf(oldText);
   if (!oldText || first < 0 || (!replaceAll && content.indexOf(oldText, first + 1) >= 0)) {
     const reason = !oldText || first < 0 ? "not_found" : "multiple_matches";
-    const candidates = editCandidates(redactSecretsPreserveLines(content), oldText,
+    const candidates = editCandidates(checkedRedaction(content, true), oldText,
       { reason, withLineNumbers: true, matchSource: content });
     throw new SandboxedFsError("edit_conflict", { reason, candidates });
   }

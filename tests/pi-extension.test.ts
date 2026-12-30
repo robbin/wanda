@@ -131,7 +131,7 @@ test("registered filesystem tools honor auto approval in isolated sessions witho
 });
 
 test("Pi enables trash only on an approved mount and requires a fresh delete decision even for ordinary paths", async () => {
-  const name = "mcp__wanda_fs__fs_trash", path = "notes/a.md", input = { path, expectedVersion: "a".repeat(64) };
+  const name = "mcp__wanda_fs__fs_trash", path = "notes/a%2Fb.md", input = { path, expectedVersion: "a".repeat(64) };
   const trash = { relativeTo: "/work", includePaths: ["/work"], dir: "/trash", lockPath: "/locks/trash" };
   const filesystem = { ...restricted.filesystem, trash };
   const policy = { ...restricted, filesystem };
@@ -155,6 +155,14 @@ test("Pi enables trash only on an approved mount and requires a fresh delete dec
   assert.equal(h.prompts.length, 2);
   for (const prompt of h.prompts) assert.deepEqual(prompt.options, ["allow_once", "deny"]);
   assert.deepEqual(payload(h), { toolName: name, summary: { path }, risk: { category: "destructive_delete", subreason: "delete_tool" } });
+  const dialog = decodePiDialog({ type: "extension_ui_request", id: "a", method: "select", ...h.prompts[0]! }, "s");
+  assert.ok(dialog?.kind === "permission");
+  assert.deepEqual(dialog.request.toolCall.rawInput, { path });
+  for (const path of [undefined, "", "[REDACTED]", "x".repeat(501), "bad\nname", "bad\u202ename", "token=HIDDEN", "bad\ud800"]) {
+    const title = APPROVAL_PREFIX + JSON.stringify({ toolName: name, summary: { path } });
+    assert.equal(decodePiDialog({ type: "extension_ui_request", id: "a", method: "select", title, options: ["allow_once", "deny"] }, "s"), undefined);
+    assert.equal((await h.call(name, { ...input, path }))?.block, true);
+  }
   await h.mode("plan"); assert.deepEqual(await h.call(name, input), planDenied);
   await h.mode("auto"); assert.equal(await h.call(name, input), undefined);
   assert.equal(h.prompts.length, 2);

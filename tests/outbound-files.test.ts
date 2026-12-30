@@ -51,6 +51,27 @@ test("file delivery intersects both root sets and blocks denied names, targets a
   assert.throws(() => prepareOutboundFile(safe, { ...h.options, filesystem: { ...filesystem, allowedRoots: [] } }), OutboundFileError);
 });
 
+test("send-file cannot access private recovery files or locks by requested name or canonical target", t => {
+  const h = files(t), safe = h.put("public/file");
+  const store = (name: string) => ({ dir: resolve(h.cwd, name), lockPath: h.put(name + ".lock"),
+    relativeTo: h.cwd, includePaths: [h.cwd] });
+  const filesystem = { enforceRoots: true, allowedRoots: [h.cwd], trash: store("trash"), preWriteSnapshot: store("snapshots") };
+  const manager = new SessionManager(new ClaudeCodeClient({ env: { HOME: h.root } }), new StateStore(h.stateFile), {
+    defaultCwd: h.cwd, allowedCwdRoots: [h.cwd], stateFile: h.stateFile, quietNoticeMs: 0, cancelTimeoutMs: 5000, capabilityPolicy: { filesystem } });
+  t.after(() => manager.dispose());
+  for (const { dir, lockPath } of [filesystem.trash, filesystem.preWriteSnapshot]) {
+    const content = h.put(resolve(dir, "id/content.bin")), meta = h.put(resolve(dir, "id/meta.json"));
+    symlinkSync(dir, dir + "-alias");
+    symlinkSync(lockPath, lockPath + "-alias");
+    symlinkSync(safe, resolve(dir, "out"));
+    for (const path of [content, meta, lockPath, lockPath + "-alias", resolve(dir + "-alias", "id/content.bin"), resolve(dir, "out")]) {
+      rejectsFile(() => prepareOutboundFile(path, { ...h.options, filesystem }), "blocked");
+      rejectsFile(() => manager.prepareOutboundFile("1", path, undefined, h.cwd), "blocked");
+    }
+  }
+  assert.equal(manager.prepareOutboundFile("1", safe, undefined, h.cwd).data.toString(), "file bytes");
+});
+
 function rejectsFile(operation: () => unknown, code: OutboundFileErrorCode) {
   assert.throws(operation, (error: unknown) => {
     assert.ok(error instanceof OutboundFileError); assert.equal(error.code, code);

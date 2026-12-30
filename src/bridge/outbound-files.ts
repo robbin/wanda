@@ -4,7 +4,7 @@ export { extractOutboundFiles, parseOutboundRequest, MAX_OUTBOUND_FILES_PER_TURN
 import { FilePolicyError, FileReadLimitError, readBoundedFile } from "../core/safe-fs.js";
 import { basename, extname, resolve } from "node:path";
 import type { CapabilityFilesystemPolicy } from "../policy/capability-policy.js";
-import { canonicalPath, expandPath, pathRuleKey, within } from "../core/paths.js";
+import { canonicalPath, expandPath, pathRuleKey, privateStorePaths, within } from "../core/paths.js";
 import { redact } from "../logger.js";
 import { isSensitivePath } from "../policy/sensitive-paths.js";
 export { isSensitivePath } from "../policy/sensitive-paths.js";
@@ -54,7 +54,9 @@ export function prepareOutboundFile(rawPath: string, options: {
   try {
     const path = rawPath === "~" || rawPath.startsWith("~/") ? expandPath(rawPath, options.home) : resolve(options.baseCwd, rawPath);
     const states = protectedStatePaths(options.stateFile);
-    const denied = options.filesystem?.deniedPaths?.flatMap(p => [pathRuleKey(resolve(p)), pathRuleKey(canonicalPath(p))]);
+    const policy = options.filesystem;
+    const denied = policy && [...(policy.deniedPaths ?? []), ...privateStorePaths(policy)]
+      .flatMap(p => [pathRuleKey(resolve(p)), pathRuleKey(canonicalPath(p))]);
     const { canonical, data } = readBoundedFile(path, MAX_OUTBOUND_FILE_BYTES, {
       allowedRoots: options.allowedRoots, additionalAllowedRoots: options.filesystem?.allowedRoots, isSensitivePath,
       isProtectedStatePath: p => isProtectedStatePath(p, states) || !!denied?.some(rule => within(pathRuleKey(p), rule)),

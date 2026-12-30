@@ -107,6 +107,39 @@ test("trash is opt-in and applies root, exclusion, path segment, sensitive and s
   assert.ok(remove(writeNote(h.notes, "excluded2/ok.md", "old")).trashed);
 });
 
+test("trash rules cannot redirect through links inside a root, even for a direct canonical request", t => {
+  const h = fixture(t), archive = resolve(h.cwd, "archive");
+  fs.renameSync(h.notes, archive);
+  fs.symlinkSync(archive, h.notes);
+  const target = writeNote(archive, "a.md", "old");
+  for (const relativeTo of [h.notes, h.cwd]) {
+    const trash = { ...h.policy.trash, relativeTo, includePaths: [h.notes] };
+    assert.throws(() => sandboxedTrash(target, version, { ...h.policy, trash }), /denied_path/);
+  }
+  const link = resolve(h.cwd, "nested");
+  fs.symlinkSync(h.cwd, link);
+  const redirected = resolve(link, "archive");
+  for (const relativeTo of [redirected, h.cwd]) {
+    const trash = { ...h.policy.trash, relativeTo, includePaths: relativeTo === h.cwd ? [redirected, archive] : [redirected] };
+    assert.throws(() => sandboxedTrash(target, version, { ...h.policy, trash }), /denied_path/);
+  }
+  assert.equal(fs.readFileSync(target, "utf8"), "old");
+  assert.deepEqual(h.names(), []);
+});
+
+test("trash accepts host aliases at and above the canonical sandbox root", t => {
+  const h = fixture(t), alias = resolve(h.root, "alias");
+  fs.symlinkSync(h.cwd, alias);
+  const trash = { ...h.policy.trash, relativeTo: alias, includePaths: [resolve(alias, "notes")] };
+  assert.throws(() => sandboxedTrash(h.target, version, { allowedRoots: [alias], trash }), /symlink/);
+  if (process.platform === "darwin") {
+    for (const root of ["/var", "/tmp"]) assert.throws(() => sandboxedRead(root, { allowedRoots: [root] }), /not_file/);
+  }
+  assert.ok(sandboxedTrash(h.target, version, { ...h.policy, trash }).trashed);
+  fs.writeFileSync(h.target, "old");
+  assert.ok(sandboxedTrash(h.target, version, { allowedRoots: [resolve(alias, "notes")], trash }).trashed);
+});
+
 test("version, lock contention, unsafe store names and directory permissions fail closed", t => {
   const h = fixture(t);
   for (const invalid of ["", version.toUpperCase(), hash("other")]) assert.throws(() => h.remove(invalid), /edit_conflict/);
@@ -174,7 +207,7 @@ for (const fault of ["write", "rename", "after rename", "store sync", "lock", "t
     t.mock.method(fs, "fsyncSync", (fd: number) => {
       const stat = fs.fstatSync(fd);
       if (fault === "write" && stat.isFile() && stat.size === 3) inject();
-      if (fault === "store sync" && stat.ino === fs.statSync(h.dir).ino) inject();
+      if (fault === "store sync" && !injected && stat.ino === fs.statSync(h.dir).ino) inject();
       fsyncSync(fd);
     });
     t.mock.method(fs, "renameSync", (from: string, to: string) => {
@@ -200,6 +233,46 @@ for (const fault of ["write", "rename", "after rename", "store sync", "lock", "t
     assert.equal(fs.readFileSync(h.target, "utf8"), fault === "target" ? "manual" : "old");
     assert.deepEqual(h.names(), []);
     assert.deepEqual(fs.readdirSync(h.lockDir), []);
+  });
+}
+
+for (const fault of ["after publish", "unlink", "purge sync"]) {
+  test(`interrupted rollback after ${fault} leaves only a sweepable purge orphan`, t => {
+    const h = fixture(t), { unlinkSync, renameSync, rmSync } = fs;
+    t.mock.method(fs, "renameSync", (from: string, to: string) => {
+      renameSync(from, to);
+      if (fault === "after publish" && from.endsWith("/entry")) throw new Error("published");
+    });
+    t.mock.method(fs, "unlinkSync", (path: string) => {
+      if (path === h.target) throw new Error("still intact");
+      unlinkSync(path);
+    });
+    if (fault === "purge sync") {
+      const { fsyncSync } = fs;
+      t.mock.method(fs, "fsyncSync", (fd: number) => {
+        if (h.names().some(name => name.startsWith(".purge-")) && fs.fstatSync(fd).ino === fs.statSync(h.dir).ino)
+          throw new Error("interrupted sync");
+        fsyncSync(fd);
+      });
+    }
+    t.mock.method(fs, "rmSync", (path: string, options: fs.RmOptions) => {
+      if (!path.includes("/.purge-")) return rmSync(path, options);
+      unlinkSync(resolve(path, "content.bin"));
+      throw new Error("interrupted cleanup");
+    });
+    assert.throws(() => h.remove(), /io_error/);
+    t.mock.restoreAll();
+    assert.equal(fs.readFileSync(h.target, "utf8"), "old");
+    assert.equal(h.names().length, 1);
+    const orphan = h.names()[0]!;
+    assert.match(orphan, /^\.purge-/);
+    assert.equal(fs.existsSync(resolve(h.dir, orphan, "content.bin")), fault === "purge sync");
+    assert.ok(h.remove().trashed);
+    assert.ok(h.names().includes(orphan));
+    fs.utimesSync(resolve(h.dir, orphan), 1, 1);
+    fs.writeFileSync(h.target, "old");
+    assert.ok(h.remove().trashed);
+    assert.deepEqual(h.names(), h.ids());
   });
 }
 
