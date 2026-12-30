@@ -76,6 +76,11 @@ export function normalizeTrashPolicy(input: SandboxedTrashPolicy): TrashPolicy {
   return Object.freeze(result);
 }
 
+function deniedSegment(name: string, policy: TrashPolicy) {
+  return policy.deniedSegmentNames?.includes(name) || policy.deniedSegmentPrefixes?.some(s => name.startsWith(s)) ||
+    policy.deniedSegmentSuffixes?.some(s => name.endsWith(s)) || policy.deniedSegmentSubstrings?.some(s => name.includes(s));
+}
+
 /** Check a POSIX suffix relative to an included root, never the root itself. */
 export function isTrashPathAllowed(relativePath: string, policy: TrashPolicy): boolean {
   if (!relativePath.isWellFormed() || unsafe.test(relativePath)) return false;
@@ -85,8 +90,9 @@ export function isTrashPathAllowed(relativePath: string, policy: TrashPolicy): b
     if (!part || part === "." || part === ".." || (policy.rejectDotNames && part.startsWith(".")) ||
         (policy.rejectDoubleDot && part.includes("..")) ||
         (policy.maxSegmentBytes !== undefined && encoder.encode(part).length > policy.maxSegmentBytes)) return false;
-    const name = fold(part);
-    return !policy.deniedSegmentNames?.includes(name) && !policy.deniedSegmentPrefixes?.some(s => name.startsWith(s)) &&
-      !policy.deniedSegmentSuffixes?.some(s => name.endsWith(s)) && !policy.deniedSegmentSubstrings?.some(s => name.includes(s));
+    // NFC can hide a raw match (e.g. .sqlite\u0301) that the restore host still rejects.
+    if (deniedSegment(part.toLowerCase(), policy)) return false;
+    const nfc = part.normalize("NFC");
+    return nfc === part || !deniedSegment(nfc.toLowerCase(), policy);
   });
 }

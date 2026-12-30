@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { hash } from "../src/core/canonical-hash.js";
 import { withFileLock } from "../src/core/file-lock.js";
-import type { SandboxedTrashPolicy } from "../src/core/trash-policy.js";
+import { isTrashPathAllowed, normalizeTrashPolicy, type SandboxedTrashPolicy } from "../src/core/trash-policy.js";
 import { sandboxedList, sandboxedRead, sandboxedTrash, sandboxedWrite } from "../src/policy/sandboxed-fs.js";
 import { workspaceFixture, writeNote } from "./fixture-helpers.js";
 
@@ -105,6 +105,24 @@ test("trash is opt-in and applies root, exclusion, path segment, sensitive and s
   assert.throws(() => remove(h.target), /hardlink/);
   assert.deepEqual(h.names(), []);
   assert.ok(remove(writeNote(h.notes, "excluded2/ok.md", "old")).trashed);
+});
+
+test("trash checks both raw and NFC segment names before moving files", t => {
+  const h = fixture(t, { deniedSegmentNames: ["café"], deniedSegmentPrefixes: ["private"],
+    deniedSegmentSuffixes: ["\u0301.tmp", ".baké"], deniedSegmentSubstrings: [".sqlite"] });
+  const trash = normalizeTrashPolicy(h.policy.trash);
+  for (const name of ["a.sqlite\u0301.md", "PRIVATE\u0301-data/note.md", "e\u0301.tmp", "a.bake\u0301", "cafe\u0301/note.md"]) {
+    assert.equal(isTrashPathAllowed(name, trash), false, name);
+    const path = writeNote(h.notes, name, "old");
+    assert.throws(() => sandboxedTrash(path, version, h.policy), /denied_path/, name);
+    assert.equal(fs.readFileSync(path, "utf8"), "old");
+  }
+  assert.deepEqual(h.names(), []);
+
+  // Keep canonical equivalents in separate directories on normalization-insensitive filesystems.
+  const allowed = "a.sqlité.md";
+  assert.ok(isTrashPathAllowed(allowed, trash));
+  assert.ok(sandboxedTrash(writeNote(h.notes, "other/" + allowed, "old"), version, h.policy).trashed);
 });
 
 test("trash rules cannot redirect through links inside a root, even for a direct canonical request", t => {
