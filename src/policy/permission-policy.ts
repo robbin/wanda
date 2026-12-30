@@ -2,6 +2,7 @@
 import { isPlainObject as isRecord } from "../core/values.js";
 import { DISCOVERY_TOOL_NAMES, SHELL_TOOL_NAMES, type CapabilityTool } from "./capability-policy.js";
 import { BRAIN_TOOLS, confirmInDefault, isBrainTool, type BrainToolName } from "./brain-tools.js";
+import { SANDBOXED_FS_MCP_SERVER_NAME } from "./sandboxed-fs-tools.js";
 import { isSensitivePath } from "./sensitive-paths.js";
 import { DYNAMIC, FAIL_CLOSED_CMD, parseShellSegments, unwrapCommand, type LexedSegment, type ParseBudget } from "./shell-lexer.js";
 
@@ -23,6 +24,7 @@ export interface ApprovalRiskReason {
   line?: number;
   operation?: string;
 }
+export const DELETE_TOOL_RISK: ApprovalRiskReason = Object.freeze({ category: "destructive_delete", subreason: "delete_tool" });
 export type ShellAssessment = { sensitive: false } | { sensitive: true; risk: ApprovalRiskReason };
 
 export const APPROVAL_MODES = ["default", "auto", "plan"] as const;
@@ -459,6 +461,8 @@ function classifyMcp(call: Record<string, unknown>): ToolPermissionClassificatio
   if (typeof identity === "string") return gate(identity, { category: "malformed_request",
     subreason: identity === "mismatched_mcp_args" ? "conflicting_input" : "other" });
   const { server, tool } = identity;
+  if (server.toLowerCase() === SANDBOXED_FS_MCP_SERVER_NAME && tool.toLowerCase() === "fs_trash")
+    return gate("delete_tool", DELETE_TOOL_RISK);
   if (server.toLowerCase() !== "wanda-brain") return ordinary("mcp_tool");
   if (server !== "wanda-brain") return gate("spoofed_brain_server");
   if (!isBrainTool(tool)) return gate("unknown_brain_tool", { category: "tool_approval", subreason: "unknown_tool" });
@@ -501,7 +505,10 @@ function acpTargets(call: Record<string, unknown>) {
 
 // Reuse ACP target extraction; prompts and file contents are not file targets.
 export function acpScheduleWrite(call: Record<string, unknown>, isSchedule: (path: string) => boolean) {
-  if (isRecord(call.rawInput) && call.rawInput.ServerName === "wanda-fs" &&
+  // This veto runs before unattended auto-approval. Trash is never an unattended operation.
+  if ([call.rawInput, call.args].some(value => isRecord(value) && lower(value.ServerName) === SANDBOXED_FS_MCP_SERVER_NAME &&
+      lower(value.ToolName) === "fs_trash")) return true;
+  if (isRecord(call.rawInput) && call.rawInput.ServerName === SANDBOXED_FS_MCP_SERVER_NAME &&
       ["fs_write", "fs_edit"].includes(String(call.rawInput.ToolName))) {
     const args = call.rawInput.Arguments;
     return !isRecord(args) || typeof args.path !== "string" || isSchedule(args.path);
@@ -556,7 +563,7 @@ export function classifyAcpPermissionToolCall(call: Record<string, unknown>): To
   const matches = (set: Set<string>) => set.has(name) || set.has(title);
   if (name === "call_mcp_tool" || title.startsWith("mcp tool ") || mcpShaped(call.rawInput) || mcpShaped(call.args))
     return classifyMcp(call);
-  if (kind === "delete" || matches(DELETE_TOOL_NAMES) || /\b(?:delete|remove)_file\b/.test(label)) return gate("delete_tool", { category: "destructive_delete", subreason: "delete_tool" });
+  if (kind === "delete" || matches(DELETE_TOOL_NAMES) || /\b(?:delete|remove)_file\b/.test(label)) return gate("delete_tool", DELETE_TOOL_RISK);
 
   const targets = acpTargets(call);
   if (targets === "malformed_args") return gate("malformed_input", { category: "malformed_request", subreason: "conflicting_input" });

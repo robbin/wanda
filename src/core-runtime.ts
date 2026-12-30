@@ -7,11 +7,12 @@ export { resolveRuntimeBotRouting, type LaunchContext, type RuntimeBotRouting } 
 export { expandPath, canonicalPath, within } from "./core/paths.js";
 export { acquireLock as acquireFileLock, withFileLock, LockError, type LockOptions } from "./core/file-lock.js";
 export { normalizeSnapshotPolicy, type PreWriteSnapshotPolicy, type SnapshotPolicy } from "./core/snapshot-policy.js";
-export { SandboxedFsError, sandboxedRead, sandboxedWrite, sandboxedEdit, sandboxedList, sandboxedSearch,
+export { normalizeTrashPolicy, isTrashPathAllowed, type SandboxedTrashPolicy, type TrashPolicy } from "./core/trash-policy.js";
+export { SandboxedFsError, sandboxedRead, sandboxedWrite, sandboxedEdit, sandboxedList, sandboxedSearch, sandboxedTrash,
   type SandboxedFsPolicy } from "./policy/sandboxed-fs.js";
-export { SANDBOXED_FS_MCP_SERVER_NAME, SANDBOXED_FS_TOOLS, isSandboxedFsTool,
+export { SANDBOXED_FS_MCP_SERVER_NAME, SANDBOXED_FS_TOOLS, isSandboxedFsTool, sandboxedFsToolEnabled,
   type SandboxedFsToolName } from "./policy/sandboxed-fs-tools.js";
-export { FS_READ_TOOL, FS_WRITE_TOOL, FS_EDIT_TOOL, FS_LIST_TOOL, FS_SEARCH_TOOL,
+export { FS_READ_TOOL, FS_WRITE_TOOL, FS_EDIT_TOOL, FS_LIST_TOOL, FS_SEARCH_TOOL, FS_TRASH_TOOL,
   SANDBOXED_FS_TOOL_SCHEMAS } from "./sandboxed-fs-tool-schemas.js";
 export { SandboxedFsMcpSession, runSandboxedFsMcp } from "./mcp/sandboxed-fs-server.js";
 export { buildSandboxedFsMcp } from "./backend/sandboxed-fs-mcp.js";

@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import fs, { existsSync, readFileSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
+import { hash } from "../src/core/canonical-hash.js";
 import { SandboxedFsMcpSession } from "../src/mcp/sandboxed-fs-server.js";
 import { sandboxedFsEnvironment } from "../src/mcp/sandboxed-fs-entry.js";
 import { buildSandboxedFsMcp } from "../src/backend/sandboxed-fs-mcp.js";
@@ -31,7 +32,11 @@ test("wanda-fs negotiates MCP and exposes five strict tools with enforced state 
   const path = "notes/a";
   assert.equal(invoke("fs_write", { path, content: "before" }).written, true);
   assert.equal(invoke("fs_edit", { path, oldText: "before", newText: "after" }).replacements, 1);
-  assert.equal(invoke("fs_read", { path }).content, "after");
+  assert.deepEqual(invoke("fs_read", { path }), { content: "after", version: hash("after") });
+  const bypass = request(call("fs_trash", { path, expectedVersion: hash("after") })).result;
+  assert.equal(bypass.isError, true);
+  assert.deepEqual(JSON.parse(bypass.content[0].text), { error: "denied_path" });
+  assert.deepEqual(invoke("fs_trash", {}), { error: "denied_path" });
   assert.deepEqual(invoke("fs_list", { path: "notes" }).entries, [{ path: "a", type: "file" }]);
   assert.equal(invoke("fs_search", { path: ".", query: "after" }).matches[0].path, path);
   for (const target of [".env", "state.json", "private/file", "../escape", "docs/blocked"]) {
@@ -53,10 +58,71 @@ test("wanda-fs masks full-file credentials before pagination and literal search 
   const invoke = (name: string, args: unknown) => JSON.parse(JSON.parse(JSON.stringify(session.handle(call(name, args)))).result.content[0].text);
   const hidden = "[credential hidden]";
   assert.equal(invoke("fs_read", { path }).content, ["before", hidden, hidden, hidden, "after"].join("\n"));
-  assert.equal(invoke("fs_read", { path, offset: 2, limit: 1 }).content, hidden);
+  assert.deepEqual(invoke("fs_read", { path, offset: 2, limit: 1 }), { content: hidden, version: hash(lines.join("\n")) });
+  assert.deepEqual(invoke("fs_edit", { path, oldText: "hidden-middle absent", newText: "x" }),
+    { error: "edit_conflict", reason: "not_found", candidates: [2, 3, 4].map(n => "L" + n + ": " + hidden) });
+  assert.deepEqual(invoke("fs_edit", { path, oldText: "PRIVATE KEY", newText: "x" }),
+    { error: "edit_conflict", reason: "multiple_matches", candidates: ["L2: " + hidden, "L4: " + hidden] });
   assert.deepEqual(invoke("fs_search", { path: ".", query: "middle" }).matches, []);
   assert.deepEqual(invoke("fs_search", { path: ".", query: "after" }).matches, [{ path, line: 5, text: "after" }]);
   assert.equal(invoke("fs_read", { path, redactSecrets: false }).error, "invalid_input");
+});
+
+test("opt-in trash validates the complete version, rejects extra arguments and forwards recovery receipts", t => {
+  const { cwd, root } = workspaceFixture(t), path = "note.md", target = writeNote(cwd, path, "one\ntwo");
+  const trash = { dir: resolve(root, "trash"), lockPath: resolve(root, "trash.lock"), relativeTo: cwd, includePaths: [cwd] };
+  const s = new SandboxedFsMcpSession({ allowedRoots: [cwd], trash });
+  s.handle(init); s.handle(ready);
+  const request = (wire: string) => JSON.parse(JSON.stringify(s.handle(wire))).result;
+  const tools = request(frame("tools/list", {}, 2)).tools;
+  assert.equal(tools.length, 6);
+  const tool = tools.at(-1);
+  assert.equal(tool.name, "fs_trash");
+  assert.equal(tool.annotations.readOnlyHint, false);
+  assert.deepEqual(tool.inputSchema.required, ["path", "expectedVersion"]);
+  assert.equal(tool.inputSchema.additionalProperties, false);
+  const invoke = (args: object, error = false) => {
+    const result = request(call("fs_trash", args));
+    assert.equal(!!result.isError, error);
+    return JSON.parse(result.content[0].text);
+  };
+  const read = JSON.parse(request(call("fs_read", { path, limit: 1 })).content[0].text);
+  assert.deepEqual(read, { content: "one", version: hash("one\ntwo") });
+  const valid = { path, expectedVersion: read.version };
+  for (const args of [{ path }, { ...valid, extra: true }, { ...valid, expectedVersion: "missing" },
+    { ...valid, expectedVersion: "A".repeat(64) }, { ...valid, expectedVersion: "0".repeat(63) }])
+    assert.deepEqual(invoke(args, true), { error: "invalid_input" });
+  assert.deepEqual(invoke({ path, expectedVersion: hash("one") }, true), { error: "edit_conflict" });
+  assert.equal(readFileSync(target, "utf8"), "one\ntwo");
+  const success = invoke(valid);
+  assert.deepEqual(success, { trashed: true, trashId: success.trashId, expiresAt: success.expiresAt, uncertain: false });
+  assert.ok(Number.isFinite(Date.parse(success.expiresAt)) && !existsSync(target));
+  assert.equal(readFileSync(resolve(trash.dir, success.trashId, "content.bin"), "utf8"), "one\ntwo");
+  writeNote(cwd, path, "one\ntwo");
+  const { unlinkSync } = fs;
+  t.mock.method(fs, "unlinkSync", (file: string) => {
+    unlinkSync(file);
+    if (file === target) throw new Error("uncertain");
+  });
+  const uncertain = invoke(valid);
+  assert.deepEqual(uncertain, { trashed: true, trashId: uncertain.trashId, expiresAt: uncertain.expiresAt, uncertain: true, stopRetry: true });
+  assert.notEqual(success.trashId, uncertain.trashId);
+  assert.equal(readFileSync(resolve(trash.dir, uncertain.trashId, "content.bin"), "utf8"), "one\ntwo");
+});
+
+test("wanda-fs reports concurrent edits without returning the new file contents", t => {
+  const { cwd } = workspaceFixture(t), path = writeNote(cwd, "shared", "before");
+  const s = new SandboxedFsMcpSession({ allowedRoots: [cwd] });
+  s.handle(init); s.handle(ready);
+  const { fsyncSync } = fs;
+  t.mock.method(fs, "fsyncSync", (fd: number) => {
+    fsyncSync(fd);
+    if (fs.fstatSync(fd).size === 5) fs.writeFileSync(path, "manual change");
+  });
+  const result = JSON.parse(JSON.stringify(s.handle(call("fs_edit", { path, oldText: "before", newText: "after" })))).result;
+  assert.equal(result.isError, true);
+  assert.deepEqual(JSON.parse(result.content[0].text), { error: "edit_conflict", reason: "concurrent_change" });
+  assert.equal(readFileSync(path, "utf8"), "manual change");
 });
 
 test("wanda-fs protects the configured state file through aliases on disk", t => {

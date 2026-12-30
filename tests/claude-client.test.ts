@@ -257,7 +257,7 @@ for (const mode of modes) test(`Claude permissions ${mode}`, async t => {
     ["mcp__wanda-brain__memory_write", {}], ["Write", { file_path: "file" }]] as const)
     assert.equal(classify(name, input, mode, h.cwd, h.brain), "deny");
 });
-const fsRead = "mcp__wanda-fs__fs_read", brainRead = "mcp__wanda-brain__memory_read";
+const fsTrash = "mcp__wanda-fs__fs_trash", fsRead = "mcp__wanda-fs__fs_read", brainRead = "mcp__wanda-brain__memory_read";
 const filesystem = { enforceRoots: true, allowedRoots: ["/work"] };
 const restricted = { disableShell: true, disableUntrustedExtensions: true, disableDynamicToolDiscovery: true,
   allowedTools: ["WebSearch"], allowedMcpServers: ["wanda-fs"], filesystem };
@@ -303,6 +303,44 @@ test("Claude checks schemas, server and tool lists before auto and never restore
   }
 });
 
+const trashPolicy = { ...restricted, filesystem: { ...filesystem,
+  trash: { dir: "/trash", lockPath: "/private/trash.lock", relativeTo: "/work", includePaths: ["/work"] } } };
+
+test("Claude enforces trash opt-in, one-time approvals and unattended denial through can_use_tool", async t => {
+  const input = { path: "notes/a.md", expectedVersion: "a".repeat(64) };
+  assert.equal(classify(fsTrash, input, "auto", "/work", undefined, undefined, restricted), "deny");
+  assert.equal(classify(fsTrash, input, "auto", "/work", undefined, undefined, { ...trashPolicy, allowedTools: [fsRead] }), "deny");
+  for (const mode of modes) assert.equal(classify(fsTrash, input, mode, "/work", undefined, undefined, trashPolicy, true), "deny");
+  for (const [enabled, mode, unattended] of [[false, "auto", false], [true, "default", false], [true, "auto", false],
+    [true, "plan", false], [true, "auto", true]] as const) {
+    const h = setup(t, "normal", { capabilityPolicy: enabled ? trashPolicy : restricted, approvalMode: mode });
+    const { sessionId } = await h.client.newSession(h.cwd, { ephemeral: unattended, approvedFull: unattended });
+    assert.equal(arg(h.launches[0]!, "--disallowedTools").split(",").includes(fsTrash), !enabled || mode === "plan");
+    let approvals = 0;
+    h.client.onPermissionRequest(req => {
+      assert.equal(req.toolCall.name, fsTrash);
+      assert.deepEqual(req.risk, { category: "destructive_delete", subreason: "delete_tool" });
+      assert.deepEqual(req.toolCall.rawInput, { path: input.path });
+      assert.deepEqual(req.options.map(o => o.kind), ["allow_once", "reject_once"]);
+      void h.client.respondPermission(req.rpcId, { outcome: "selected", optionId: ++approvals === 1 ? "allow" : "deny" });
+    });
+    await h.client.prompt(sessionId, "trash-gates").promise;
+    const granted = enabled && !unattended && mode !== "plan";
+    assert.equal(approvals, mode === "default" ? 2 : 0);
+    assert.deepEqual(h.replies().map(r => r.behavior), [granted ? "allow" : "deny", granted && mode === "auto" ? "allow" : "deny", "deny", "deny"]);
+    if (granted) assert.deepEqual(h.replies()[0].updatedInput, input);
+    await h.client.closeSession(sessionId);
+  }
+});
+
+test("Claude system/init rejects missing enabled trash and extra disabled trash", async t => {
+  for (const [scenario, capabilityPolicy] of [["missing-trash", trashPolicy], ["extra-trash", restricted]] as const) {
+    const h = setup(t, scenario, { capabilityPolicy });
+    const { sessionId } = await h.client.newSession(h.cwd);
+    await assert.rejects(h.client.prompt(sessionId, "ok").promise);
+  }
+});
+
 test("Claude preserves the same restricted surface through compact, resume and both plan restarts", async t => {
   const policy = structuredClone(restricted);
   const h = setup(t, "normal", { capabilityPolicy: policy, approvalMode: "auto" });
@@ -315,7 +353,7 @@ test("Claude preserves the same restricted surface through compact, resume and b
     assert.equal(arg(args, "--setting-sources"), "");
     assert.equal(arg(args, "--permission-mode"), plan ? "plan" : "default");
     assert.equal(arg(args, "--tools"), plan ? "" : "WebSearch");
-    assert.deepEqual(arg(args, "--disallowedTools").split(","), [...deniedNative, ...(plan ? ["mcp__wanda-fs__fs_write", "mcp__wanda-fs__fs_edit"] : [])]);
+    assert.deepEqual(arg(args, "--disallowedTools").split(","), [...deniedNative, ...(plan ? ["mcp__wanda-fs__fs_write", "mcp__wanda-fs__fs_edit"] : []), fsTrash]);
     const servers = mounted(args);
     assert.deepEqual(Object.keys(servers), ["wanda-fs"]);
     const fs = servers["wanda-fs"];
@@ -363,7 +401,7 @@ test("Claude supports filesystem-only state protection, disabled MCP and a shell
   assert.deepEqual(Object.keys(mounted(args)), ["wanda-fs"]);
   assert.equal(mounted(args)["wanda-fs"].env.STATE_FILE, stateFile);
   assert.equal(arg(args, "--tools"), "Bash,WebFetch,WebSearch,AskUserQuestion");
-  assert.equal(arg(args, "--disallowedTools"), "Read,Glob,Grep,Edit,Write,NotebookEdit");
+  assert.equal(arg(args, "--disallowedTools"), "Read,Glob,Grep,Edit,Write,NotebookEdit," + fsTrash);
   await fs.client.prompt(sessionId, "ok").promise;
   const none = setup(t, "normal", { capabilityPolicy: { filesystem, allowedMcpServers: [], allowedTools: ["Read"] } });
   const opened = await none.client.newSession(none.cwd);

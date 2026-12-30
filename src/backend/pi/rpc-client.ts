@@ -348,9 +348,11 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       const digest = createHash("sha256").update(serializeCapabilityPolicy(policy)!).digest("hex");
       if (report.digest !== digest || report.mode !== p.approvalMode || report.tools.some(name => !piToolAllowed(policy, name, p.servers)))
         throw new Error();
-      if (p.servers?.includes(SANDBOXED_FS_MCP_SERVER_NAME)) for (const tool of Object.keys(SANDBOXED_FS_TOOLS)) {
+      const mounted = p.servers?.includes(SANDBOXED_FS_MCP_SERVER_NAME);
+      for (const tool of Object.keys(SANDBOXED_FS_TOOLS)) {
         const name = "mcp__wanda_fs__" + tool;
-        if (piToolAllowed(policy, name, p.servers) && !report.tools.includes(name)) throw new Error();
+        const expected = !!mounted && piToolAllowed(policy, name, p.servers);
+        if (report.tools.includes(name) !== expected) throw new Error();
       }
     } catch {
       this.fail(p, "pi_capability_policy_mismatch");

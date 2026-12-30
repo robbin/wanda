@@ -41,6 +41,12 @@ test("private recovery copy contains exact bytes and seven-field metadata; stora
   for (const [name, data, mimeType] of [
     ["中文.md", Buffer.from("\ufeff一\r\n二"), "text/markdown"], ["empty.txt", Buffer.alloc(0), "text/plain"],
     ["image.bin", Buffer.from([0, 0xff, 1]), "application/octet-stream"],
+    ["data.json", Buffer.from("{}"), "application/json"], ["text.yml", Buffer.from("a: b"), "application/yaml"],
+    ["text.yaml", Buffer.from("a: b"), "application/yaml"], ["data.csv", Buffer.from("a,b"), "text/csv"],
+    ["doc.pdf", Buffer.from("%PDF"), "application/pdf"], ["photo.JPG", Buffer.alloc(1), "image/jpeg"],
+    ["photo.jpeg", Buffer.alloc(1), "image/jpeg"], ["image.png", Buffer.alloc(1), "image/png"],
+    ["image.gif", Buffer.alloc(1), "image/gif"], ["image.webp", Buffer.alloc(1), "image/webp"],
+    ["image.svg", Buffer.alloc(1), "image/svg+xml"], ["image.avif", Buffer.alloc(1), "image/avif"],
   ] as const) {
     const path = writeNote(h.notes, name, data);
     const { version } = sandboxedRead(path, h.policy, { rejectBinary: false, limit: 1, redactSecrets: true });
@@ -63,7 +69,7 @@ test("private recovery copy contains exact bytes and seven-field metadata; stora
   }
   assert.deepEqual(sandboxedList(".", h.policy), [{ path: "notes", type: "directory" }]);
   for (const path of [h.lockPath, resolve(h.dir, "other")]) assert.throws(() => sandboxedWrite(path, "x", h.policy), /denied_path/);
-  assert.equal(h.names().length, 3);
+  assert.deepEqual(h.names(), h.ids());
 });
 
 test("trash is opt-in and applies root, exclusion, path segment, sensitive and state rules before mutation", t => {

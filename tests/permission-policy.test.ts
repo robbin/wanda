@@ -6,12 +6,29 @@ import { cardMessageId, mockTelegram } from "./telegram-helpers.js";
 import { loadConfig, loadCoreRuntimeConfig, WANDA_CONFIG_KEYS } from "../src/config.js";
 import { sanitizeChildEnv } from "../src/backend/child-environment.js";
 import {
-  classifyAcpPermissionToolCall, APPROVAL_MODES, migrateApprovalMode,
+  acpScheduleWrite, classifyAcpPermissionToolCall, APPROVAL_MODES, migrateApprovalMode,
   isSensitiveCommand,
   isSensitiveReadPath,
   isSensitiveWritePath,
 } from "../src/policy/permission-policy.js";
 import type { PendingApproval } from "../src/bridge/session/manager.js";
+
+test("ACP never treats controlled trash as ordinary external MCP or unattended work", () => {
+  const rawInput = { ServerName: "wanda-fs", ToolName: "fs_trash", Arguments: { path: "note.md", expectedVersion: "a".repeat(64) } };
+  const call = { name: "call_mcp_tool", rawInput };
+  assert.deepEqual(classifyAcpPermissionToolCall(call), { sensitive: true, allowInDefault: false, allowInPlan: false,
+    reason: "delete_tool", risk: { category: "destructive_delete", subreason: "delete_tool" } });
+  const schedule = (path: string) => path === "schedules.json";
+  assert.ok(acpScheduleWrite(call, schedule));
+  assert.ok(acpScheduleWrite({ args: rawInput }, schedule));
+  for (const ToolName of ["fs_write", "fs_edit"]) {
+    assert.equal(acpScheduleWrite({ rawInput: { ...rawInput, ToolName } }, schedule), false);
+    assert.ok(acpScheduleWrite({ rawInput: { ...rawInput, ToolName, Arguments: { path: "schedules.json" } } }, schedule));
+  }
+  const other = { ...call, rawInput: { ...rawInput, ServerName: "external" } };
+  assert.ok(classifyAcpPermissionToolCall(other).allowInDefault);
+  assert.equal(acpScheduleWrite(other, schedule), false);
+});
 
 test("external ACP execution needs approval, unlike legacy probes and literal arguments", () => {
   for (const command of [

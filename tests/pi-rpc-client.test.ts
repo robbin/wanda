@@ -205,6 +205,25 @@ test("Pi rejects missing or mismatched verification, forbidden tools and failed 
   assert.equal(h.launches.length, 0);
 });
 
+test("Pi rejects both missing enabled trash and unexpectedly exposed disabled trash at handshake", async t => {
+  for (const enabled of [false, true]) for (const reported of [false, true]) {
+    const root = temp(t), base = restricted(root);
+    const trash = { dir: resolve(root, ".trash"), relativeTo: root, lockPath: resolve(root, "trash.lock"), includePaths: [root] };
+    const capabilityPolicy = { ...base, filesystem: { ...base.filesystem, ...(enabled ? { trash } : {}) } };
+    const h = piSetup(t, { capabilityPolicy, env: { PI_FIXTURE_MODE: reported ? "exposed:mcp__wanda_fs__fs_trash" : "normal" } }, root);
+    const opening = h.client.newSession(h.cwd);
+    if (enabled === reported) {
+      const { sessionId } = await opening;
+      await h.client.closeSession(sessionId);
+    } else {
+      await assert.rejects(opening, /pi_capability_policy_mismatch/);
+      assert.equal(h.stops.length, 1);
+    }
+    const mounted = JSON.parse(h.launches[0]!.env.WANDA_PI_SANDBOXED_FS_MCP!);
+    assert.equal(!!JSON.parse(mounted.env.WANDA_FS_POLICY).trash, enabled);
+  }
+});
+
 test("live Pi policy drift during mode changes or compact tears down the affected process", async t => {
   for (const change of ["mode", "compact"]) {
     const h = piSetup(t, { capabilityPolicy: { disableShell: true }, env: { PI_FIXTURE_MODE: "drift" } });

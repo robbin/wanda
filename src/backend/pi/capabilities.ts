@@ -1,7 +1,7 @@
 // Shared by the RPC launcher and the directly loaded extension.
 import { capabilityDenial, mcpServerAllowed, type CapabilityPolicy, type CapabilityTool, type NormalizedCapabilityPolicy } from "../../policy/capability-policy.js";
 import { isBrainTool } from "../../policy/brain-tools.js";
-import { isSandboxedFsTool, SANDBOXED_FS_MCP_SERVER_NAME } from "../../policy/sandboxed-fs-tools.js";
+import { isSandboxedFsTool, sandboxedFsToolEnabled, SANDBOXED_FS_MCP_SERVER_NAME } from "../../policy/sandboxed-fs-tools.js";
 
 export const PI_TOOL_NAME = /^[\w.:-]{1,128}$/;
 export const INTERNAL_POLICY_COMMAND = "wanda-internal-policy";
@@ -18,7 +18,7 @@ function directPrefix(server: string) {
   return `mcp__${server.replaceAll("-", "_")}__`;
 }
 
-export function piCapabilityTool(name: string, servers?: readonly string[]): CapabilityTool | undefined {
+export function piCapabilityTool(name: string, servers?: readonly string[], filesystem?: CapabilityPolicy["filesystem"]): CapabilityTool | undefined {
   if (!PI_TOOL_NAME.test(name)) return;
   const lower = name.toLowerCase();
   if (lower.startsWith("mcp__")) {
@@ -28,7 +28,8 @@ export function piCapabilityTool(name: string, servers?: readonly string[]): Cap
     const matches = servers?.filter(candidate => candidate.replaceAll("-", "_") === server);
     if (matches && matches.length !== 1) return;
     if (server === "wanda_brain" && isBrainTool(tool)) return { name, mcpServer: "wanda-brain" };
-    if (server === "wanda_fs" && isSandboxedFsTool(tool)) return { name, mcpServer: SANDBOXED_FS_MCP_SERVER_NAME };
+    if (server === "wanda_fs" && isSandboxedFsTool(tool) && sandboxedFsToolEnabled(tool, filesystem))
+      return { name, mcpServer: SANDBOXED_FS_MCP_SERVER_NAME };
     if (/^wanda[-_](brain|fs)$/i.test(server)) return;
     return matches ? { name, mcpServer: matches[0] } : { name, mcpServer: server, untrustedExtension: true };
   }
@@ -38,7 +39,7 @@ export function piCapabilityTool(name: string, servers?: readonly string[]): Cap
 }
 
 export function piToolAllowed(policy: NormalizedCapabilityPolicy | undefined, name: string, servers?: readonly string[]) {
-  const tool = piCapabilityTool(name, servers);
+  const tool = piCapabilityTool(name, servers, policy?.filesystem);
   return !!tool && !capabilityDenial(policy, tool);
 }
 

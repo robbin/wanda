@@ -3,14 +3,14 @@
 import { isPlainObject as isRecord } from "../../core/values.js";
 import { capabilityDenial, mcpServerAllowed, deserializeCapabilityPolicy, serializeCapabilityPolicy,
   type NormalizedCapabilityPolicy } from "../../policy/capability-policy.js";
-import { SANDBOXED_FS_MCP_SERVER_NAME, SANDBOXED_FS_TOOLS } from "../../policy/sandboxed-fs-tools.js";
+import { SANDBOXED_FS_MCP_SERVER_NAME, SANDBOXED_FS_TOOLS, sandboxedFsToolEnabled, type SandboxedFsToolName } from "../../policy/sandboxed-fs-tools.js";
 import { INTERNAL_POLICY_COMMAND, PI_TOOL_NAME, POLICY_REPORT, piCapabilityTool,
   piMcpServerAllowed, piToolAllowed, requiresPiProfileIsolation } from "./capabilities.js";
 import { approvedPiMcpServers, stdioConfig, type PiMcpServerConfig, type StdioConfig } from "./mcp.js";
 export { PI_TOOL_NAME } from "./capabilities.js";
 import { allowInIsolated, confirmInDefault, cronMount, isCronTool, BRAIN_TOOLS, brainToolEnabled, type BrainToolName } from "../../policy/brain-tools.js";
 import {
-  APPROVAL_MODES, type ApprovalMode, isApprovalMode, migrateApprovalMode,
+  APPROVAL_MODES, DELETE_TOOL_RISK, type ApprovalMode, isApprovalMode, migrateApprovalMode,
   targetsSchedule, assessShellCommand, type ApprovalRiskReason, pathRisk, isSensitiveFsWritePath, isSensitiveReadPath, isSensitiveWritePath,
 } from "../../policy/permission-policy.js";
 
@@ -93,7 +93,7 @@ function stringValues(value: unknown): string[] | undefined {
 function extensionRisk(toolName: string, input: unknown): ApprovalRiskReason | undefined {
   const malformed: ApprovalRiskReason = { category: "malformed_request" };
   if (/(?:^|_)(?:delete|remove|unlink)(?:_|$)/i.test(toolName))
-    return { category: "destructive_delete", subreason: "delete_tool" };
+    return DELETE_TOOL_RISK;
   if (RESERVED_TOOLS.has(toolName.toLowerCase()) || /^(?:mcp__|knowledge_)/i.test(toolName))
     return { category: "tool_approval", subreason: "unknown_tool" };
   if (input === undefined) return;
@@ -277,7 +277,9 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
   if (config) servers?.push("wanda-brain");
   if (fs) servers?.push(SANDBOXED_FS_MCP_SERVER_NAME);
   const fsTools = new Map<string, boolean>();
-  if (fs) for (const [name, metadata] of Object.entries(SANDBOXED_FS_TOOLS)) fsTools.set("mcp__wanda_fs__" + name, metadata.readOnly);
+  if (fs) for (const name of Object.keys(SANDBOXED_FS_TOOLS) as SandboxedFsToolName[]) {
+    if (sandboxedFsToolEnabled(name, policy?.filesystem)) fsTools.set("mcp__wanda_fs__" + name, SANDBOXED_FS_TOOLS[name].readOnly);
+  }
   const brainReadTools = new Set<string>();
   const brainWriteTools = new Set<string>();
   if (config) {
@@ -327,13 +329,15 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
     const { toolName, input } = event;
     if (typeof toolName !== "string" || !PI_TOOL_NAME.test(toolName)) return { block: true, reason: "Invalid tool name." };
     if (locked) return { block: true, reason: "Invalid capability policy." };
-    if (policy || servers) {
-      const tool = piCapabilityTool(toolName, servers);
+    const trash = toolName === "mcp__wanda_fs__fs_trash";
+    if (policy || servers || trash) {
+      const tool = piCapabilityTool(toolName, servers, policy?.filesystem);
       if (!tool || capabilityDenial(policy, tool) ||
           tool.mcpServer === "wanda-brain" && !brainReadTools.has(toolName) && !brainWriteTools.has(toolName) ||
           tool.mcpServer === SANDBOXED_FS_MCP_SERVER_NAME && !fsTools.has(toolName))
         return { block: true, reason: "Blocked by capability policy." };
     }
+    if (trash && isolated) return { block: true, reason: "Denied in unattended isolated task." };
     const cron = piCronTool(toolName);
     const target = () => ownString(input, "path") ?? ownString(input, "file_path");
     if (cron && (!brainReadTools.has(toolName) && !brainWriteTools.has(toolName) || isolated && !allowInIsolated(cron)))
@@ -355,7 +359,8 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
     if (mode === "plan") return { block: true, reason: "Blocked in plan mode (read-only)." };
     // A gated write must never be reconsidered as an ordinary extension or external MCP.
     if (!read) try {
-      if (fsTools.has(toolName)) {
+      if (trash) risk = DELETE_TOOL_RISK;
+      else if (fsTools.has(toolName)) {
         const path = ownString(input, "path"), cwd = fs?.env?.DEFAULT_CWD;
         if (!isSensitiveFsWritePath(path, cwd)) return;
         risk = pathRisk(path, cwd);

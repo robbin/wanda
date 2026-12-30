@@ -505,6 +505,22 @@ test("SessionManager forwards custom channel, channelInstructions, and CORE_UPLO
   }
 });
 
+test("headless callers opt into recoverable trash without enabling it by default", t => {
+  const root = temp(t), path = resolve(root, "note.md");
+  const input: core.SandboxedTrashPolicy = { dir: resolve(root, ".trash"), lockPath: resolve(root, "trash.lock"),
+    relativeTo: root, includePaths: [root] };
+  const trash: core.TrashPolicy = core.normalizeTrashPolicy(input);
+  assert.ok(core.isTrashPathAllowed("note.md", trash));
+  for (const { name } of core.SANDBOXED_FS_TOOL_SCHEMAS) {
+    assert.equal(core.sandboxedFsToolEnabled(name), name !== "fs_trash");
+    assert.equal(core.sandboxedFsToolEnabled(name, { trash }), true);
+  }
+  const policy = { allowedRoots: [root], trash };
+  core.sandboxedWrite(path, "hello", policy);
+  const receipt = core.sandboxedTrash(path, core.sandboxedRead(path, policy).version, policy);
+  assert.ok(receipt.trashed && !receipt.uncertain && !existsSync(path));
+});
+
 test("core-runtime exports expected headless runtime surface", () => {
   for (const name of [
     "loadCoreRuntimeConfig", "normalizeLaunchEnv", "resolveRuntimeBotRouting",
@@ -513,7 +529,8 @@ test("core-runtime exports expected headless runtime surface", () => {
     "requiredSecurityCapabilities", "serializeCapabilityPolicy", "deserializeCapabilityPolicy", "capabilityDenial", "mcpServerAllowed",
     "sandboxedRead", "sandboxedWrite", "sandboxedEdit", "sandboxedList", "sandboxedSearch", "SandboxedFsError",
     "SANDBOXED_FS_MCP_SERVER_NAME", "SANDBOXED_FS_TOOLS", "isSandboxedFsTool", "SANDBOXED_FS_TOOL_SCHEMAS",
-    "FS_READ_TOOL", "FS_WRITE_TOOL", "FS_EDIT_TOOL", "FS_LIST_TOOL", "FS_SEARCH_TOOL",
+    "FS_READ_TOOL", "FS_WRITE_TOOL", "FS_EDIT_TOOL", "FS_LIST_TOOL", "FS_SEARCH_TOOL", "FS_TRASH_TOOL",
+    "sandboxedTrash", "normalizeTrashPolicy", "isTrashPathAllowed", "sandboxedFsToolEnabled",
     "SandboxedFsMcpSession", "runSandboxedFsMcp", "buildSandboxedFsMcp", "securityBaselineInstructions", "redactStreamingSecrets",
     "runGuardedRuntime", "RestartGuard", "RESTART_WINDOW_MS",
     "acquireInstanceLock", "instanceLockPath", "InstanceLockError",

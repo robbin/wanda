@@ -5,14 +5,14 @@ import { protectedStatePaths } from "../../policy/state-paths.js";
 import { redact } from "../../logger.js";
 import { BRAIN_TOOL_SCHEMAS } from "../../brain-tool-schemas.js";
 import { SANDBOXED_FS_TOOL_SCHEMAS } from "../../sandboxed-fs-tool-schemas.js";
-import { SANDBOXED_FS_MCP_SERVER_NAME } from "../../policy/sandboxed-fs-tools.js";
+import { isSandboxedFsTool, sandboxedFsToolEnabled, SANDBOXED_FS_MCP_SERVER_NAME } from "../../policy/sandboxed-fs-tools.js";
 import { capabilityDenial, mcpServerAllowed, type CapabilityPolicy } from "../../policy/capability-policy.js";
 import { cronInput } from "../../cron-tool-input.js";
 import { confirmInDefault, brainToolEnabled, isBrainTool } from "../../policy/brain-tools.js";
 import { scheduleTarget, assessPath, assessSensitiveShell } from "../approval-safety.js";
 import type { BrainMcpOptions } from "../brain-mcp.js";
 import { within } from "../../core/paths.js";
-import { targetsSchedule, isSensitiveFsWritePath, pathRisk, type ApprovalRiskReason, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
+import { DELETE_TOOL_RISK, targetsSchedule, isSensitiveFsWritePath, pathRisk, type ApprovalRiskReason, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
 import type { ElicitationRequest, ElicitationResult } from "../types.js";
 
 export const nativeMode = (mode: Mode) => mode === "plan" ? "plan" : "default";
@@ -31,7 +31,9 @@ export function serverEnabled(server: string, brain?: BrainMcpOptions, policy?: 
   return server === SANDBOXED_FS_MCP_SERVER_NAME ? !!policy?.filesystem : server === "wanda-brain" && !!brain && brain.mcpEnabled !== false;
 }
 function mcpDenied({ name, server, tool }: typeof mcpTools[number], mode: Mode, policy?: CapabilityPolicy) {
-  return mode === "plan" && !tool.annotations.readOnlyHint || capabilityDenial(policy, { name, mcpServer: server });
+  return mode === "plan" && !tool.annotations.readOnlyHint ||
+    isSandboxedFsTool(tool.name) && !sandboxedFsToolEnabled(tool.name, policy?.filesystem) ||
+    capabilityDenial(policy, { name, mcpServer: server });
 }
 export function allowedNativeTools(mode: Mode, policy?: CapabilityPolicy) {
   return (mode === "plan" ? readTools : tools).filter(name => !capabilityDenial(policy, { name }));
@@ -82,6 +84,10 @@ export function classify(name: string, input: Input, mode: Mode, cwd: string, br
   input = checked.data as Input;
   const title = `Claude: ${name}`;
   const entry = mcp.get(name);
+  if (entry?.tool.name === "fs_trash") {
+    if (unattended) return "deny";
+    return mode === "auto" ? "allow" : { title, risk: DELETE_TOOL_RISK, rawInput: { path: redact(input.path as string) } };
+  }
   if (entry && confirmInDefault(entry.tool.name)) {
     if (unattended || !cronInput(entry.tool.name, input)) return "deny";
     return mode === "auto" ? "allow" : { title, risk: { category: "tool_approval" }, rawInput: input };

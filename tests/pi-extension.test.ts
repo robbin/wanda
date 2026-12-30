@@ -130,6 +130,58 @@ test("registered filesystem tools honor auto approval in isolated sessions witho
   }
 });
 
+test("Pi enables trash only on an approved mount and requires a fresh delete decision even for ordinary paths", async () => {
+  const name = "mcp__wanda_fs__fs_trash", path = "notes/a.md", input = { path, expectedVersion: "a".repeat(64) };
+  const trash = { relativeTo: "/work", includePaths: ["/work"], dir: "/trash", lockPath: "/locks/trash" };
+  const filesystem = { ...restricted.filesystem, trash };
+  const policy = { ...restricted, filesystem };
+  const env = { WANDA_PI_CAPABILITY_POLICY: serializeCapabilityPolicy(policy),
+    WANDA_PI_SANDBOXED_FS_MCP: JSON.stringify({ command: "node", env: { WANDA_FS_POLICY: JSON.stringify(filesystem) } }) };
+  for (const disabled of [{}, guardedEnv, { ...env, WANDA_PI_CAPABILITY_POLICY: serializeCapabilityPolicy({
+    ...policy, allowedTools: ["mcp__wanda_fs__fs_read"] }) }]) {
+    const h = harness(disabled);
+    for (const mode of APPROVAL_MODES) {
+      await h.mode(mode);
+      assert.equal((await h.call(name, input))?.block, true);
+    }
+    assert.equal(h.prompts.length, 0);
+  }
+  const h = harness(env);
+  h.choose("allow_once");
+  assert.equal(await h.call(name, input), undefined);
+  h.choose("deny");
+  assert.deepEqual(await h.call(name, input), denied);
+  assert.deepEqual(await h.call(name, input, false), denied);
+  assert.equal(h.prompts.length, 2);
+  for (const prompt of h.prompts) assert.deepEqual(prompt.options, ["allow_once", "deny"]);
+  assert.deepEqual(payload(h), { toolName: name, summary: { path }, risk: { category: "destructive_delete", subreason: "delete_tool" } });
+  await h.mode("plan"); assert.deepEqual(await h.call(name, input), planDenied);
+  await h.mode("auto"); assert.equal(await h.call(name, input), undefined);
+  assert.equal(h.prompts.length, 2);
+  const isolated = harness({ ...env, WANDA_PI_ISOLATED: "1" });
+  for (const mode of APPROVAL_MODES) {
+    await isolated.mode(mode);
+    assert.deepEqual(await isolated.call(name, input), isolatedDenied);
+  }
+  assert.equal(isolated.prompts.length, 0);
+});
+
+test("Pi verification waits for exactly the enabled filesystem inventory", async () => {
+  for (const enabled of [false, true]) {
+    const trash = { relativeTo: "/work", includePaths: ["/work"], dir: "/trash", lockPath: "/locks/trash" };
+    const filesystem = { ...restricted.filesystem, ...(enabled ? { trash } : {}) };
+    const policy = serializeCapabilityPolicy({ filesystem })!;
+    const tools = ["read", "write", "edit", "list", "search", ...(enabled ? ["trash"] : [])].map(name => "mcp__wanda_fs__fs_" + name);
+    const h = harness({ WANDA_PI_BRAIN_MCP: undefined, WANDA_PI_CAPABILITY_POLICY: policy,
+      WANDA_PI_SANDBOXED_FS_MCP: JSON.stringify({ command: "node", env: { WANDA_FS_POLICY: JSON.stringify(filesystem) } }) }, tools);
+    const reports: string[] = [];
+    await h.commands.get(INTERNAL_POLICY_COMMAND)!.handler("", { ui: { notify: message => reports.push(message) } });
+    assert.deepEqual(reports, [POLICY_REPORT + JSON.stringify({
+      digest: createHash("sha256").update(policy).digest("hex"), mode: "default", tools,
+    })]);
+  }
+});
+
 test("Pi and Claude require one-time approval for sensitive controlled writes in default only", async () => {
   const h = harness(guardedEnv);
   for (const tool of ["fs_write", "fs_edit"]) {

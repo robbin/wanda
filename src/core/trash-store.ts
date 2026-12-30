@@ -69,6 +69,16 @@ function mimeType(path: string) {
   switch (extname(path).toLowerCase()) {
     case ".md": case ".markdown": return "text/markdown";
     case ".txt": return "text/plain";
+    case ".json": return "application/json";
+    case ".yaml": case ".yml": return "application/yaml";
+    case ".csv": return "text/csv";
+    case ".pdf": return "application/pdf";
+    case ".jpg": case ".jpeg": return "image/jpeg";
+    case ".png": return "image/png";
+    case ".gif": return "image/gif";
+    case ".webp": return "image/webp";
+    case ".svg": return "image/svg+xml";
+    case ".avif": return "image/avif";
     default: return "application/octet-stream";
   }
 }

@@ -5,7 +5,8 @@ import { protectedStatePaths } from "../../policy/state-paths.js";
 import { redact } from "../../logger.js";
 import type { BrainMcpOptions } from "../brain-mcp.js";
 import { capabilityDenial, type CapabilityPolicy } from "../../policy/capability-policy.js";
-import { targetsSchedule, mcpCapabilityTool, type ApprovalRiskReason, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
+import { SANDBOXED_FS_MCP_SERVER_NAME } from "../../policy/sandboxed-fs-tools.js";
+import { DELETE_TOOL_RISK, targetsSchedule, mcpCapabilityTool, type ApprovalRiskReason, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
 import { scheduleTarget, assessPath, assessSensitiveShell } from "../approval-safety.js";
 import { isPlainObject as object } from "../../core/values.js";
 import { validId, type Fields } from "./transport.js";
@@ -133,7 +134,14 @@ export function classify(method: string, p: Fields, patches: PatchIndex, cwd: st
       }
       return cronInput(tool, meta.tool_params ?? {}) ? "allow" : "deny";
     }
-    if (unattended && name === "wanda-fs" && (tool === "fs_edit" || tool === "fs_write") &&
+    if (name.toLowerCase() === SANDBOXED_FS_MCP_SERVER_NAME && tool.toLowerCase() === "fs_trash") {
+      if (name !== SANDBOXED_FS_MCP_SERVER_NAME || tool !== "fs_trash" || mode === "plan" || unattended) return "deny";
+      const path = meta.tool_params?.path;
+      if (!pathSchema(path)) return "deny";
+      return mode === "auto" ? "allow" : { name: `mcp__${name}__${tool}`, title: `MCP: ${name}.${tool}`,
+        risk: DELETE_TOOL_RISK, rawInput: { path: redact(path) } };
+    }
+    if (unattended && name === SANDBOXED_FS_MCP_SERVER_NAME && (tool === "fs_edit" || tool === "fs_write") &&
         (!object(meta.tool_params) || !pathSchema(meta.tool_params.path) || scheduleTarget(meta.tool_params.path, cwd))) return "deny";
     if (mode === "auto" || name !== "wanda-brain" && mode === "default") return "allow";
     if (name === "wanda-brain" && brain && isBrainTool(tool) && brainToolEnabled(tool, brain) &&
@@ -175,7 +183,7 @@ export function classify(method: string, p: Fields, patches: PatchIndex, cwd: st
     risk: { category: "unverified_target", subreason: "evicted_patch" }, rawInput: {} };
   const { paths, hasDelete } = taken;
   const sensitive = new Set<string>();
-  let risk: ApprovalRiskReason | undefined = hasDelete ? { category: "destructive_delete", subreason: "delete_tool" } : undefined;
+  let risk: ApprovalRiskReason | undefined = hasDelete ? DELETE_TOOL_RISK : undefined;
   for (const path of paths) {
     const hit = assessPath(path, cwd, "write", states, brain);
     if (hit) { sensitive.add(path); risk ??= hit; }

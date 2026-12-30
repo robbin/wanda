@@ -254,6 +254,22 @@ test("default permits ordinary shell and patches across configured roots but fen
   }
 });
 
+test("Codex gates controlled trash before generic MCP auto-approval and denies unattended deletion", () => {
+  const path = "note.md", tool_params = { path, expectedVersion: "0".repeat(64) };
+  const call = (mode: "default" | "plan" | "auto", unattended = false, serverName = "wanda-fs", params: object = tool_params) =>
+    classify(mcpMethod, { mode: "form", serverName,
+      _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "fs_trash", tool_params: params } },
+      new PatchIndex(), "/work", mode, undefined, undefined, unattended);
+  assert.deepEqual(call("default"), { name: "mcp__wanda-fs__fs_trash", title: "MCP: wanda-fs.fs_trash",
+    risk: { category: "destructive_delete", subreason: "delete_tool" }, rawInput: { path } });
+  assert.equal(call("plan"), "deny");
+  assert.equal(call("auto"), "allow");
+  for (const mode of ["default", "plan", "auto"] as const) assert.equal(call(mode, true), "deny");
+  assert.equal(call("auto", false, "WANDA-FS"), "deny");
+  assert.equal(call("default", false, "wanda-fs", {}), "deny");
+  assert.equal(call("default", false, "external"), "allow");
+});
+
 test("default does not treat malformed or unmounted brain calls as external MCP", t => {
   const { brain, cwd } = setup(t), meta = { codex_approval_kind: "mcp_tool_call", tool_name: "memory_read", tool_params: {} };
   const call = (serverName: string, _meta: unknown) => classify(mcpMethod, { mode: "form", serverName, _meta },

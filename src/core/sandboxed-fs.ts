@@ -1,5 +1,5 @@
 import { mkdirSync, opendirSync, realpathSync, type Stats } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { isUtf8 } from "node:buffer";
 import { tmpdir } from "node:os";
 import { hash } from "./canonical-hash.js";
@@ -198,8 +198,8 @@ function trashOriginalPath(target: string, trash: TrashPolicy) {
   // Resolve the trusted base once. A symlink below it must not redirect an include rule.
   const roots = trash.includePaths.map(root => resolve(base, relative(trash.relativeTo, root)));
   if (roots.some(root => pathRuleKey(root) === key) ||
-      !roots.some(root => within(target, root) && isTrashPathAllowed(relative(root, target), trash))) fail("denied_path");
-  return relative(base, target);
+      !roots.some(root => within(target, root) && isTrashPathAllowed(relative(root, target).split(sep).join("/"), trash))) fail("denied_path");
+  return relative(base, target).split(sep).join("/");
 }
 
 export function sandboxedTrash(path: string, expectedVersion: string, policy: SandboxedFsPolicy) {

@@ -72,6 +72,8 @@ for await (const raw of createInterface({ input: process.stdin })) {
     const mcp_servers = servers.map(name => ({ name: scenario === "wrong" ? "wanda_brain" : name, status: "connected" }));
     for (const server of servers) {
       const names = server === "wanda-fs" ? ["fs_read", "fs_list", "fs_search", "fs_write", "fs_edit"] : ["memory_read"];
+      if (server === "wanda-fs" && JSON.parse(mounted[server].env.WANDA_FS_POLICY).trash && scenario !== "missing-trash")
+        names.push("fs_trash");
       const cron = mounted[server].env?.WANDA_CRON_TOOLS;
       if (cron) names.push("cron_list");
       if (cron === "full") names.push("cron_upsert", "cron_delete");
@@ -86,6 +88,7 @@ for await (const raw of createInterface({ input: process.stdin })) {
     if (scenario === "missing-server") mcp_servers.pop();
     if (scenario === "failed-server") mcp_servers.at(-1).status = "failed";
     if (scenario === "phantom-tool") tools.push("mcp__wanda-fs__fs_read");
+    if (scenario === "extra-trash") tools.push("mcp__wanda-fs__fs_trash");
     event({ type: "system", subtype: "init", cwd, permissionMode: mode, tools, mcp_servers });
     if (scenario === "review") { message(JSON.stringify({ args, cwd, mode })); continue; }
     if (scenario === "runtime") {
@@ -148,6 +151,15 @@ for await (const raw of createInterface({ input: process.stdin })) {
     if (current === "web") {
       ask("WebSearch", { query: "docs token=private-query" });
       ask("WebFetch", { url: "https://example.org/private-path?token=private-url", prompt: "private-prompt" });
+      continue;
+    }
+    if (current === "trash-gates") {
+      const fs = { mcp_server: { name: "wanda-fs", source: "dynamic" } };
+      const input = { path: "notes/a.md", expectedVersion: "a".repeat(64) };
+      ask("mcp__wanda-fs__fs_trash", input, fs);
+      ask("mcp__wanda-fs__fs_trash", input, fs);
+      ask("mcp__wanda-fs__fs_trash", { ...input, expectedVersion: "invalid" }, fs);
+      ask("mcp__wanda-fs__fs_trash", input);
       continue;
     }
     if (current === "guardrails") {
