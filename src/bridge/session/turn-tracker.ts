@@ -33,7 +33,7 @@ export interface ActiveTurn {
   cancelSource?: CancelSource; terminationReason?: "upstream_aborted" | "authentication_required" | "permission_denied";
   replayRisk: boolean; hadToolCalls: boolean; hadUnsettledTools?: boolean;
   hadPermissionDenial?: boolean; abnormalStop?: boolean; steerAttempted?: boolean;
-  turnId: string; sessionId: string; inFlightPrompts: Set<RpcId>; steerCount: number; canceling: boolean;
+  turnId: string; sessionId: string; userArchiveId?: string; inFlightPrompts: Set<RpcId>; steerCount: number; canceling: boolean;
   loopAborted?: boolean; loopToolName?: string;
   failureKind?: BackendErrorKind; substantiveProgress: boolean; cancelConfirmed?: boolean;
   textTruncated?: boolean; textChars?: number; activeToolsOverflow?: boolean;
@@ -122,12 +122,12 @@ export class TurnTracker {
     if (options.maxOutputChars !== undefined && (!Number.isSafeInteger(options.maxOutputChars) || options.maxOutputChars < 0))
       throw new Error("invalid_output_limit");
   }
-  register(sessionId: string, rpcId: RpcId): ActiveTurn {
+  register(sessionId: string, rpcId: RpcId, userArchiveId?: string): ActiveTurn {
     const start = !this.activeTurn;
     if (this.activeTurn?.canceling) throw new UiError(UiErrorCode.Canceling);
     if (!this.activeTurn) {
       const now = Date.now();
-      this.activeTurn = { turnId: randomUUID(), sessionId, inFlightPrompts: new Set(), steerCount: 0,
+      this.activeTurn = { turnId: randomUUID(), sessionId, ...(userArchiveId && { userArchiveId }), inFlightPrompts: new Set(), steerCount: 0,
         canceling: false, replayRisk: false, hadToolCalls: false, substantiveProgress: false, textChars: 0, textTruncated: false, thoughtChars: 0, currentSegmentText: "", completedSegments: [],
         completedTools: 0, failedTools: 0, cancelledTools: 0, launchedAgents: 0, lastFinishedTool: undefined, recentTools: [],
         usedSkills: new Set(), explicitSkills: new Set(), activeTools: new Map(), pendingApprovals: new Set(), pendingQuestions: new Set(), startedAt: now, lastActivityAt: now };

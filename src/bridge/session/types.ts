@@ -58,7 +58,8 @@ export type BridgeEvent =
   | { kind: "async-typing"; chatKey: string }
   | { kind: "turn-start"; chatKey: string; turn: ActiveTurn }
   | { kind: "turn-update"; chatKey: string; turn: ActiveTurn }
-  | { kind: "turn-end"; chatKey: string; turn: ActiveTurn; outcome: TurnOutcome; origin?: HistoryOrigin; rateLimitPending?: boolean; retryOffer?: RetryOffer }
+  | { kind: "turn-end"; chatKey: string; turn: ActiveTurn; outcome: TurnOutcome; origin?: HistoryOrigin;
+      archiveId?: string; userArchiveId?: string; rateLimitPending?: boolean; retryOffer?: RetryOffer }
   | { kind: "approval"; chatKey: string; approval: PendingApproval }
   | { kind: "approval-end"; chatKey: string; approval: PendingApproval }
   | { kind: "question"; chatKey: string; question: PendingQuestion }

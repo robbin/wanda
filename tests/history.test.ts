@@ -7,7 +7,7 @@ import { dirname, resolve } from "node:path";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { syncBuiltinESMExports } from "node:module";
-import { appendHistory, redactHistory, queryHistory, MAX_HISTORY_TEXT_CHARACTERS, type HistoryEntry, type HistoryOptions } from "../src/bridge/memory/history.js";
+import { appendHistory, parseHistoryRow, redactHistory, queryHistory, MAX_HISTORY_TEXT_CHARACTERS, type HistoryEntry, type HistoryOptions } from "../src/bridge/memory/history.js";
 
 // Standalone and entirely offline: no manager, ACP process, Telegram client, home config, or shared test fixture.
 function fixture(t: TestContext) {
@@ -56,6 +56,35 @@ test("append uses the fixed default directory, local month, ISO timestamp and ex
   assert.equal(h.rows()[2].kind, "async"); assert.equal("sessionId" in h.rows()[2], false);
   h.append({ sessionId: "", cwd: "" }); assert.equal("sessionId" in h.rows()[3], false); assert.equal("cwd" in h.rows()[3], false);
 });
+test("history writes only normalized reactions and safe targets; invalid metadata never hides text", t => {
+  const h = fixture(t);
+  const base = { role: "assistant", reaction: "❤", reactionTarget: "u", reactionOnly: true } as const;
+  h.append(base);
+  h.append({ ...base, reactionTarget: "a".repeat(256) });
+  h.append({ ...base, reaction: "👍👍" });
+  const [first, longest, invalid] = h.rows();
+  assert.equal(first.reaction, "❤️");
+  assert.equal(first.reactionOnly, true);
+  assert.equal(first.reactionTarget, "u");
+  assert.equal(longest.reactionTarget, "a".repeat(256));
+  for (const key of ["reaction", "reactionOnly", "reactionTarget"]) assert.ok(!(key in invalid));
+  const parse = (changes: object) => parseHistoryRow(JSON.stringify({ ...first, ...changes }), "2026-02.jsonl", 1, 0)!;
+  for (const reaction of [null, 42, {}, ["👍"], "👍👍", "👍\uFE0F", ""]) {
+    const row = parse({ reaction });
+    assert.equal(row.text, h.entry.text);
+    for (const key of ["reaction", "reactionOnly", "reactionTarget"]) assert.ok(!(key in row));
+  }
+  for (const reactionTarget of ["", "a".repeat(257), "a b", "a\u0000b", "a\u200Db", "token=example"]) {
+    h.append({ ...base, reactionTarget });
+    assert.ok(!("reactionTarget" in h.rows().at(-1)));
+    const row = parse({ reactionTarget });
+    assert.ok(!("reactionTarget" in row));
+    assert.equal(row.text, "❤️");
+  }
+  assert.ok(!("reactionTarget" in parse({ reactionTarget: 42 })));
+  assert.equal(parse({ reaction: "❤", reactionOnly: "true" }).text, h.entry.text);
+});
+
 test("v2 IDs are immutable and unique even for identical inputs; origin comes only from callers", t => {
   const h = fixture(t);
   const text = '{"v":2,"id":"forged-id","origin":"review"}';

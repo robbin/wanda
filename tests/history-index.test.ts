@@ -7,7 +7,7 @@ import { appendFileSync, chmodSync, existsSync, linkSync, mkdtempSync, mkdirSync
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { appendHistoryChecked, queryHistory, syncHistoryIndex, tokenizeForFts, withHistory } from "../src/bridge/memory/history.js";
+import { appendHistoryChecked, queryHistory, scanHistory, syncHistoryIndex, tokenizeForFts, withHistory } from "../src/bridge/memory/history.js";
 
 function fixture(t: TestContext) {
   const root = realpathSync(mkdtempSync(resolve(tmpdir(), "wanda-index-"))), cwd = resolve(root, "work");
@@ -40,6 +40,35 @@ test("append updates private WAL index and FTS immediately, with scoped bm25 and
   assert.equal(h.search("needle", { chatKey: "1" }).length, 2);
   assert.equal(h.search("记忆").length, 1);
   assert.equal(h.search("ＮＥＥＤＬＥ", { sort: "relevance" }).length, 3);
+});
+
+test("pure and mixed ZWJ reactions survive JSONL, incremental indexing and a full rebuild", t => {
+  const h = fixture(t);
+  const reactionTarget = scanHistory(h.o).rows[0]!.anchor;
+  const expected = [];
+  for (const reaction of ["❤️‍🔥", "👩🏽‍💻", "🤷🏽‍♀️"]) {
+    for (const pure of [true, false]) {
+      const text = pure ? reaction : "Mixed reply";
+      const result = appendHistoryChecked(h.o, { chatKey: "1", sessionId: "s", role: "assistant", kind: "message", origin: "interactive",
+        text, reaction, reactionTarget, reactionOnly: pure ? true : undefined });
+      assert.equal(result.status, "appended");
+      expected.push([result.id, text, reaction, pure, reactionTarget]);
+    }
+  }
+  const archived = readFileSync(h.file, "utf8").trim().split("\n").slice(1).map(line => JSON.parse(line));
+  assert.deepEqual(archived.map(r => [r.id, r.text, r.reaction, "reactionOnly" in r, r.reactionTarget]), expected);
+  for (const rebuild of [false, true]) {
+    if (rebuild) assert.ok(syncHistoryIndex(h.o, true));
+    const rows = scanHistory(h.o).rows.filter(r => r.role === "assistant").reverse();
+    const result = queryHistory(h.o, { view: "messages" });
+    assert.equal(result.kind, "ok");
+    const messages = result.messages!.filter(m => m.role === "assistant").reverse();
+    for (const records of [rows, messages]) {
+      assert.deepEqual(records.map(r => [r.anchor, r.text, r.reaction, "reactionOnly" in r, r.reactionTarget]), expected);
+      assert.ok(records.every(r => !r.truncated));
+    }
+    for (const row of rows.filter(r => r.reactionOnly)) assert.equal(h.search(row.text)[0]?.anchor, row.anchor);
+  }
 });
 
 test("external growth, truncation, rewrite, removal, explicit rebuild and corrupt cache recovery", t => {

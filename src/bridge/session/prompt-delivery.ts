@@ -3,7 +3,7 @@ import { BackendRpcError, indexesLocalSkills, type AgentBackend, type CompactRes
 import { reservedCommands, t, UiError, UiErrorCode, documentPrompt } from "../../i18n.js";
 import { log } from "../../logger.js";
 import { CONSECUTIVE_DENY_LIMIT, isApprovalMode } from "../../policy/permission-policy.js";
-import type { HistoryOrigin } from "../memory/history.js";
+import type { HistoryOrigin, HistoryReactionMetadata } from "../memory/history.js";
 import { snapshotBotSkills, formatSkillDeltaNotice } from "../skills/skills.js";
 import { SLASH_COMMAND } from "../slash-command.js";
 import { saveUpload, UPLOAD_FAILED } from "../uploads.js";
@@ -31,7 +31,8 @@ interface DeliveryPorts {
   asyncOutput: Pick<AsyncOutputBuffer, "hasPending" | "flush">;
   failedInputs: Pick<FailedInputs, "get" | "capture">;
   userInput(key: string): void;
-  archive(key: string, role: "user", kind: "message", text: string, sessionId?: string, origin?: HistoryOrigin): void;
+  archive(key: string, role: "user", kind: "message", text: string, sessionId?: string, origin?: HistoryOrigin,
+    metadata?: HistoryReactionMetadata): string | undefined;
 }
 
 const compactCommand = /^\s*\/compact(?:\s|$)/i;
@@ -242,15 +243,15 @@ export class PromptDelivery {
       this.host.failedInputs.capture({ chatKey, inputRevision: r.inputRevision, sessionId, cwd: r.state.activeSessionCwd!,
         backendKind: this.env.client().capabilities.kind, provider: this.host.runtimes.provider(), content: inputContent, archiveText, explicitSkill: options?.explicitSkill });
     }
-    if (archive) this.host.archive(chatKey, "user", "message", archiveText, undefined, origin);
-    started = this.trackPrompt(r, request, options?.explicitSkill, () => { releaseInstructions(); clearPendingSkills(); });
+    const userArchiveId = archive ? this.host.archive(chatKey, "user", "message", archiveText, undefined, origin) : undefined;
+    started = this.trackPrompt(r, request, userArchiveId, options?.explicitSkill, () => { releaseInstructions(); clearPendingSkills(); });
     if (compactTurn) liveSession.compactTurn = started;
     return started;
   }
   private trackPrompt(r: Runtime, request: { rpcId: RpcId; promise: Promise<PromptResult> },
-    explicitSkill?: string, onFailure?: () => void): ActiveTurn {
+    userArchiveId: string | undefined, explicitSkill?: string, onFailure?: () => void): ActiveTurn {
     const { rpcId, promise } = request;
-    const turn = r.tracker.register(r.state.activeSessionId!, rpcId);
+    const turn = r.tracker.register(r.state.activeSessionId!, rpcId, userArchiveId);
     if (explicitSkill) r.tracker.recordSkills([explicitSkill], true);
     this.host.watch.activity(r.state.activeSessionId!, this.host.runtimes.busy(r));
     void promise.then(result => {
@@ -305,11 +306,11 @@ export class PromptDelivery {
     if (result.status === "possibly_delivered") throw new UiError(UiErrorCode.SteerUncertain);
     if (r.session && r.sessionEpoch === epoch) this.commitInteraction(chatKey, r, options?.interactiveAt);
     const { archive, archiveText } = promptArchive(content, options);
-    if (archive) this.host.archive(chatKey, "user", "message", archiveText);
+    const userArchiveId = archive ? this.host.archive(chatKey, "user", "message", archiveText) : undefined;
     if (result.disposition === "started") {
       if (!r.session || r.sessionEpoch !== epoch) throw new UiError(UiErrorCode.SteerUncertain);
       if (result.rpcId === undefined || !result.promise) throw new UiError(UiErrorCode.SteerUncertain);
-      started = this.trackPrompt(r, { rpcId: result.rpcId, promise: result.promise }, options?.explicitSkill);
+      started = this.trackPrompt(r, { rpcId: result.rpcId, promise: result.promise }, userArchiveId, options?.explicitSkill);
     } else if (r.tracker.activeTurn === previous) {
       previous.steerCount++;
       if (options?.explicitSkill) r.tracker.recordSkills([options.explicitSkill], true);

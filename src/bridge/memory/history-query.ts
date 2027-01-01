@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { cleanHistoryField } from "../../core/text-redaction.js";
 import { cjkFallbackMinimum, expandCjkFallbackTerms, tokenizeForFts } from "../../core/search-terms.js";
-import { EmptyArchive, withHistory, monthName, type HistoryOptions, type HistoryRow } from "./history-db.js";
+import { EmptyArchive, withHistory, monthName, type HistoryOptions, type HistoryReactionMetadata, type HistoryRow } from "./history-db.js";
 
 const identifier = z.string().min(1).max(256).refine(s => !/[\p{Cc}\p{Cf}]/u.test(s));
 export const historyQuerySchema = z.object({
@@ -18,7 +18,7 @@ export const historyQuerySchema = z.object({
   });
 export type HistoryQuery = z.infer<typeof historyQuerySchema>;
 export type QueryError = "invalid_arguments" | "invalid_regex" | "invalid_time" | "disabled" | "anchor_not_found" | "anchor_session_mismatch" | "ambiguous_anchor";
-export interface QueryMessage {
+export interface QueryMessage extends HistoryReactionMetadata {
   anchor: string; threadId?: number; neighbor?: QueryMessage; ts: string; sessionId?: string; chatKey: string; cwd?: string;
   role: string; kind: string; origin: string; text: string; truncated: boolean;
 }
@@ -84,10 +84,12 @@ export function historyExcerpt(text: string, offset: number, length: number): st
 }
 
 function message(row: HistoryRow, at = 0, size = 800): QueryMessage {
-  const text = historyExcerpt(cleanHistoryField(row.text), at, size);
+  const text = row.reactionOnly && row.reaction ? row.reaction : historyExcerpt(cleanHistoryField(row.text), at, size);
   return { anchor: row.anchor, ts: row.ts, sessionId: row.sessionId, chatKey: row.chatKey, threadId: row.threadId,
     cwd: row.cwd, role: row.role, kind: row.kind, origin: row.origin ?? (row.kind === "scheduled" ? "scheduled" : "legacy"),
-    text, truncated: !!row.truncated || text !== row.text };
+    text, truncated: !!row.truncated || text !== row.text,
+    ...(row.reaction && { reaction: row.reaction }), ...(row.reactionOnly && { reactionOnly: true }),
+    ...(row.reactionTarget && { reactionTarget: row.reactionTarget }) };
 }
 const decode = (r: { [key: string]: unknown }) => JSON.parse(String(r.body)) as HistoryRow;
 const newest = "ts DESC,filename DESC,line DESC";

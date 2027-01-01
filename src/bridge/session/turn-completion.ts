@@ -1,5 +1,5 @@
 import { parseChatKey } from "../chat-key.js";
-import { appendHistory, type HistoryOrigin } from "../memory/history.js";
+import { appendHistoryChecked, type HistoryOrigin, type HistoryReactionMetadata } from "../memory/history.js";
 import { parseAgentOutput, resolveTurnReaction, turnReactionContext } from "../agent-output.js";
 import { recordSkillUsage } from "../skills/usage.js";
 import { RETRY_TTL, type FailedInputs } from "./failed-inputs.js";
@@ -58,12 +58,17 @@ export class TurnCompletion {
       if (outcome === "completed" && !turn.abnormalStop && !turn.loopAborted)
         this.host.runtimes.markInstructionsPending(chatKey, r, { expectedSessionId: turn.sessionId });
     }
+    let archiveId: string | undefined;
     if (r.archiveTurn && turn.terminationReason !== "permission_denied") {
       const parsed = parseAgentOutput(turnText(turn, outcome !== "completed"));
-      const text = outcome === "completed" ? resolveTurnReaction(parsed, reactionContext).displayText : parsed.outbound.text;
-      this.archive(chatKey, "assistant", outcome === "completed" ? "message" : "partial", text, turn.sessionId, origin);
+      const resolved = outcome === "completed" ? resolveTurnReaction(parsed, reactionContext) : undefined;
+      archiveId = this.archive(chatKey, "assistant", resolved ? "message" : "partial", resolved?.displayText ?? parsed.outbound.text,
+        turn.sessionId, origin, resolved?.reaction ? {
+          reaction: resolved.reaction, reactionOnly: resolved.reactionOnly ? true : undefined, reactionTarget: turn.userArchiveId,
+        } : undefined);
     }
-    this.env.emit({ kind: "turn-end", chatKey, turn, outcome, origin, retryOffer, rateLimitPending: fallback });
+    this.env.emit({ kind: "turn-end", chatKey, turn, outcome, origin, retryOffer, rateLimitPending: fallback,
+      ...(archiveId && { archiveId }), ...(turn.userArchiveId && { userArchiveId: turn.userArchiveId }) });
     if (fallback) this.env.emit({ kind: "rate-limit-detected", chatKey, hadToolCalls, revision, expiresAt, retryOffer });
     if (origin === "interactive") {
       try { recordSkillUsage(this.host.runtimes.memoryOptions(), { skills: [...turn.usedSkills], explicitSkills: [...turn.explicitSkills],
@@ -73,12 +78,14 @@ export class TurnCompletion {
     if (outcome !== "completed" || turn.loopAborted) this.host.queue.pause(chatKey, r);
     else this.host.queue.schedule(chatKey, r);
   }
-  archive(chatKey: string, role: "user" | "assistant", kind: "message" | "async" | "partial", text: string, sessionId?: string, origin: HistoryOrigin = "interactive"): void {
+  archive(chatKey: string, role: "user" | "assistant", kind: "message" | "async" | "partial", text: string,
+    sessionId?: string, origin: HistoryOrigin = "interactive", metadata?: HistoryReactionMetadata): string | undefined {
     const state = this.host.runtimes.get(chatKey)?.state;
-    appendHistory({ ...this.host.runtimes.memoryOptions(), now: new Date(this.env.now()), historyArchiveEnabled: this.env.config.historyArchiveEnabled ?? true }, {
-      role, kind, origin, text, chatKey, threadId: parseChatKey(chatKey).threadId,
+    const result = appendHistoryChecked({ ...this.host.runtimes.memoryOptions(), now: new Date(this.env.now()), historyArchiveEnabled: this.env.config.historyArchiveEnabled ?? true }, {
+      ...metadata, role, kind, origin, text, chatKey, threadId: parseChatKey(chatKey).threadId,
       sessionId: sessionId ?? state?.activeSessionId, cwd: state?.activeSessionCwd,
     });
+    return result.status === "appended" ? result.id : undefined;
   }
   private warnContext(chatKey: string, sessionId: string): void {
     const r = this.host.runtimes.get(chatKey), warn = this.env.config.contextWarnPercent ?? 75;

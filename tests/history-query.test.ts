@@ -170,6 +170,32 @@ test("regex scan budget and partial results survive a read-only hit and forced r
   assert.deepEqual(search(), result);
 });
 
+test("only v2 interactive assistant messages may replace cleaned text with an emoji", t => {
+  const h = setup(t);
+  const meta = { role: "assistant", reaction: "👩🏽‍💻", reactionOnly: true, reactionTarget: "user" };
+  const v2 = { ...meta, v: 2, origin: "interactive" };
+  const body = "Ordi\u200Dnary";
+  h.put(row(body, meta) + row(body, { ...meta, v: 1 }) +
+    row(body, { ...v2, id: "user", role: "user" }) + row(body, { ...v2, id: "background", origin: "background" }) +
+    row(body, { ...v2, id: "partial", kind: "partial" }) + row(body, { ...v2, id: "corrupt", reaction: {} }) +
+    row(body, { ...v2, id: "mixed", reactionOnly: false, reactionTarget: "bad target" }) +
+    row(body, { ...v2, id: "pure" }));
+  const [pure, mixed, corrupt, ...others] = ok(h.query({ view: "messages" })).messages!;
+  assert.equal(pure!.text, meta.reaction);
+  assert.equal(pure!.reactionOnly, true);
+  assert.equal(pure!.reactionTarget, "user");
+  assert.equal(mixed!.reaction, meta.reaction);
+  assert.ok(!("reactionTarget" in mixed!));
+  assert.ok(!("reaction" in corrupt!) && !("reactionTarget" in corrupt!));
+  assert.equal(others.length, 5);
+  for (const message of [mixed!, corrupt!, ...others]) {
+    assert.equal(message.text, "Ordinary");
+    assert.ok(!("reactionOnly" in message));
+  }
+  const scroll = ok(h.query({ sessionId: "s1", anchor: "pure", window: 0 }));
+  assert.deepEqual(scroll.messages, [pure]);
+});
+
 test("v2 IDs are direct anchors, v1 offsets count UTF-8 bytes and hashes bind unchanged source", t => {
   const h = setup(t), first = row("中文😀"), second = row("legacy needle");
   h.put(first + second + row("v2 needle", { v: 2, id: "event-2", origin: "interactive" }));

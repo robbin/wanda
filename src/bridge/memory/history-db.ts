@@ -4,6 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { closeQuietly, optionalStat, sameNode } from "../../core/safe-fs.js";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
+import { normalizeStandardEmoji } from "../../core/emoji.js";
 import { canonicalPath, within } from "../../core/paths.js";
 import { tokenizeForFts } from "../../core/search-terms.js";
 import { log } from "../../logger.js";
@@ -17,7 +18,10 @@ export interface HistoryOptions {
 export type HistoryKind = "message" | "async" | "partial" | "scheduled";
 const historyOrigins = ["interactive", "scheduled", "memory_consolidation", "review", "background"] as const;
 export type HistoryOrigin = typeof historyOrigins[number];
-export interface HistoryEntry {
+export interface HistoryReactionMetadata {
+  reaction?: string; reactionOnly?: true; reactionTarget?: string;
+}
+export interface HistoryEntry extends HistoryReactionMetadata {
   role: "user" | "assistant"; chatKey: string; threadId?: number; sessionId?: string; cwd?: string;
   kind: HistoryKind; text: string;
   origin: HistoryOrigin; // Selected by the caller, never inferred from agent/user text.
@@ -62,6 +66,18 @@ export interface AppendHistoryResult { status: AppendHistoryStatus; id?: string 
 export interface HistoryRow extends Omit<HistoryEntry, "origin"> {
   ts: string; file: string; line: number; offset: number; anchor: string; truncated?: boolean; v?: 1 | 2; id?: string; origin?: HistoryOrigin;
 }
+function reactionMetadata(entry: HistoryReactionMetadata, allowOnly: boolean): HistoryReactionMetadata | undefined {
+  if (typeof entry.reaction !== "string") return;
+  const reaction = normalizeStandardEmoji(entry.reaction);
+  if (!reaction) return;
+  const metadata: HistoryReactionMetadata = { reaction };
+  if (allowOnly && entry.reactionOnly === true) metadata.reactionOnly = true;
+  const target = entry.reactionTarget;
+  if (typeof target === "string" && target.length > 0 && target.length <= 256 &&
+      !/[\p{Cc}\p{Cf}\s]/u.test(target) && redactHistory(target) === target) metadata.reactionTarget = target;
+  return metadata;
+}
+
 type Row = HistoryRow;
 export function parseHistoryRow(line: string, file: string, number: number, offset: number): Row | undefined {
   try {
@@ -78,9 +94,11 @@ export function parseHistoryRow(line: string, file: string, number: number, offs
       (row.sessionId !== undefined && typeof row.sessionId !== "string") ||
       (row.threadId !== undefined && (!Number.isSafeInteger(row.threadId) || row.threadId <= 0))) return;
     const anchor = row.v === 2 ? row.id! : `v1:${file.slice(0, -6)}:${offset}:${createHash("sha256").update(line).digest("hex").slice(0, 16)}`;
-    const text = limitText(cleanHistoryField(row.text), MAX_HISTORY_TEXT_CHARACTERS);
+    const metadata = reactionMetadata(row, row.v === 2 && row.role === "assistant" && row.origin === "interactive" && row.kind === "message");
+    // Only a validated emoji may bypass field cleaning, which removes ZWJ characters.
+    const text = metadata?.reactionOnly && metadata.reaction ? metadata.reaction : limitText(cleanHistoryField(row.text), MAX_HISTORY_TEXT_CHARACTERS);
     if (redactHistory(anchor) !== anchor || row.sessionId && (row.sessionId.length > 256 || cleanHistoryField(row.sessionId) !== row.sessionId)) return;
-    return { ts: new Date(row.ts).toISOString(), file, line: number, offset, anchor, text, v: row.v, id: row.id,
+    return { ts: new Date(row.ts).toISOString(), file, line: number, offset, anchor, text, ...metadata, v: row.v, id: row.id,
       role: row.role!, kind: row.kind!, origin: row.origin, chatKey: cleanHistoryField(row.chatKey).slice(0, 128),
       threadId: row.threadId, sessionId: row.sessionId, truncated: !!row.truncated || text.length < row.text.length,
       cwd: typeof row.cwd === "string" ? cleanHistoryField(row.cwd).slice(0, 512) : undefined };
@@ -305,7 +323,7 @@ export function appendHistoryChecked(options: HistoryOptions, entry: HistoryEntr
     const record = { v: 2, id, origin: entry.origin, ts, role: entry.role, chatKey: cleanHistoryField(entry.chatKey),
       ...(entry.threadId !== undefined ? { threadId: entry.threadId } : {}),
       ...(entry.sessionId ? { sessionId: cleanHistoryField(entry.sessionId) } : {}), ...(entry.cwd ? { cwd: cleanHistoryField(entry.cwd) } : {}), kind: entry.kind, text,
-      ...(text !== redacted ? { truncated: true } : {}) };
+      ...reactionMetadata(entry, true), ...(text !== redacted ? { truncated: true } : {}) };
     const serialized = JSON.stringify(record), data = Buffer.from(serialized + "\n", "utf8");
     // v2 anchors are independent of physical position. Segment before taking the writer lock.
     const row = parseHistoryRow(serialized, name, 0, 0);
