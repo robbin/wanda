@@ -7,7 +7,6 @@ import { dirname, resolve } from "node:path";
 import type { Message } from "grammy/types";
 import { BOT_INSTRUCTIONS_FILENAME, MAX_BOT_INSTRUCTIONS_BYTES, BUILTIN_SESSION_INSTRUCTIONS, BUILTIN_CORE_SESSION_INSTRUCTIONS,
   securityBaselineInstructions, loadCustomBotInstructions, buildSessionInstructions, applySessionInstructions, memoryInstructions, skillInstructions, cronInstructions } from "../src/bridge/session/instructions.js";
-import { DEFAULT_REACTION_EMOJIS } from "../src/bridge/agent-output.js";
 import { SessionManager } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { AgyBackend } from "../src/backend/agy/client.js";
@@ -65,8 +64,9 @@ test("Telegram and generic bridge instructions reserve file directives for reque
 test("only the default Telegram intro suggests optional reactions for casual chat", t => {
   const h = files(t);
   const { text } = buildSessionInstructions(h.options);
-  for (const phrase of ["Casual chat (BOT.md style)", "optional last or sole line [[react: <emoji>]]", DEFAULT_REACTION_EMOJIS.join(" "),
-    "Never for serious Q&A, tools, files, errors or refusals"]) assert.ok(text.includes(phrase), phrase);
+  for (const phrase of ["Casual chat (BOT.md style)", "greetings, holidays", "[[react: <emoji>]] on its own line",
+    "one fitting emoji", "👍 ❤️ 🔥 🎉 🧧 🥂 🎂 ☕ 🤗 😁 🤔 or another", "only without tools",
+    "include text after read-only lookups", "Never react to errors, refusals, file delivery, writes or commands"]) assert.ok(text.includes(phrase), phrase);
   for (const options of [{ channel: "acp" }, { channel: "other" }, { channelInstructions: { intro: "custom" } }, { contextOnly: true }]) {
     assert.doesNotMatch(buildSessionInstructions({ ...h.options, ...options }).text, /\[\[react:/);
   }

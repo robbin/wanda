@@ -30,6 +30,7 @@ export class TurnCompletion {
     const reactionContext = turnReactionContext(turn, origin, outcome);
     const hadToolCalls = reactionContext.toolCount > 0;
     turn.hadToolCalls = hadToolCalls; // Preserve evidence before clearing active tools for turn-end listeners.
+    if (turn.activeTools.size > 0) turn.hadUnsettledTools = true;
     const revision = r.inputRevision;
     const eligible = origin === "interactive" && r.interactiveInputRevision === revision && outcome !== "completed" &&
       !turn.cancelSource && !turn.loopAborted && turn.terminationReason !== "authentication_required" && !this.env.isStopping() &&

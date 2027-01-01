@@ -72,11 +72,11 @@ test("completed interactive reactions survive a v2 history index rebuild and emo
   const options = h.manager.memoryOptions();
   assert.ok(syncHistoryIndex(options, true));
   const { rows } = scanHistory(options);
-  assert.deepEqual(rows.map(row => row.text), ["Clean body", "❤"]);
+  assert.deepEqual(rows.map(row => row.text), ["😂", "Clean body", "❤️"]);
   assert.ok(rows.every(row => row.v === 2 && row.origin === "interactive" && row.kind === "message" && row.role === "assistant"));
   const result = queryHistory(options, { query: "❤", chatKey: "1" });
   assert.equal(result.kind, "ok");
-  assert.deepEqual(result.messages?.map(message => message.text), ["❤"]);
+  assert.deepEqual(result.messages?.map(message => message.text), ["❤️"]);
 });
 
 test("background delivery keeps file requests but neither delivers nor archives reactions", async t => {
@@ -94,6 +94,39 @@ test("background delivery keeps file requests but neither delivers nor archives 
   assert.equal(row.origin, "background");
   assert.equal(row.text, `[bg #${task.id}] ok\nDone`);
 });
+
+for (const scenario of ["completed", "unsettled", "approval only", "write"] as const)
+  test(`mixed reactions after tools: ${scenario} agrees before cleanup and at turn-end`, async t => {
+    const h = busySetup(t);
+    await h.manager.newSession("1");
+    const { tracker, state } = h.manager["runtimes"].get("1")!;
+    const turn = tracker.register(state.activeSessionId!, 1);
+    if (scenario === "approval only") tracker.approvedTool({ name: "view_file" });
+    else {
+      tracker.update({ sessionUpdate: "tool_call", toolCallId: "first", name: scenario === "write" ? "write_file" : "view_file", status: "completed" });
+      if (scenario === "unsettled") tracker.update({ sessionUpdate: "tool_call", toolCallId: "pending", name: "view_file" });
+    }
+    turn.currentSegmentText = "Good morning!\n[[react:☕]]";
+    assert.equal(turn.replayRisk, scenario === "write");
+    assert.equal(turn.completedTools, scenario === "approval only" ? 0 : 1);
+    assert.equal(turn.activeTools.size, scenario === "unsettled" ? 1 : 0);
+    const parsed = parseAgentOutput(turnText(turn));
+    const before = resolveTurnReaction(parsed, turnReactionContext(turn, "interactive", "completed"));
+    assert.equal(before.reaction, scenario === "completed" ? "☕" : undefined);
+    tracker.settle(1);
+
+    const end = h.events.find(e => e.kind === "turn-end")!;
+    assert.equal(end.turn.activeTools.size, 0);
+    assert.equal(!!end.turn.hadUnsettledTools, scenario === "unsettled");
+    const context = turnReactionContext(end.turn, end.origin, end.outcome);
+    assert.ok(context.toolCount > 0);
+    assert.equal(context.readOnlyTools, scenario === "completed");
+    assert.deepEqual(resolveTurnReaction(parseAgentOutput(turnText(end.turn)), context), before);
+    const reply = formatFinalReply(end.turn, end.outcome, "en", undefined, end.origin);
+    assert.equal(reply.reaction, before.reaction);
+    assert.equal(reply.single?.plain.trim(), "Good morning!");
+    assert.deepEqual(scanHistory(h.manager.memoryOptions()).rows.map(row => row.text.trim()), [before.displayText.trim()]);
+  });
 
 test("internal, interrupted and tool-using turns never archive a pure reaction", async t => {
   const h = busySetup(t);

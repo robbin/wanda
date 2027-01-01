@@ -28,10 +28,10 @@ test("streaming hides partial and complete reaction lines, but keeps inline and 
 
 test("final formatting separates a native reaction from the body, suppresses pure footers and hides invalid values", () => {
   const only = formatFinalReply(makeTurn(), "completed", "en", "footer");
-  assert.equal(only.reaction, "❤"); assert.equal(only.reactionOnly, true);
-  assert.equal(only.outbound?.text, ""); assert.equal(only.single?.plain, "❤");
+  assert.equal(only.reaction, "❤️"); assert.equal(only.reactionOnly, true);
+  assert.equal(only.outbound?.text, ""); assert.equal(only.single?.plain, "❤️");
   const mixed = formatFinalReply(makeTurn(directive + "\nHello"), "completed", "en", "footer");
-  assert.equal(mixed.reaction, "❤"); assert.equal(mixed.reactionOnly, false);
+  assert.equal(mixed.reaction, "❤️"); assert.equal(mixed.reactionOnly, false);
   assert.equal(mixed.single?.plain, "Hello\n\nfooter");
   for (const reply of [formatFinalReply(makeTurn("[[react:private]]"), "completed", "en"),
     formatFinalReply(makeTurn(), "completed", "en", undefined, "review"),
@@ -57,7 +57,7 @@ test("renderer waits for the last chunk before a best-effort reaction and finish
   assert.equal(calls.length, 4);
   assert.equal(calls[0], text("en", "processing"));
   assert.equal(calls.slice(1, -1).join(""), "a".repeat(5000));
-  assert.equal(calls.at(-1), "❤");
+  assert.equal(calls.at(-1), "❤️");
 });
 
 test("renderer never sends a reaction or fallback after cancellation or shutdown", async () => {
@@ -153,7 +153,7 @@ for (const fail of ["setMessageReaction", "deleteMessage"]) test(`${fail} failur
   await until(() => edits(h).length > 0);
   assert.equal(reactions(h).length, 1);
   assert.equal(calls(h, "deleteMessage").length, Number(fail === "deleteMessage"));
-  assert.deepEqual(edits(h).map(c => [c.payload.message_id, c.payload.text]), [[sends(h)[0]!.resultId, "❤"]]);
+  assert.deepEqual(edits(h).map(c => [c.payload.message_id, c.payload.text]), [[sends(h)[0]!.resultId, "❤️"]]);
   assert.equal(sends(h).length, 1);
 });
 
@@ -168,7 +168,7 @@ test("a non-cooperative reaction request times out after two seconds and release
   await until(() => edits(h).length && !h.ui.outputQueueStats().pending);
   assert.ok(timeout.mock.calls.some(c => c.arguments[0] === 2000));
   assert.ok(signal?.aborted); assert.equal(reactions(h).length, 1);
-  assert.equal(edits(h)[0]!.payload.text, "❤");
+  assert.equal(edits(h)[0]!.payload.text, "❤️");
 });
 
 test("mixed replies finish delivering text before reacting; a failed reaction never replaces the text", async t => {
@@ -196,7 +196,7 @@ for (const input of ["batch", "album", "missing", "no inbound"] as const) test(`
   else if (input === "missing") await h.media({ text: "silent-hold", message_id: undefined });
   else await h.manager.prompt("1", "silent-hold");
   await until(() => h.manager.snapshot("1").turn); await finish(h);
-  await until(() => h.calls.some(c => c.payload.text === "❤"));
+  await until(() => h.calls.some(c => c.payload.text === "❤️"));
   assert.equal(reactions(h).length, 0);
 });
 

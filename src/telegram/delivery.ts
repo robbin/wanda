@@ -56,7 +56,7 @@ export function createDelivery(bot: Bot, config: TelegramBotConfig, manager: Ses
     }
   });
   const setMessageReaction = async (chatKey: string, messageId: number, emoji: string, extraSignal: AbortSignal): Promise<boolean> => {
-    const allowed = DEFAULT_REACTION_EMOJIS.find(value => value === emoji);
+    const allowed = DEFAULT_REACTION_EMOJIS.find(value => value === (emoji === "❤️" ? "❤" : emoji));
     if (!allowed || !Number.isSafeInteger(messageId) || messageId <= 0 || isTopicDeleted(chatKey) || shutdownSignal.aborted || extraSignal.aborted) return false;
     // One bounded attempt: a 429 or unsupported reaction must never hold up the text fallback.
     const signal = AbortSignal.any([shutdownSignal, extraSignal, AbortSignal.timeout(2000)]);

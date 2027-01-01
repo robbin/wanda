@@ -521,6 +521,17 @@ test("headless callers opt into recoverable trash without enabling it by default
   assert.ok(receipt.trashed && !receipt.uncertain && !existsSync(path));
 });
 
+test("core exposes bounded standard emoji normalization and validation", () => {
+  assert.equal(core.MAX_REACTION_EMOJI_LENGTH, 32);
+  for (const [raw, canonical] of [["❤", "❤️"], ["❤‍🔥", "❤️‍🔥"], ["🤷🏽‍♀", "🤷🏽‍♀️"], ["👁‍🗨", "👁️‍🗨️"]] as const) {
+    assert.equal(core.isStandardEmoji(raw), true);
+    assert.equal(core.normalizeStandardEmoji(raw), canonical);
+    assert.equal(core.normalizeStandardEmoji(canonical), canonical);
+  }
+  assert.equal(core.isStandardEmoji("👍👍"), false);
+  assert.equal(core.normalizeStandardEmoji("👍".repeat(17)), undefined);
+});
+
 test("core-runtime exports expected headless runtime surface", () => {
   for (const name of [
     "loadCoreRuntimeConfig", "normalizeLaunchEnv", "resolveRuntimeBotRouting",

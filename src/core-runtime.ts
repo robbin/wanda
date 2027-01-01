@@ -93,6 +93,7 @@ export {
 } from "./bridge/knowledge/capture.js";
 
 // Agent output and file transfer.
+export { MAX_REACTION_EMOJI_LENGTH, isStandardEmoji, normalizeStandardEmoji } from "./core/emoji.js";
 export {
   prepareOutboundFile, OutboundFileError,
   type OutboundFile, type OutboundFileErrorCode,

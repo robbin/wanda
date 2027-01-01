@@ -91,9 +91,9 @@ test("unbound defaults, prompt bytes, skill listing and state version retain the
   const defaultConfig = loadBrainConfig({}, h.root, { readOnly: true });
   assert.equal(defaultConfig.defaultCwd, resolve(h.root, ".wanda/workspace"));
   for (const [channel, cronTools, bytes, hash] of [
-    ["telegram", "full", 5321, "c6d7fd8c3df55d6624f539ebc84c9495ec5c0e57133e4748e23d849605ac9c2c"],
-    ["telegram", "readonly", 4604, "9c01979a56605544c0890fa08bca48a1792e7f391e62cf1ee1443e84674e184a"],
-    ["telegram", "none", 4583, "7f01666e21222ae9ff575c2b5e4c7d48b511e959bec4b8126e48e60ff60aed6a"],
+    ["telegram", "full", 5464, "5527d3af855a942e8960803077a9ecfa627a2765a8b0b2126267aa7e846b0a13"],
+    ["telegram", "readonly", 4747, "3b2a33c5b7c849576270bd997efdd453795dcafcb895951f023c746f356f4240"],
+    ["telegram", "none", 4726, "30049e3d1e41f4286f0917ace530ca4512c7b378f692940ee240fcef49c07f7d"],
     ["acp", undefined, 3748, "f2e320edef0082ee9b188a8452b718beb3e303f43e02f6e2613e6deb5d051b0f"],
   ] as const) {
     const prompt = buildSessionInstructions({ defaultCwd: "/wanda/workspace", stateFile: "/wanda/state/state.json", allowedRoots: ["/wanda"], channel, cronTools }).text;

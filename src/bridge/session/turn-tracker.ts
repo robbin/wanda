@@ -31,7 +31,7 @@ function isAgentTool(update: SessionUpdate): boolean {
 export type CancelSource = "user" | "loop" | "permission" | "lifecycle";
 export interface ActiveTurn {
   cancelSource?: CancelSource; terminationReason?: "upstream_aborted" | "authentication_required" | "permission_denied";
-  replayRisk: boolean; hadToolCalls: boolean;
+  replayRisk: boolean; hadToolCalls: boolean; hadUnsettledTools?: boolean;
   hadPermissionDenial?: boolean; abnormalStop?: boolean; steerAttempted?: boolean;
   turnId: string; sessionId: string; inFlightPrompts: Set<RpcId>; steerCount: number; canceling: boolean;
   loopAborted?: boolean; loopToolName?: string;

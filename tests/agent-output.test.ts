@@ -1,20 +1,37 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  DEFAULT_REACTION_EMOJIS, extractReactionDirectives, normalizeReactionEmoji, parseAgentOutput, resolveTurnReaction, turnToolCount,
+  DEFAULT_REACTION_EMOJIS, extractReactionDirectives, normalizeReactionEmoji, parseAgentOutput, resolveTurnReaction, turnReactionContext, turnToolCount,
   type TurnReactionContext,
 } from "../src/bridge/agent-output.js";
 
 const turn: TurnReactionContext = { origin: "interactive", outcome: "completed", toolCount: 0, steerCount: 0 };
 const only = "[[react:👍]]";
 
-test("reaction normalization only removes optional presentation selectors for allowed emoji", () => {
-  assert.deepEqual(DEFAULT_REACTION_EMOJIS, ["👍", "❤", "🔥", "👏", "🎉", "😁", "🤣", "🥰", "🤗", "🙏", "👌", "💯", "🤝", "🫡", "🤔"]);
-  for (const emoji of DEFAULT_REACTION_EMOJIS) assert.equal(normalizeReactionEmoji(emoji), emoji);
-  assert.equal(normalizeReactionEmoji("❤️"), "❤");
-  for (const raw of ["💀", "😂", "😅", "👍🏻", "👍👍", "❤️‍🔥", "❤\uFE0E", "❤️\uFE0F", "👍!", ""]) {
-    assert.equal(normalizeReactionEmoji(raw), undefined);
+test("default reactions accept one standard emoji, including every native Telegram spelling", () => {
+  const native = ("👍 👎 ❤ 🔥 🥰 👏 😁 🤔 🤯 😱 🤬 😢 🎉 🤩 🤮 💩 🙏 👌 🕊 🤡 🥱 🥴 😍 🐳 ❤‍🔥 🌚 🌭 💯 🤣 ⚡ 🍌 🏆 💔 🤨 😐 🍓 " +
+    "🍾 💋 🖕 😈 😴 😭 🤓 👻 👨‍💻 👀 🎃 🙈 😇 😨 🤝 ✍ 🤗 🫡 🎅 🎄 ☃ 💅 🤪 🗿 🆒 💘 🙉 🦄 😘 💊 🙊 😎 👾 🤷‍♂ 🤷 🤷‍♀ 😡").split(" ");
+  assert.equal(new Set(native).size, 73);
+  for (const emoji of native) {
+    const canonical = normalizeReactionEmoji(emoji);
+    assert.ok(canonical && /^\p{RGI_Emoji}$/v.test(canonical), emoji);
+    assert.equal(canonical.replaceAll("\uFE0F", ""), emoji);
   }
+  for (const emoji of ["🧧", "🎆", "🥂", "🎂", "☕", "💀", "😂", "😅", "👍🏻", "👩🏽‍💻", "❤️‍🔥", "🤷🏽‍♀️", "🇨🇦", "1️⃣"]) {
+    assert.equal(normalizeReactionEmoji(emoji), emoji);
+    assert.equal(extractReactionDirectives(`[[react:${emoji}]]`).emoji, emoji);
+  }
+  assert.equal(normalizeReactionEmoji("❤"), "❤️");
+});
+
+test("explicit reaction sets preserve their own spellings without widening the set", () => {
+  assert.deepEqual(DEFAULT_REACTION_EMOJIS, ["👍", "❤", "🔥", "👏", "🎉", "😁", "🤣", "🥰", "🤗", "🙏", "👌", "💯", "🤝", "🫡", "🤔"]);
+  const legacy = new Set(DEFAULT_REACTION_EMOJIS);
+  for (const emoji of legacy) assert.equal(normalizeReactionEmoji(emoji, legacy), emoji);
+  assert.equal(normalizeReactionEmoji("❤", new Set(["❤️"])), "❤️");
+  assert.equal(normalizeReactionEmoji("❤", new Set(["❤", "❤️"])), "❤");
+  assert.equal(normalizeReactionEmoji("❤️‍🔥", new Set(["❤‍🔥"])), "❤‍🔥");
+  assert.equal(normalizeReactionEmoji("👍🏻", legacy), undefined);
   const allowed = new Set(["😂", "❤"]);
   assert.equal(normalizeReactionEmoji("❤️", allowed), "❤");
   assert.equal(normalizeReactionEmoji("👍", allowed), undefined);
@@ -22,6 +39,15 @@ test("reaction normalization only removes optional presentation selectors for al
   assert.equal(parsed.reaction.invalid, 1);
   assert.equal(resolveTurnReaction(parsed, turn).reaction, "😂");
   assert.equal(extractReactionDirectives(only, { allowed: new Set() }).invalid, 1);
+});
+
+test("invalid payloads and misplaced selectors cannot match even via stripped spellings", () => {
+  for (const raw of ["", "a", "1", "👍!", "👍👍", "👍 ", "\t👍", "👍\n", "👍\0", "👍".repeat(17), "❤\uFE0E", "❤️\uFE0F",
+    "👍\uFE0F", "\uFE0F❤", "❤‍🔥\uFE0F", "👩\uFE0F🏽‍💻", "👍\u200B"]) {
+    assert.equal(normalizeReactionEmoji(raw), undefined, raw);
+    assert.equal(normalizeReactionEmoji(raw, new Set(["👍", "❤", "❤‍🔥", "👩🏽‍💻"])), undefined, raw);
+    assert.equal(normalizeReactionEmoji(raw, new Set([raw])), undefined, raw);
+  }
 });
 
 test("standalone reactions preserve surrounding text and unrelated whitespace", () => {
@@ -40,7 +66,7 @@ test("standalone reactions preserve surrounding text and unrelated whitespace", 
 
 test("all invalid and duplicate directives disappear; last valid reaction wins", () => {
   const source = [only, only, "[[react:💀]]", "Answer", "[[react:❤️]]", "[[react:😂]]", "[[react:😅]]", "[[react:]]", "[[react:   ]]"].join("\n");
-  assert.deepEqual(extractReactionDirectives(source), { text: "Answer\n", emoji: "❤", truncated: 2, invalid: 5, hadDirective: true });
+  assert.deepEqual(extractReactionDirectives(source), { text: "Answer\n", emoji: "😅", truncated: 5, invalid: 2, hadDirective: true });
 });
 
 test("shorter, mismatched and unclosed fences keep reaction examples inert", () => {
@@ -86,6 +112,33 @@ test("tool evidence survives missing IDs, overflow and turn-end cleanup", () => 
     assert.equal(turnToolCount({ ...stats, ...evidence }), 1);
   }
   assert.equal(turnToolCount({ ...stats, activeTools: { size: 2 }, completedTools: 1, failedTools: 2, cancelledTools: 1, launchedAgents: 1 }), 7);
+});
+
+test("only completed, known read-only tools allow mixed reactions", () => {
+  const stats = { activeTools: { size: 0 }, completedTools: 1, failedTools: 0, cancelledTools: 0, launchedAgents: 0,
+    steerCount: 0, replayRisk: false, hadToolCalls: true };
+  const mixed = parseAgentOutput(only + "\nBody");
+  const clean = turnReactionContext(stats, "interactive", "completed");
+  assert.equal(clean.readOnlyTools, true);
+  assert.equal(resolveTurnReaction(mixed, clean).reaction, "👍");
+  for (const evidence of [{ replayRisk: true }, { replayRisk: undefined }, { completedTools: 0 }, { hadUnsettledTools: true },
+    { activeTools: { size: 1 } }, { activeToolsOverflow: true }, { failedTools: 1 }, { cancelledTools: 1 },
+    { launchedAgents: 1 }, { brainWriteReceipts: [{}] }, { brainWriteReceiptsOverflow: true }]) {
+    const context = turnReactionContext({ ...stats, ...evidence }, "interactive", "completed");
+    assert.equal(context.readOnlyTools, false);
+    assert.equal(resolveTurnReaction(mixed, context).reaction, undefined);
+  }
+});
+
+test("invisible text cannot turn a pure reaction into a mixed reply after read-only tools", () => {
+  for (const suffix of ["", "\n\u200B", "\n \t\u200D\u2060\u0000", "\n\u0007"]) {
+    const parsed = parseAgentOutput(only + suffix);
+    assert.equal(resolveTurnReaction(parsed, turn).reactionOnly, true);
+    const blocked = resolveTurnReaction(parsed, { ...turn, toolCount: 1, readOnlyTools: true });
+    assert.equal(blocked.reaction, undefined);
+    assert.equal(blocked.displayText, "");
+    assert.equal(blocked.invalidReactionOnly, true);
+  }
 });
 
 test("turn gates suppress only the reaction even if the directive is valid", () => {

@@ -1,3 +1,4 @@
+import { normalizeStandardEmoji } from "../core/emoji.js";
 import { fenceScanner } from "../core/fences.js";
 
 export const MAX_SKILL_PROPOSALS_PER_TURN = 5;
@@ -6,13 +7,14 @@ export const MAX_CAPTION_LENGTH = 1024;
 export interface OutboundFileRequest { rawPath: string; caption?: string }
 
 export const DEFAULT_REACTION_EMOJIS = ["👍", "❤", "🔥", "👏", "🎉", "😁", "🤣", "🥰", "🤗", "🙏", "👌", "💯", "🤝", "🫡", "🤔"] as const;
-const defaultReactions: ReadonlySet<string> = new Set(DEFAULT_REACTION_EMOJIS);
 
-export function normalizeReactionEmoji(raw: string, allowed: ReadonlySet<string> = defaultReactions): string | undefined {
+export function normalizeReactionEmoji(raw: string, allowed?: ReadonlySet<string>): string | undefined {
+  const canonical = normalizeStandardEmoji(raw);
+  if (!canonical || allowed === undefined) return canonical;
   if (allowed.has(raw)) return raw;
-  if (!raw.endsWith("\uFE0F")) return;
-  const base = raw.slice(0, -1);
-  return allowed.has(base) ? base : undefined;
+  if (allowed.has(canonical)) return canonical;
+  const stripped = canonical.replaceAll("\uFE0F", "");
+  return allowed.has(stripped) ? stripped : undefined;
 }
 
 /** Join raw segments before the consumer applies its own streaming or final redaction. */
@@ -139,7 +141,8 @@ export function parseNonInteractiveOutput(text: string) {
 
 export interface TurnToolStats {
   activeTools: { readonly size: number }; completedTools: number; failedTools: number; cancelledTools: number; launchedAgents: number;
-  hadToolCalls?: boolean; activeToolsOverflow?: boolean; brainWriteReceipts?: readonly unknown[]; brainWriteReceiptsOverflow?: boolean;
+  hadToolCalls?: boolean; hadUnsettledTools?: boolean; replayRisk?: boolean; activeToolsOverflow?: boolean;
+  brainWriteReceipts?: readonly unknown[]; brainWriteReceiptsOverflow?: boolean;
 }
 
 /** Count visible tools, retaining a nonzero lower bound after cleanup or incomplete tool events. */
@@ -151,29 +154,35 @@ export function turnToolCount(turn: TurnToolStats): number {
 export interface TurnReactionContext {
   origin: string | undefined; outcome: string; terminationReason?: string; cancelSource?: string;
   hadPermissionDenial?: boolean; abnormalStop?: boolean; steerAttempted?: boolean;
-  loopAborted?: boolean; textTruncated?: boolean; toolCount: number; steerCount: number;
+  loopAborted?: boolean; textTruncated?: boolean; toolCount: number; readOnlyTools?: boolean; steerCount: number;
 }
 
 /** Project only eligibility metadata, never the live turn's text, tools or pending interactions. */
 export function turnReactionContext(
-  turn: TurnToolStats & Omit<TurnReactionContext, "origin" | "outcome" | "toolCount">,
+  turn: TurnToolStats & Omit<TurnReactionContext, "origin" | "outcome" | "toolCount" | "readOnlyTools">,
   origin: string | undefined, outcome: string,
 ): TurnReactionContext {
   const { terminationReason, cancelSource, hadPermissionDenial, abnormalStop, steerAttempted, loopAborted, textTruncated, steerCount } = turn;
+  const toolCount = turnToolCount(turn);
+  const readOnlyTools = toolCount > 0 && turn.completedTools > 0 && turn.replayRisk === false &&
+    !turn.hadUnsettledTools && turn.activeTools.size === 0 && !turn.activeToolsOverflow &&
+    turn.failedTools === 0 && turn.cancelledTools === 0 && turn.launchedAgents === 0 &&
+    !turn.brainWriteReceipts?.length && !turn.brainWriteReceiptsOverflow;
   return { origin, outcome, terminationReason, cancelSource, hadPermissionDenial, abnormalStop, steerAttempted,
-    loopAborted, textTruncated, steerCount, toolCount: turnToolCount(turn) };
+    loopAborted, textTruncated, steerCount, toolCount, readOnlyTools };
 }
 
 export function resolveTurnReaction(parsed: ParsedAgentOutput, turn: TurnReactionContext) {
   const { outbound, proposals } = parsed;
   const { text } = outbound;
-  const eligible = turn.origin === "interactive" && turn.outcome === "completed" &&
+  const hasText = /[^\s\p{Cf}\p{Cc}]/u.test(text);
+  const baseEligible = turn.origin === "interactive" && turn.outcome === "completed" &&
     !turn.terminationReason && !turn.cancelSource && !turn.hadPermissionDenial && !turn.abnormalStop &&
-    !turn.loopAborted && !turn.textTruncated && turn.toolCount === 0 && !turn.steerAttempted && turn.steerCount === 0 &&
+    !turn.loopAborted && !turn.textTruncated && !turn.steerAttempted && turn.steerCount === 0 &&
     outbound.requests.length === 0 && outbound.truncated === 0 &&
     proposals.proposalIds.length === 0 && proposals.truncated === 0;
-  const reaction = eligible ? parsed.reaction.emoji : undefined;
-  const hasText = !!text.trim();
+  const toolsEligible = turn.toolCount === 0 || (hasText && turn.readOnlyTools === true);
+  const reaction = baseEligible && toolsEligible ? parsed.reaction.emoji : undefined;
   return {
     text, reaction, reactionOnly: !!reaction && !hasText,
     displayText: hasText ? text : reaction ?? "",
