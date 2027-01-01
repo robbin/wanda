@@ -115,9 +115,13 @@ Batches are bounded to 10 items and a 32000-character collection budget (an indi
 
 ## Telegram Reactions
 
-In casual chat, the agent may put `[[react: 👍]]` on its own last line, or use it alone for a quick acknowledgement. Wanda can react to a single incoming message, not an album or a batch of messages. If a reaction is unavailable, a reaction-only reply appears as one emoji without a footer. With a written reply, the text comes first and is the only part saved to history. A reaction-only reply is archived as the emoji.
+In casual chat, the agent can put a single standard Unicode emoji on its own last line, for example `[[react: 🧧]]`. It can also use that line alone for a quick acknowledgement if no tools ran. After a successful read-only lookup, it can add a reaction to a written answer. Writes, unfinished tools and permission denials suppress reactions.
 
-A sticker with a single short standard emoji passes just that emoji to the agent. Wanda does not download the sticker or include its pack name.
+Wanda targets one incoming message, never an album or a batch. It tries one of 68 supported Telegram reactions, first matching the emoji, then dropping skin tone if needed (`👍🏻` → `👍`), then looking for a close alternative (`🧧` → `🎉`, `🥂` → `🍾`, `☕` → `🤗`). If no match exists or Telegram rejects the reaction, a reaction-only reply appears as the original emoji without a footer. A written reply goes out first and stands on its own if the reaction fails.
+
+With history enabled, the assistant row stores the original `reaction` and, when available, the user message’s archive ID in `reactionTarget`. For a reaction alone, `reactionOnly: true` marks the full emoji as the message text, including joined sequences like `❤️‍🔥`. Otherwise the text is the written reply. Wanda does not import reactions you tap on Telegram messages.
+
+For a sticker with a single standard emoji, Wanda passes the original emoji to the agent without downloading the sticker or including its pack name.
 
 ## Agent File Delivery
 

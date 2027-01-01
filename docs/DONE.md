@@ -301,3 +301,6 @@ Delivered the three core loops (automatic memory review, Cron enhancements, and 
   - [x] Added bounded, redacted conflict excerpts for `fs_edit` and `memory_write`, with line numbers only for file edits. Topic writes above 4 KiB return `topic_growing_large`. Validated the optional hint without changing budget classification or including the hint or text in turn receipts.
 - [x] Closed a Unicode bypass in trash path checks (v3.4.1)
   - [x] Check each lowercased segment before and after NFC normalization against all four deny lists. Tests cover both the policy and `sandboxedTrash`: a `.sqlite` rule blocks `a.sqlite\u0301.md` before moving the file but still allows `a.sqlité.md`.
+- [x] Expressive emoji and two-way reaction history (v3.5.0)
+  - [x] Defaulted `wanda/core` to one standard emoji with an optional allowlist. Mixed replies can react after completed read-only tools. Telegram maps to 68 native reactions or falls back to text for a pure reaction.
+  - [x] Added `turn-end` archive anchors and optional v2 assistant reaction metadata. Preserved ZWJ sequences through SQLite rebuilds. Added user reaction APIs backed by a locked, append-only `history/reactions.jsonl` with read-only snapshots capped at 8 MiB.

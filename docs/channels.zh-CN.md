@@ -67,7 +67,21 @@ import {
 
 渠道在流式输出或回合中断时使用 `turnText(turn, true)`，正常完成后使用 `turnText(turn)`。不要直接转发后端原始数据或序列化整个事件。最终发送前，对拼好的消息（包括渠道追加的文本）再调用一次 `redactSecrets` 兜底，然后再分块、编码和发送。
 
-用 `parseAgentOutput(text)` 剥离代码围栏外独占一行的提案、文件和反应指令。收到 `turn-end` 时调用 `resolveTurnReaction(parsed, turnReactionContext(turn, origin, outcome))`，不要手动拼装判断字段。只有正常完成且没有工具调用、文件请求、提案、权限拒绝、取消或追加输入尝试的交互回合才能带反应。正文取 `text`，纯文本渠道可展示 `displayText`。纯反应的 `text` 为空，权限被拒后不能把反应当作替代答复。
+#### 表情反应与归档锚点（v3.5.0）
+
+用 `parseAgentOutput(text)` 剥离代码围栏外独占一行的提案、文件和 `[[react: 🧧]]` 指令，以最后一个有效反应为准。`normalizeReactionEmoji(raw)` 现在默认接受任意单个标准 Unicode 表情，包括带肤色的表情和 ZWJ 组合。它通过 `normalizeStandardEmoji` 补齐缺失的表情样式选择符（如 `❤` → `❤️`）。`isStandardEmoji` 使用同一套校验规则，`MAX_REACTION_EMOJI_LENGTH` 为 32 个 UTF-16 代码单元。要沿用原来的 15 个表情，先定义 `const allowed = new Set(DEFAULT_REACTION_EMOJIS)`，再调用 `normalizeReactionEmoji(raw, allowed)` 或 `parseAgentOutput(text, { allowedReactions: allowed })`。
+
+收到 `turn-end` 时调用 `resolveTurnReaction(parsed, turnReactionContext(turn, origin, outcome))`。正文取 `text`，纯文本渠道可展示 `displayText`。只有反应时，`displayText` 会提供表情，不把它加进正文。只有正常完成的交互回合才能带反应。文件请求、提案、权限拒绝、取消、输出截断或尝试追加输入都会阻止反应。纯反应要求没有工具调用，不可见控制字符不算正文。有实质正文时，成功完成的只读查询也可附带反应（`readOnlyTools === true`）。工具未结算、失败、取消或有副作用风险，以及启动其他 Agent 或写入大脑资产时，均不附带反应。
+
+- `turn-end.archiveId` 是助手回复的归档锚点，`turn-end.userArchiveId` 是发起该回合的用户消息锚点。各自仅在对应记录成功追加后出现。向已有回合追加输入不会覆盖原用户锚点。这些值不是平台消息 ID。
+- `queryHistory` 返回的月度归档（`history/YYYY-MM.jsonl`）助手消息可带 `reaction`、`reactionOnly: true` 和 `reactionTarget`。目标为发起回合的用户消息锚点，缺失时省略。纯反应的 `text` 保留完整表情，混合回复则保留正文。归档记录 Agent 选择的表情，不随平台降级而改变，也不代表投递成功。
+
+#### 记录用户反应
+
+如果助手回复有 `archiveId`，由渠道适配器将平台上的这条回复关联到该锚点。记录用户对这条回复的反应时，不要用 `userArchiveId`。使用 `HistoryOptions`（`defaultCwd`、`allowedRoots`、`stateFile` 和该配置的 `historyArchiveEnabled` 设置）调用以下 `wanda/core` 同步接口：
+
+- `setHistoryReaction(options, { target: archiveId, emoji: "👍", chatKey })` 为该回复设置或替换用户反应，传入 `emoji: null` 即可清除。仅支持 `actor: "user"`（默认值），`chatKey` 可省略。检查返回的 `status`：`saved`、`disabled`、`invalid`、`locked` 或 `failed`。遇到锁冲突可稍后重试。
+- `readHistoryReactions(options, [archiveId])` 返回 `{ reactions, unavailable }`，通过 `reactions[archiveId]?.user` 取值；省略目标列表可读取全部当前反应。`history/reactions.jsonl` 只追加，不进入月度索引。每个目标按追加顺序以最后一条完整有效记录为准。读取不创建文件。路径不安全、文件读取期间发生变化、不可读或超过 8 MiB 时，返回空结果并标记 `unavailable: true`。文件缺失或归档关闭时，返回空结果且 `unavailable: false`。可用 `parseReactionRecord(line)` 校验单条 v1 记录。
 
 关于提交 PR：各平台的专属渠道代码建议保持在独立仓库中维护；如果你在扩展 Discord、飞书、微信等新通道时，发现 `wanda/core`（[`src/core-runtime.ts`](../src/core-runtime.ts)）存在通用接口缺口或需要修改 Wanda 源代码，欢迎直接提交聚焦通用能力的 Issue 或 PR 参与评审。
 

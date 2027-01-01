@@ -67,7 +67,21 @@ What the third-party channel owns:
 
 For channel output, use `turnText(turn, true)` during streaming or after an interrupted turn and `turnText(turn)` on completion. Do not forward raw backend data or serialize whole events. As a final safeguard, call `redactSecrets` on the assembled message before splitting, encoding, or sending it, including any channel-added text.
 
-Use `parseAgentOutput(text)` to remove standalone proposal, file and reaction directives outside code fences. On `turn-end`, use `resolveTurnReaction(parsed, turnReactionContext(turn, origin, outcome))` rather than assembling flags manually. Only a normally completed interactive turn without tools, files, proposals, permission denials, cancellation or attempted steering can carry a reaction. Use `text` for the body and `displayText` for a text-only channel. A pure reaction leaves `text` empty. Never use a reaction as a reply to a denied permission request.
+#### Reactions and archive IDs (v3.5.0)
+
+Use `parseAgentOutput(text)` to strip standalone proposal, file and `[[react: 🧧]]` lines outside code fences. The last valid reaction wins. By default, `normalizeReactionEmoji(raw)` now accepts any single standard Unicode emoji, including skin tones and ZWJ sequences. It uses `normalizeStandardEmoji` to restore missing presentation selectors (e.g. `❤` → `❤️`). `isStandardEmoji` checks the same rules; `MAX_REACTION_EMOJI_LENGTH` is 32 UTF-16 code units. To keep the previous 15 choices, define `const allowed = new Set(DEFAULT_REACTION_EMOJIS)` and call `normalizeReactionEmoji(raw, allowed)` or `parseAgentOutput(text, { allowedReactions: allowed })`.
+
+On `turn-end`, call `resolveTurnReaction(parsed, turnReactionContext(turn, origin, outcome))`. Use `text` for the body and `displayText` for a text-only channel. For a reaction alone, `displayText` supplies the emoji without adding it to the body. Only normally completed interactive turns qualify. File requests, proposals, permission denials, cancellation, truncated output and steering attempts suppress reactions. A reaction alone requires zero tools; invisible controls do not count as text. With a substantive reply, completed read-only lookups are also allowed (`readOnlyTools === true`). Pending, failed, cancelled or risky tools, agent launches and brain writes disqualify the turn.
+
+- `turn-end.archiveId` identifies the assistant row and `turn-end.userArchiveId` the user row that started the turn. Each is present only if that row was appended. Steering into an existing turn never replaces its user ID. These are archive anchors, not platform message IDs.
+- `queryHistory` returns optional `reaction`, `reactionOnly: true` and `reactionTarget` on assistant messages from `history/YYYY-MM.jsonl`. The target is the initiating user anchor when available. A pure reaction keeps the full emoji as `text`; a mixed reply keeps its body. The stored emoji reflects the agent’s intent, not a platform substitution or delivery receipt.
+
+#### Recording user reactions
+
+In the adapter, map the platform reply to its `archiveId` when present. Do not use `userArchiveId` for a reaction to the assistant’s reply. With `HistoryOptions` (`defaultCwd`, `allowedRoots`, `stateFile` and the profile’s `historyArchiveEnabled` setting), call these synchronous `wanda/core` helpers:
+
+- `setHistoryReaction(options, { target: archiveId, emoji: "👍", chatKey })` sets or replaces the user’s reaction to that reply. Pass `emoji: null` to clear it. Only `actor: "user"` is supported (the default); `chatKey` is optional. Check `status`: `saved`, `disabled`, `invalid`, `locked` or `failed`. Retry lock contention later.
+- `readHistoryReactions(options, [archiveId])` returns `{ reactions, unavailable }`. Read `reactions[archiveId]?.user`; omit the target list to read all active reactions. The last complete valid line per target wins in append order. `history/reactions.jsonl` is append-only and separate from the monthly index. Reads never create files. An unsafe, changing or unreadable file, or one over 8 MiB, returns an empty result with `unavailable: true`. A missing file or disabled archive returns an empty result with `unavailable: false`. `parseReactionRecord(line)` validates a single v1 record.
 
 Contributing back: keep platform-specific adapters in separate repositories. If extending to another channel (such as Discord, Feishu, or WeChat) uncovers a genuine general-purpose gap in `wanda/core`, open an Issue or PR focused on the headless surface in [`src/core-runtime.ts`](../src/core-runtime.ts).
 
