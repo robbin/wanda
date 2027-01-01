@@ -1,5 +1,4 @@
 import type { Bot, Context, InlineKeyboard } from "grammy";
-import { DEFAULT_REACTION_EMOJIS } from "../bridge/agent-output.js";
 import type { SessionManager } from "../bridge/session/manager.js";
 import { backendMessageKeys, t, resolveLocale, UiError, UiErrorCode, formatUiError, type Locale, type MessageKey } from "../i18n.js";
 import { log, logTelegramError, redactSecrets } from "../logger.js";
@@ -7,6 +6,7 @@ import { AttachmentError } from "./attachments.js";
 import { abortable, checkAbort, telegramError, telegramRetry as retry, sendFormatted as formatted, splitText, splitPlainText } from "./formatter.js";
 import type { OutputQueue } from "./output-queue.js";
 import { redactTelegramText } from "./provider-actions.js";
+import { resolveTelegramReaction } from "./reactions.js";
 import { chatKeyFromContext, isThreadNotFoundError, logTopicDeliveryError, parseChatKey, threadOption } from "./topics.js";
 import { DeletedTopicError, MAX_PENDING_DELIVERIES, type TelegramBotConfig } from "./ui-host.js";
 
@@ -56,7 +56,7 @@ export function createDelivery(bot: Bot, config: TelegramBotConfig, manager: Ses
     }
   });
   const setMessageReaction = async (chatKey: string, messageId: number, emoji: string, extraSignal: AbortSignal): Promise<boolean> => {
-    const allowed = DEFAULT_REACTION_EMOJIS.find(value => value === (emoji === "❤️" ? "❤" : emoji));
+    const allowed = resolveTelegramReaction(emoji);
     if (!allowed || !Number.isSafeInteger(messageId) || messageId <= 0 || isTopicDeleted(chatKey) || shutdownSignal.aborted || extraSignal.aborted) return false;
     // One bounded attempt: a 429 or unsupported reaction must never hold up the text fallback.
     const signal = AbortSignal.any([shutdownSignal, extraSignal, AbortSignal.timeout(2000)]);

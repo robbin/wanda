@@ -6,6 +6,7 @@ import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { t as text } from "../src/i18n.js";
 import { formatFinalReply, formatPreview } from "../src/telegram/progress-format.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
+import { resolveTelegramReaction, TELEGRAM_REACTION_EMOJIS } from "../src/telegram/reactions.js";
 import { deferred, until } from "./fixture-helpers.js";
 import { emitUpdate, mockTelegram, sends } from "./telegram-helpers.js";
 
@@ -15,6 +16,33 @@ function makeTurn(body = directive) {
   turn.currentSegmentText = body;
   return turn;
 }
+
+test("Telegram native spellings round-trip and selectors and skin tones are removed only after validation", () => {
+  assert.equal(new Set(TELEGRAM_REACTION_EMOJIS).size, 68);
+  for (const emoji of TELEGRAM_REACTION_EMOJIS) assert.equal(resolveTelegramReaction(emoji), emoji);
+  for (const [emoji, expected] of [
+    ["❤️", "❤"], ["❤️‍🔥", "❤‍🔥"], ["🕊️", "🕊"], ["✍️", "✍"], ["☃️", "☃"], ["🤷‍♂️", "🤷‍♂"], ["🤷‍♀️", "🤷‍♀"],
+    ["🍾", "🍾"], ["🎄", "🎄"], ["🤩", "🤩"], ["😎", "😎"], ["🫡", "🫡"],
+    ["👍🏻", "👍"], ["👏🏽", "👏"], ["🙏🏼", "🙏"], ["👌🏾", "👌"], ["🤷🏽‍♀️", "🤷‍♀"], ["👨🏽‍💻", "👨‍💻"],
+  ] as const) assert.equal(resolveTelegramReaction(emoji), expected, emoji);
+  // The saluting face is not a Unicode emoji modifier base.
+  for (const emoji of ["🫡🏻", "👍\uFE0F", "❤️\uFE0F", "❤\uFE0E", "\uFE0F❤", "👍🏻🏻", "👍👍", "", "a", "🥑", "🖕", "🖕🏽", "🤬", "🤮", "💩", "🤡"])
+    assert.equal(resolveTelegramReaction(emoji), undefined, emoji);
+});
+
+test("semantic fallbacks cover celebrations, affection, daily life, humor, work and empathy", () => {
+  for (const [target, sources] of [
+    ["🎉", "🧧 🎆 🎇 🎊 🎂 🍰 🥳 🎈 🎁 🏮 🧨"], ["🍾", "🥂 🍻"],
+    ["❤", "🫶 🫶🏾 💕 💖 💗 💓 💞 💝 ♥️ 🤍 🧡 💛 💚 💙 💜"], ["🥰", "🌸 🌺 🌷 🌹 🌻 💐 🌼"],
+    ["🤗", "☕ 🍵 🫖 🧋 🫂 🥹 ☺️ 😊 😌 🌙 ☀️ 🌈 🍀 🌱"], ["🤩", "✨ 🌟 ⭐"],
+    ["🤣", "😂 😄 😃 😀 😆"], ["😁", "😅 😉 😜 😋"], ["🙈", "🤭 🫣"],
+    ["🔥", "💪 💪🏽 🚀 🎯"], ["👏", "🙌 ✅"], ["🏆", "🥇 🏅 👑"],
+    ["🤔", "🧐 💡 📌"], ["✍", "📝 📚"], ["👨‍💻", "💻 👩‍💻 👩🏽‍💻"], ["😢", "😔 😞 😟 😮‍💨 🌧️"], ["😴", "😪"],
+  ] as const) {
+    assert.ok(TELEGRAM_REACTION_EMOJIS.includes(target));
+    for (const emoji of sources.split(" ")) assert.equal(resolveTelegramReaction(emoji), target, emoji);
+  }
+});
 
 test("streaming hides partial and complete reaction lines, but keeps inline and fenced examples", () => {
   for (const tail of ["[[", "[[r", "[[rea", "[[REACT:", "[[reac[credential hidden]", "[[react: 👍[credential hidden]",
@@ -94,6 +122,50 @@ test("a native reaction targets the incoming topic message, then removes only it
   assert.ok(h.calls.indexOf(reactions(h)[0]!) < h.calls.indexOf(calls(h, "deleteMessage")[0]!));
   assert.equal(edits(h).length, 0); assert.equal(sends(h).length, 1);
 });
+
+for (const [emoji, body] of [["🥑", ""], ["🥑", "Hello"], ["🖕", "Hello"], ["💩", "Hello"]] as const)
+  test(`no native request for ${emoji}: ${body ? "deliver only the body" : "fall back to the original emoji"}`, async t => {
+    const h = mockTelegram(t);
+    h.manager.setFooterEnabled("1", false);
+    await h.startHeldTurn();
+    await finish(h, `[[react:${emoji}]]\n${body}`);
+    await until(() => edits(h).length && !h.ui.outputQueueStats().pending);
+    assert.equal(reactions(h).length, 0);
+    assert.equal(calls(h, "deleteMessage").length, 0);
+    assert.equal(sends(h).length, 1);
+    assert.deepEqual(edits(h).map(c => c.payload.text), [body || emoji]);
+  });
+
+test("a rejected semantic fallback preserves the original pure emoji in text and history", async t => {
+  const h = mockTelegram(t, {}, "normal", { api: method => {
+    if (method === "setMessageReaction") throw new Error("unsupported");
+  } });
+  await h.startHeldTurn(); await finish(h, "[[react:🧧]]");
+  await until(() => edits(h).length && !h.ui.outputQueueStats().pending);
+  assert.deepEqual(reactions(h).map(c => c.payload.reaction), [[{ type: "emoji", emoji: "🎉" }]]);
+  assert.deepEqual(edits(h).map(c => c.payload.text), ["🧧"]);
+  const row = scanHistory(h.manager.memoryOptions()).rows.find(r => r.role === "assistant")!;
+  assert.equal(row.text, "🧧"); assert.equal(row.reaction, "🧧"); assert.equal(row.reactionOnly, true);
+});
+
+for (const scenario of ["completed read", "unsettled read", "write"] as const)
+  test(`mixed Telegram replies and history agree after a ${scenario}`, async t => {
+    const h = mockTelegram(t);
+    h.manager.setFooterEnabled("1", false);
+    await h.startHeldTurn();
+    await emitUpdate(h, { sessionUpdate: "tool_call", toolCallId: "first", status: "completed", name: scenario === "write" ? "write_file" : "view_file" });
+    if (scenario === "unsettled read")
+      await emitUpdate(h, { sessionUpdate: "tool_call", toolCallId: "pending", status: "in_progress", name: "view_file" });
+    await finish(h, "[[react:☕]]\nGood morning!");
+    await until(() => edits(h).some(c => c.payload.text === "Good morning!") && !h.ui.outputQueueStats().pending);
+    const eligible = scenario === "completed read";
+    assert.deepEqual(reactions(h).map(c => c.payload.reaction), eligible ? [[{ type: "emoji", emoji: "🤗" }]] : []);
+    if (eligible) assert.ok(h.calls.indexOf(edits(h).at(-1)!) < h.calls.indexOf(reactions(h)[0]!));
+    const row = scanHistory(h.manager.memoryOptions()).rows.find(r => r.role === "assistant")!;
+    assert.equal(row.text, "Good morning!");
+    assert.equal(row.reaction, eligible ? "☕" : undefined);
+    assert.equal(row.reactionTarget, eligible ? h.events.find(e => e.kind === "turn-end")!.userArchiveId : undefined);
+  });
 
 test("a pending steer blocks reactions on the original message before acknowledgement", async t => {
   const h = mockTelegram(t);
@@ -218,10 +290,11 @@ test("only a short standard sticker emoji becomes ordinary input; no pack, downl
   const h = mockTelegram(t);
   const native = t.mock.method(h.manager, "nativeCommand"), answer = t.mock.method(h.manager, "answerQuestionText");
   const submit = t.mock.method(h.manager, "submitBatch", async (..._args: Parameters<typeof h.manager.submitBatch>) => {});
-  for (const emoji of [undefined, "/cancel", "a", "👍👍", "🔥".repeat(20), "❤", "🫡", "👩‍💻"]) {
+  const accepted = ["❤", "🫡", "👩‍💻", "❤‍🔥", "🤷🏽‍♀", "👩🏽‍💻"];
+  for (const emoji of [undefined, "/cancel", "a", "👍👍", "🔥".repeat(20), "👍\uFE0F", ...accepted]) {
     await h.media({ sticker: { emoji, set_name: "private pack", file_id: "unused" } });
   }
-  await until(() => submit.mock.callCount() === 3);
-  assert.deepEqual(submit.mock.calls.map(c => c.arguments[1].text), ["❤", "🫡", "👩‍💻"]);
+  await until(() => submit.mock.callCount() === accepted.length);
+  assert.deepEqual(submit.mock.calls.map(c => c.arguments[1].text), accepted);
   assert.equal(calls(h, "getFile").length, 0); assert.equal(native.mock.callCount(), 0); assert.equal(answer.mock.callCount(), 0);
 });

@@ -1,6 +1,7 @@
 import type { Context } from "grammy";
 import type { CronScheduler } from "../bridge/cron/scheduler.js";
 import type { InboundBatch } from "../bridge/session/manager.js";
+import { isStandardEmoji } from "../core/emoji.js";
 import { logTelegramError } from "../logger.js";
 import { downloadAttachment, IMAGE_MIME_TYPES, MAX_ATTACHMENT_BYTES, MAX_INLINE_IMAGE_BYTES, type AttachmentSource } from "./attachments.js";
 import { InboundBatcher, type InboundEntry } from "./inbound-batcher.js";
@@ -232,11 +233,10 @@ export function createInbound({ bot, config, manager, output, delivery, fetch, h
       textLength: text.length, text, source })?.catch(deliveryError);
   };
 
-  const standardEmoji = /^\p{RGI_Emoji}$/v;
   const enqueueSticker = async (ctx: Context) => {
     const emoji = ctx.message?.sticker?.emoji;
-    // Accept one standard emoji, including text-default forms such as a bare heart.
-    if (typeof emoji === "string" && emoji.length <= 16 && (standardEmoji.test(emoji) || standardEmoji.test(emoji + "\uFE0F"))) {
+    // Validate the sticker but preserve its original spelling as user input.
+    if (typeof emoji === "string" && isStandardEmoji(emoji)) {
       enqueue(ctx, undefined, emoji);
     } else await delivery.reply(ctx, delivery.ct(ctx, "unsupportedMessage"));
   };
