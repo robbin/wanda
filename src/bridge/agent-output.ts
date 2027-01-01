@@ -175,7 +175,7 @@ export function turnReactionContext(
 export function resolveTurnReaction(parsed: ParsedAgentOutput, turn: TurnReactionContext) {
   const { outbound, proposals } = parsed;
   const { text } = outbound;
-  const hasText = /[^\s\p{Cf}\p{Cc}]/u.test(text);
+  const hasText = /[^\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(text);
   const baseEligible = turn.origin === "interactive" && turn.outcome === "completed" &&
     !turn.terminationReason && !turn.cancelSource && !turn.hadPermissionDenial && !turn.abnormalStop &&
     !turn.loopAborted && !turn.textTruncated && !turn.steerAttempted && turn.steerCount === 0 &&

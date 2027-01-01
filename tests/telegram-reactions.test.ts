@@ -167,6 +167,20 @@ for (const scenario of ["completed read", "unsettled read", "write"] as const)
     assert.equal(row.reactionTarget, eligible ? h.events.find(e => e.kind === "turn-end")!.userArchiveId : undefined);
   });
 
+test("default-ignorable marks after a read deliver only completion status, not a native reaction", async t => {
+  const h = mockTelegram(t);
+  h.manager.setFooterEnabled("1", false);
+  for (const suffix of ["\u034F", "\uFE0F"]) {
+    const before = edits(h).length;
+    await h.startHeldTurn();
+    await emitUpdate(h, { sessionUpdate: "tool_call", toolCallId: "read", name: "view_file", status: "completed" });
+    await finish(h, "[[react:👍]]\n" + suffix);
+    await until(() => edits(h).length > before && !h.ui.outputQueueStats().pending);
+    assert.equal(reactions(h).length, 0);
+    assert.equal(edits(h).at(-1)?.payload.text, text("zh", "completed"));
+  }
+});
+
 test("a pending steer blocks reactions on the original message before acknowledgement", async t => {
   const h = mockTelegram(t);
   const ack = deferred<SteerResult>(), steer = t.mock.fn(() => ack.promise);

@@ -4,7 +4,7 @@ import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { PromptResult } from "../src/backend/types.js";
 import { scanHistory, syncHistoryIndex } from "../src/bridge/memory/history.js";
-import { parseAgentOutput, queryHistory, resolveTurnReaction, turnReactionContext, turnText } from "../src/core-runtime.js";
+import { MEMORY_FLUSH_PROMPT, parseAgentOutput, queryHistory, resolveTurnReaction, turnReactionContext, turnText } from "../src/core-runtime.js";
 import { formatFinalReply } from "../src/telegram/progress-format.js";
 import { busySetup } from "./busy-helpers.js";
 import { deferred, until } from "./fixture-helpers.js";
@@ -154,6 +154,49 @@ test("a native steer starting a new turn after settlement owns a fresh user anch
   assert.equal(reply.reactionOnly, true);
 });
 
+for (const disposition of ["started", "queued"] as const)
+  test(`Pi steer during a memory flush: ${disposition} preserves the correct archive policy`, async t => {
+    const h = busySetup(t, "pi"), next = deferred<PromptResult>();
+    await h.manager.prompt("1", "First");
+    h.prompts[0]!.resolve({ stopReason: "end_turn" });
+    await until(() => !h.manager.snapshot("1").turn);
+    const compact = h.manager.compact("1");
+    await until(() => h.prompts.length === 2);
+    const flush = h.prompts[1]!;
+    assert.equal(flush.text, MEMORY_FLUSH_PROMPT);
+    h.client.steer = async () => {
+      if (disposition === "queued") return { status: "delivered", disposition };
+      flush.resolve({ stopReason: "end_turn" });
+      await until(() => !h.manager.snapshot("1").turn);
+      return { status: "delivered", disposition, rpcId: 3, promise: next.promise };
+    };
+    await h.manager.prompt("1", "Second");
+    h.update(flush.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hello\n[[react:👍]]" } });
+    (disposition === "started" ? next : flush).resolve({ stopReason: "end_turn" });
+    await compact;
+    await until(() => !h.manager.snapshot("1").turn);
+    const end = h.events.findLast(e => e.kind === "turn-end")!;
+    const { rows } = scanHistory(h.manager.memoryOptions());
+    const user = rows.find(r => r.text === "Second")!;
+    assert.equal(user.origin, "interactive");
+    const reply = rows.find(r => r.role === "assistant");
+    if (disposition === "queued") {
+      assert.equal(end.origin, "memory_consolidation");
+      assert.equal(end.userArchiveId, undefined);
+      assert.equal(end.archiveId, undefined);
+      assert.equal(reply, undefined);
+      return;
+    }
+    assert.equal(end.origin, "interactive");
+    assert.ok(end.archiveId && end.userArchiveId);
+    assert.equal(end.userArchiveId, user.id);
+    assert.equal(reply?.id, end.archiveId);
+    assert.equal(reply.origin, "interactive");
+    assert.equal(reply.reactionTarget, end.userArchiveId);
+    assert.equal(reply.reaction, "👍");
+    assert.equal(formatFinalReply(end.turn, end.outcome, "en", undefined, end.origin).reaction, "👍");
+  });
+
 for (const mode of ["disabled", "failed", "empty input", "empty output"]) test(`turn-end only exposes successful archive IDs: ${mode}`, async t => {
   const h = busySetup(t);
   if (mode === "disabled") h.manager["config"].historyArchiveEnabled = false;
@@ -186,6 +229,23 @@ test("background delivery keeps file requests but neither delivers nor archives 
   const row = scanHistory(h.manager.memoryOptions()).rows.find(r => r.role === "assistant")!;
   assert.equal(row.origin, "background");
   assert.equal(row.text, `[bg #${task.id}] ok\nDone`);
+});
+
+test("default-ignorable marks cannot create an assistant archive or reaction after a read", async t => {
+  const h = busySetup(t);
+  await h.manager.newSession("1");
+  const { tracker, state } = h.manager["runtimes"].get("1")!;
+  for (const suffix of ["\u034F", "\uFE0F", "\u034F\uFE0F\u200D"]) {
+    const turn = tracker.register(state.activeSessionId!, 1);
+    tracker.update({ sessionUpdate: "tool_call", toolCallId: "read", name: "view_file", status: "completed" });
+    turn.currentSegmentText = "[[react:👍]]\n" + suffix;
+    tracker.settle(1);
+    const end = h.events.findLast(e => e.kind === "turn-end")!;
+    assert.equal(turnReactionContext(end.turn, end.origin, end.outcome).readOnlyTools, true);
+    assert.equal(end.archiveId, undefined);
+    assert.equal(formatFinalReply(end.turn, end.outcome, "en", undefined, end.origin).reaction, undefined);
+  }
+  assert.deepEqual(scanHistory(h.manager.memoryOptions()).rows, []);
 });
 
 for (const scenario of ["completed", "unsettled", "approval only", "write"] as const)

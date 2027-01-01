@@ -131,13 +131,22 @@ test("only completed, known read-only tools allow mixed reactions", () => {
 });
 
 test("invisible text cannot turn a pure reaction into a mixed reply after read-only tools", () => {
-  for (const suffix of ["", "\n\u200B", "\n \t\u200D\u2060\u0000", "\n\u0007"]) {
+  for (const suffix of ["", "\n\u200B", "\n\u034F", "\n\uFE0F", "\n\u034F\uFE0F\u200D", "\n \t\u200D\u2060\u0000", "\n\u0007"]) {
     const parsed = parseAgentOutput(only + suffix);
     assert.equal(resolveTurnReaction(parsed, turn).reactionOnly, true);
     const blocked = resolveTurnReaction(parsed, { ...turn, toolCount: 1, readOnlyTools: true });
     assert.equal(blocked.reaction, undefined);
     assert.equal(blocked.displayText, "");
     assert.equal(blocked.invalidReactionOnly, true);
+  }
+});
+
+test("visible emoji still count as reply text after read-only tools", () => {
+  for (const body of ["👍", "❤️", "❤️‍🔥", "🧧"]) {
+    const reply = resolveTurnReaction(parseAgentOutput(only + "\n" + body), { ...turn, toolCount: 1, readOnlyTools: true });
+    assert.equal(reply.displayText, body);
+    assert.equal(reply.reaction, "👍");
+    assert.equal(reply.reactionOnly, false);
   }
 });
 

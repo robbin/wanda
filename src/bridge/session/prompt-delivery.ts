@@ -66,6 +66,13 @@ function promptArchive(content: string | PromptContentBlock[], options?: { archi
   return { originalText, archiveText, archive, command };
 }
 
+// Set before prompt/registration callbacks. An attached steer must not relabel the aggregate reply.
+function initTurnArchive(r: Runtime, origin: HistoryOrigin, originalText: string, archive?: boolean) {
+  if (r.tracker.activeTurn) return;
+  r.archiveOrigin = origin;
+  r.archiveTurn = !(archive === false && (originalText === MEMORY_FLUSH_PROMPT || /^\/compact(?:\s|$)/.test(originalText)));
+}
+
 export class PromptDelivery {
   constructor(private readonly env: SessionEnvironment, private readonly host: DeliveryPorts) {}
   private get instructionsEnabled() { return this.env.config.sessionInstructions !== false; }
@@ -191,9 +198,7 @@ export class PromptDelivery {
       this.prepare(chatKey, r, content, originalText, command, options);
     this.host.asyncOutput.flush(chatKey);
     const origin = options?.origin ?? "interactive";
-    // Steering input has its own source, but cannot relabel the aggregate assistant reply.
-    // Set before prompt/registration callbacks; resets, failures and cancellation keep it too.
-    if (!r.tracker.activeTurn) { r.archiveOrigin = origin; r.archiveTurn = !(options?.archive === false && (originalText === MEMORY_FLUSH_PROMPT || /^\/compact(?:\s|$)/.test(originalText))); }
+    initTurnArchive(r, origin, originalText, options?.archive);
     const sessionId = r.state.activeSessionId!;
     const clearPendingSkills = () => { if (nextSkills && liveSession.skillSnapshotPending === nextSkills) liveSession.skillSnapshotPending = undefined; };
     if (nextSkills) liveSession.skillSnapshotPending = nextSkills;
@@ -305,11 +310,12 @@ export class PromptDelivery {
     if (result.status === "not_delivered") throw new UiError(UiErrorCode.SteerNotDelivered);
     if (result.status === "possibly_delivered") throw new UiError(UiErrorCode.SteerUncertain);
     if (r.session && r.sessionEpoch === epoch) this.commitInteraction(chatKey, r, options?.interactiveAt);
-    const { archive, archiveText } = promptArchive(content, options);
+    const { originalText, archive, archiveText } = promptArchive(content, options);
     const userArchiveId = archive ? this.host.archive(chatKey, "user", "message", archiveText) : undefined;
     if (result.disposition === "started") {
       if (!r.session || r.sessionEpoch !== epoch) throw new UiError(UiErrorCode.SteerUncertain);
       if (result.rpcId === undefined || !result.promise) throw new UiError(UiErrorCode.SteerUncertain);
+      initTurnArchive(r, "interactive", originalText, options?.archive);
       started = this.trackPrompt(r, { rpcId: result.rpcId, promise: result.promise }, userArchiveId, options?.explicitSkill);
     } else if (r.tracker.activeTurn === previous) {
       previous.steerCount++;
