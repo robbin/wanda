@@ -48,6 +48,14 @@ test("one pure policy covers merged credential rules and named-profile state", (
   assert.equal(isSensitiveWritePath("custom/wanda.lock"), true);
   assert.equal(isProtectedStatePath("/custom/wanda.lock.reclaim.abc", protectedStatePaths("/custom/state.json")), true);
 });
+test("shared reaction lock aliases are protected independently of the state directory", () => {
+  const states = protectedStatePaths("/other/profile/state.json");
+  const base = "/workspace/history/reactions.jsonl";
+  for (const suffix of ["", ".tmp-uuid", ".reclaim", ".reclaim-id/marker", "-backup", "/child"])
+    assert.ok(isProtectedStatePath(base + ".lock" + suffix, states), suffix);
+  for (const suffix of ["", ".locked", ".locksmith"]) assert.equal(isProtectedStatePath(base + suffix, states), false);
+});
+
 test("ordinary attachments pass; credentials, credential symlinks and other profiles never leave", t => {
   const root = temp(t), options = { baseCwd: root, allowedRoots: [root], stateFile: resolve(root, "own/state.json") };
   const put = (name: string) => { const path = resolve(root, name); fs.mkdirSync(dirname(path), { recursive: true }); fs.writeFileSync(path, "needle"); return path; };

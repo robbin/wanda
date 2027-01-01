@@ -12,7 +12,7 @@ export function isProtectedStatePath(path: string, states: string[]): boolean {
   // Cover descendants and .tmp/.lock as well as -wal/-shm/-journal/rebuild aliases.
   const target = pathRuleKey(resolve(path));
   // Shared by all profiles editing the same workspace, not tied to a state directory.
-  if (/(?:^|\/)schedules\.json\.lock(?:[./-]|$)/.test(target)) return true;
+  if (/(?:^|\/)(?:schedules\.json|reactions\.jsonl)\.lock(?:[./-]|$)/.test(target)) return true;
   return states.some(state => {
     const key = pathRuleKey(state);
     return target === key || target.startsWith(key + "/") || target.startsWith(key + ".") || target.startsWith(key + "-");

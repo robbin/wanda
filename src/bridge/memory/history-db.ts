@@ -9,12 +9,9 @@ import { canonicalPath, within } from "../../core/paths.js";
 import { tokenizeForFts } from "../../core/search-terms.js";
 import { log } from "../../logger.js";
 import { cleanHistoryField, redactHistory } from "../../core/text-redaction.js";
-import { isSensitivePath } from "../../policy/sensitive-paths.js";
-import { protectedStatePaths, isProtectedStatePath } from "../../policy/state-paths.js";
+import { historyLocation, unsafeHistoryPath as fail, type HistoryOptions } from "./history-path.js";
 
-export interface HistoryOptions {
-  defaultCwd: string; allowedRoots: string[]; stateFile: string; historyArchiveEnabled?: boolean; now?: Date;
-}
+export { EmptyArchive, type HistoryOptions } from "./history-path.js";
 export type HistoryKind = "message" | "async" | "partial" | "scheduled";
 const historyOrigins = ["interactive", "scheduled", "memory_consolidation", "review", "background"] as const;
 export type HistoryOrigin = typeof historyOrigins[number];
@@ -31,27 +28,6 @@ export const MAX_HISTORY_TEXT_CHARACTERS = MAX_HISTORY_TEXT_CHARS;
 export const monthName = /^\d{4}-(?:0[1-9]|1[0-2])$/;
 const archiveName = /^\d{4}-(?:0[1-9]|1[0-2])\.jsonl$/;
 
-function fail(): never { throw new Error("unsafe history path"); }
-
-function location(options: HistoryOptions, create: boolean) {
-  const raw = resolve(options.defaultCwd), cwd = realpathSync(raw), directory = resolve(cwd, "history");
-  const states = protectedStatePaths(options.stateFile);
-  if (!options.allowedRoots.some(root => within(cwd, canonicalPath(root)) &&
-      (within(raw, resolve(root)) || within(raw, canonicalPath(root)))) || states.some(s => within(s, cwd))) fail();
-  for (const name of [raw, cwd]) {
-    for (let p = name;; p = dirname(p)) {
-      if (isSensitivePath(p) || isProtectedStatePath(p, states)) fail();
-      if (p === dirname(p)) break;
-    }
-  }
-  if (create) mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const stat = optionalStat(directory);
-  if (!create && !stat) throw new EmptyArchive();
-  if (!stat?.isDirectory() || realpathSync(directory) !== directory) fail();
-  if (create && (stat.mode & 0o7777) !== 0o700) chmodSync(directory, 0o700);
-  return directory;
-}
-
 export { tokenizeForFts };
 
 function limitText(text: string, maximum: number): string {
@@ -66,15 +42,18 @@ export interface AppendHistoryResult { status: AppendHistoryStatus; id?: string 
 export interface HistoryRow extends Omit<HistoryEntry, "origin"> {
   ts: string; file: string; line: number; offset: number; anchor: string; truncated?: boolean; v?: 1 | 2; id?: string; origin?: HistoryOrigin;
 }
+export function isReactionTarget(target: unknown): target is string {
+  return typeof target === "string" && target.length > 0 && target.length <= 256 &&
+    !/[\p{Cc}\p{Cf}\s]/u.test(target) && redactHistory(target) === target;
+}
+
 function reactionMetadata(entry: HistoryReactionMetadata, allowOnly: boolean): HistoryReactionMetadata | undefined {
   if (typeof entry.reaction !== "string") return;
   const reaction = normalizeStandardEmoji(entry.reaction);
   if (!reaction) return;
   const metadata: HistoryReactionMetadata = { reaction };
   if (allowOnly && entry.reactionOnly === true) metadata.reactionOnly = true;
-  const target = entry.reactionTarget;
-  if (typeof target === "string" && target.length > 0 && target.length <= 256 &&
-      !/[\p{Cc}\p{Cf}\s]/u.test(target) && redactHistory(target) === target) metadata.reactionTarget = target;
+  if (isReactionTarget(entry.reactionTarget)) metadata.reactionTarget = entry.reactionTarget;
   return metadata;
 }
 
@@ -218,8 +197,6 @@ function sync(db: DatabaseSync, dir: string) {
   return unavailable;
 }
 
-export class EmptyArchive extends Error {}
-
 function retireLegacyCache(dir: string, stateFile: string) {
   try {
     const stat = optionalStat(dir);
@@ -263,7 +240,7 @@ function beginHistory(db: DatabaseSync, dir: string, existing: boolean, rebuild:
 }
 
 function historyTransaction<T>(options: HistoryOptions, work: (db: DatabaseSync, unavailable: boolean) => T, rebuild: boolean, appendDir?: string): T {
-  const dir = appendDir ?? location(options, false), parent = resolve(canonicalPath(dirname(options.stateFile)), "cache", "history");
+  const dir = appendDir ?? historyLocation(options, false), parent = resolve(canonicalPath(dirname(options.stateFile)), "cache", "history");
   const { DatabaseSync } = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
   const path = resolve(parent, createHash("sha256").update(dir).digest("hex").slice(0, 24) + ".sqlite");
   if (within(parent, dir) || canonicalPath(options.stateFile) === path) fail();
@@ -318,7 +295,7 @@ export function appendHistoryChecked(options: HistoryOptions, entry: HistoryEntr
     const now = options.now ?? new Date(), ts = now.toISOString();
     const name = `${String(now.getFullYear()).padStart(4, "0")}-${String(now.getMonth() + 1).padStart(2, "0")}.jsonl`;
     if (!archiveName.test(name)) fail();
-    const dir = location(options, true), path = resolve(dir, name);
+    const dir = historyLocation(options, true), path = resolve(dir, name);
     const id = entry.idempotencyKey ? "idem-" + createHash("sha256").update(entry.idempotencyKey).digest("hex").slice(0, 32) : randomUUID();
     const record = { v: 2, id, origin: entry.origin, ts, role: entry.role, chatKey: cleanHistoryField(entry.chatKey),
       ...(entry.threadId !== undefined ? { threadId: entry.threadId } : {}),

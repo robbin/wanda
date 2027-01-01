@@ -550,6 +550,7 @@ test("core-runtime exports expected headless runtime surface", () => {
     "CRON_LIST_TOOL", "CRON_UPSERT_TOOL", "CRON_DELETE_TOOL", "runCronTool",
     "StateStore", "SessionManager", "MEMORY_FLUSH_PROMPT", "turnText", "rawTurnText", "encodeChatKey", "parseChatKey",
     "seedSkillManager", "loadLongTermMemory", "MAX_MEMORY_BYTES", "queryHistory", "knowledgeCapture",
+    "setHistoryReaction", "readHistoryReactions", "parseReactionRecord",
     "extractOutboundFiles", "prepareOutboundFile", "OutboundFileError",
     "parseAgentOutput", "extractReactionDirectives", "normalizeReactionEmoji", "DEFAULT_REACTION_EMOJIS", "resolveTurnReaction", "turnReactionContext", "turnToolCount",
     "extractSkillProposalDirectives", "saveUpload", "UPLOAD_FAILED", "DEFAULT_UPLOAD_DIR_NAME",

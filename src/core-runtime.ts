@@ -86,6 +86,10 @@ export {
   type MemoryFailure, type MemoryBackupInspectResult, type MemoryBackupBlockedReason,
 } from "./bridge/memory/store.js";
 export { queryHistory, type HistoryOptions, type HistoryOrigin } from "./bridge/memory/history.js";
+export {
+  setHistoryReaction, readHistoryReactions, parseReactionRecord, type ReactionActor, type HistoryReactionRecord,
+  type SetHistoryReactionInput, type SetHistoryReactionResult, type ReadHistoryReactionsResult,
+} from "./bridge/memory/reactions.js";
 export type { HistoryQuery, HistoryQueryResult, QueryMessage, QuerySession, QueryError } from "./bridge/memory/history-query.js";
 export {
   knowledgeCapture,
