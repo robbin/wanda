@@ -306,22 +306,47 @@ test("read-only declarations intersect the inherited backend policy before the f
 });
 
 for (const backend of ["pi", "claude"] as const) test(`${backend}: only settled, successful reads admit mixed replies`, async t => {
-  const h = busySetup(t, backend, { readOnlyTools: ["lookup"] });
+  const clientPolicy = normalizeCapabilityPolicy({ filesystem: { enforceRoots: true, allowedRoots: ["/work"] } });
+  const h = busySetup(t, backend, { readOnlyTools: ["lookup"], clientPolicy });
   await h.manager.newSession("1");
   const { tracker, state } = h.manager["runtimes"].get("1")!;
   const prefix = backend === "pi" ? "mcp__wanda_fs__" : "mcp__wanda-fs__";
-  for (const status of ["completed", "failed", "cancelled", "pending", "write", "conflict"]) {
+  const sessionId = state.activeSessionId!;
+  let mounted: string | undefined;
+  h.client.hasSandboxedFs = id => id === mounted;
+  for (const status of ["unmounted", "completed", "failed", "cancelled", "pending", "write", "conflict", "detached"]) {
+    mounted = status === "unmounted" ? undefined : status === "detached" ? "other" : sessionId;
     const turn = tracker.register(state.activeSessionId!, 1);
     tracker.approvedTool({ name: "lookup" });
     tracker.update({ sessionUpdate: "tool_call", toolCallId: "extension", name: "lookup", status: "completed" });
     tracker.update({ sessionUpdate: "tool_call", toolCallId: "file", name: prefix + (status === "write" ? "fs_edit" : "fs_search") });
     tracker.update({ sessionUpdate: "tool_call_update", toolCallId: "file",
-      status: ["write", "conflict"].includes(status) ? "completed" : status, ...(status === "conflict" && { kind: "execute" }) });
+      status: ["write", "conflict", "unmounted", "detached"].includes(status) ? "completed" : status, ...(status === "conflict" && { kind: "execute" }) });
     tracker.settle(1);
-    assert.equal(turn.replayRisk, status === "write" || status === "conflict");
+    assert.equal(turn.replayRisk, ["write", "conflict", "unmounted", "detached"].includes(status));
     const context = turnReactionContext(turn, "interactive", "completed");
     assert.equal(resolveTurnReaction(parseAgentOutput("Found it!\n[[react:☕]]"), context).reaction, status === "completed" ? "☕" : undefined);
     assert.equal(resolveTurnReaction(parseAgentOutput("[[react:☕]]"), context).reaction, undefined);
+  }
+});
+
+test("a filesystem approval requires both an allowed server and a live session mount", async t => {
+  const filesystem = { enforceRoots: true, allowedRoots: ["/work"] };
+  for (const mode of ["absent", "denied", "excluded", "unconfirmed", "unavailable", "mounted"]) {
+    const clientPolicy = mode === "absent" ? undefined : normalizeCapabilityPolicy({
+      filesystem, ...(mode === "denied" && { allowedMcpServers: [] }),
+      ...(mode === "excluded" && { allowedTools: ["mcp__wanda_fs__fs_list"] }),
+    });
+    const h = busySetup(t, "pi", { clientPolicy });
+    if (mode === "unavailable") h.client.hasSandboxedFs = () => { throw new Error("session_closed"); };
+    else if (mode !== "unconfirmed") h.client.hasSandboxedFs = () => true;
+    await h.manager.newSession("1");
+    const { tracker, state } = h.manager["runtimes"].get("1")!;
+    const turn = tracker.register(state.activeSessionId!, 1);
+    tracker.approvedTool({ name: "mcp__wanda_fs__fs_read" });
+    assert.equal(turn.hadToolCalls, true);
+    assert.equal(turn.replayRisk, mode !== "mounted");
+    tracker.settle(1);
   }
 });
 

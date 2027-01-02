@@ -3,6 +3,7 @@
 import { isPlainObject as isRecord } from "../../core/values.js";
 import { capabilityDenial, mcpServerAllowed, deserializeCapabilityPolicy, serializeCapabilityPolicy,
   type NormalizedCapabilityPolicy } from "../../policy/capability-policy.js";
+import { isDeleteToolName } from "../../policy/file-tool-names.js";
 import { SANDBOXED_FS_MCP_SERVER_NAME, SANDBOXED_FS_TOOLS, reviewableTrashPath, sandboxedFsToolEnabled, type SandboxedFsToolName } from "../../policy/sandboxed-fs-tools.js";
 import { INTERNAL_POLICY_COMMAND, PI_TOOL_NAME, POLICY_REPORT, piCapabilityTool,
   piMcpServerAllowed, piToolAllowed, requiresPiProfileIsolation } from "./capabilities.js";
@@ -92,8 +93,7 @@ function stringValues(value: unknown): string[] | undefined {
 
 function extensionRisk(toolName: string, input: unknown): ApprovalRiskReason | undefined {
   const malformed: ApprovalRiskReason = { category: "malformed_request" };
-  if (/(?:^|_)(?:delete|remove|unlink)(?:_|$)/i.test(toolName))
-    return DELETE_TOOL_RISK;
+  if (isDeleteToolName(toolName)) return DELETE_TOOL_RISK;
   if (RESERVED_TOOLS.has(toolName.toLowerCase()) || /^(?:mcp__|knowledge_)/i.test(toolName))
     return { category: "tool_approval", subreason: "unknown_tool" };
   if (input === undefined) return;

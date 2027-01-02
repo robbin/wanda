@@ -1,4 +1,6 @@
-import { CapabilityPolicyError, normalizeCapabilityPolicy, requiredSecurityCapabilities, serializeCapabilityPolicy, validateCapabilityPolicy } from "../../policy/capability-policy.js";
+import { SANDBOXED_FS_MCP_SERVER_NAME } from "../../policy/sandboxed-fs-tools.js";
+import { capabilityDenial, CapabilityPolicyError, normalizeCapabilityPolicy, requiredSecurityCapabilities,
+  serializeCapabilityPolicy, validateCapabilityPolicy } from "../../policy/capability-policy.js";
 import { normalizeDeclaredReadOnlyTools } from "../../backend/replay-risk.js";
 import { BackendEvents } from "./backend-events.js";
 import { SessionRuntimes, sessionManagerOptions, type SessionEnvironment, type SessionManagerOptions } from "./runtime.js";
@@ -121,6 +123,12 @@ export class SessionManager {
     });
     const env: SessionEnvironment = {
       config, store, controls: this.controls, now: () => this.now(), client: () => this.client, checkedClient,
+      // A policy requests a mount; only the current session process can confirm it succeeded.
+      hasSandboxedFsTool: (id, name) => {
+        if (!policy?.filesystem || capabilityDenial(policy, { name, mcpServer: SANDBOXED_FS_MCP_SERVER_NAME })) return false;
+        try { return this.client.hasSandboxedFs?.(id) === true; }
+        catch { return false; } // A failed probe must not drop the tool event.
+      },
       isStopping: () => this.stopping, isSwitching: () => !!this.switching, emit: event => this.emit(event),
     };
     const userInput = (key: string) => this.userInput(key);

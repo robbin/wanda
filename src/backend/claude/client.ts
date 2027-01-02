@@ -56,6 +56,10 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
     if (!Number.isSafeInteger(options.maxSessions ?? 8) || (options.maxSessions ?? 8) < 1) throw invalid();
   }
   get connected() { return !this.disposed; }
+  hasSandboxedFs(sessionId: string): boolean {
+    const proc = this.sessions.get(sessionId)?.proc;
+    return !!proc?.alive && proc.mountedServers.has(SANDBOXED_FS_MCP_SERVER_NAME);
+  }
   configureBrain(brain: BrainMcpOptions) {
     if (this.sessions.size) throw new Error("claude_busy");
     this.brain = brainMcpOptions(brain); this.store = new ClaudeSessions(this.env, this.brain);

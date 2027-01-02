@@ -152,6 +152,19 @@ test("ACP hard refusals precede auto, never offer approval or trip the human rej
   await h.finish();
 });
 
+test("ACP auto mode still refuses untrusted mutation aliases even when declared read-only", async t => {
+  const aliases = ["apply_patch", "multiedit", "multi_edit", "notebookedit"];
+  const h = fixture(t, { readOnlyTools: aliases, capabilityPolicy: { disableUntrustedExtensions: true, failClosed: false } });
+  await h.manager.setConfig("1", "mode", "auto");
+  await h.manager.prompt("1", "edit");
+  const rawInput = { Path: "notes.md" };
+  for (const name of aliases) checkPermission(h.subscription, { name, rawInput });
+  checkPermission(h.subscription, { name: "patch_file", rawInput }, true);
+  assert.equal(h.events.some(event => event.kind === "approval"), false);
+  await h.finish();
+  assert.equal(h.events.find(event => event.kind === "turn-end")!.turn.replayRisk, true);
+});
+
 test("ACP constraints survive preferred auto, explicit mode changes, compact, hibernation and new/resumed sessions", async t => {
   const h = fixture(t, { capabilityPolicy: { disableShell: true, failClosed: false } },
     cwd => ({ version: 1, chats: { "1": chat(cwd, { activeSessionId: "saved", preferredMode: "auto" }) } }));

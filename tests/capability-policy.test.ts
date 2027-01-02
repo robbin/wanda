@@ -125,6 +125,23 @@ test("invalid input is never downgraded to best effort and errors contain no pol
     assert.throws(() => deserializeCapabilityPolicy(wire), invalid);
 });
 
+test("file mutation aliases do not inherit native ACP tool trust", () => {
+  const policy = { disableUntrustedExtensions: true, failClosed: false };
+  const tool = (name: string) => acpCapabilityTool({ name, rawInput: { Path: "/work/note.md" } })!;
+  for (const alias of ["apply_patch", "multiedit", "multi_edit", "notebookedit"]) {
+    for (const name of [alias, alias.toUpperCase()]) {
+      assert.equal(tool(name).nativeFile, true);
+      assert.equal(tool(name).untrustedExtension, true);
+      assert.equal(capabilityDenial(policy, tool(name)), "untrusted_extension");
+    }
+  }
+  for (const name of ["write_file", "edit_file", "write", "edit", "write_to_file", "replace_file_content",
+    "multi_replace_file_content", "move_file", "rename_file", "create_file", "patch_file"]) {
+    assert.equal(tool(name).untrustedExtension, false);
+    assert.equal(capabilityDenial(policy, tool(name)), undefined);
+  }
+});
+
 test("capability checks are independent of risk, mode and tool allowlist membership", () => {
   assert.equal(capabilityDenial(shell, { name: "Bash" }), "shell_disabled");
   assert.equal(capabilityDenial({ disableDynamicToolDiscovery: true }, { name: "tool_search" }), "discovery_disabled");

@@ -5,11 +5,12 @@ import { resolve } from "node:path";
 import { UiError, UiErrorCode } from "../src/i18n.js";
 import { formatContextUsage, formatReplyFooter } from "../src/telegram/formatter.js";
 import { turnText } from "../src/bridge/session/turn-tracker.js";
+import { parseAgentOutput, resolveTurnReaction, turnReactionContext } from "../src/bridge/agent-output.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { MEMORY_FLUSH_PROMPT } from "../src/bridge/session/prompt-delivery.js";
 import { ensurePiSessionDirectory } from "../src/backend/pi/sessions.js";
 import { piSetup } from "./pi-helpers.js";
-import { until } from "./fixture-helpers.js";
+import { temp, until } from "./fixture-helpers.js";
 import { idleClock } from "./hibernation-helpers.js";
 
 for (const event of ["restart", "crash"] as const) test(`Empty Pi /new survives a ${event} before the first message`, async t => {
@@ -35,6 +36,30 @@ for (const event of ["restart", "crash"] as const) test(`Empty Pi /new survives 
   assert.ok(!h.launches.at(-1)!.args.some(a => a === "--model" || a === "--thinking"));
   assert.equal(h.manager.snapshot("1").state.activeSessionId, id);
   assert.deepEqual((await h.manager.listSessions("1")).map(s => s.sessionId), [id]);
+});
+
+test("identical Pi RPC file reads qualify for reactions only on a live controlled mount", async t => {
+  const tool = { toolName: "mcp__wanda_fs__fs_read", toolCallId: "file" };
+  const prompt = "frames:" + JSON.stringify({ frames: [
+    { type: "tool_execution_start", ...tool, args: { path: "note.md" } },
+    { type: "tool_execution_end", ...tool, isError: false },
+    { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Found it!\n[[react:☕]]" } },
+  ] });
+  for (const mode of ["external", "unavailable", "mounted"]) {
+    const root = temp(t);
+    const capabilityPolicy = mode === "external" ? undefined : mode === "unavailable"
+      ? { failClosed: false, filesystem: { enforceRoots: false, allowedRoots: [], deniedPaths: [root] } }
+      : { filesystem: { enforceRoots: true, allowedRoots: [root] } };
+    const h = piSetup(t, { capabilityPolicy }, root);
+    await h.manager.prompt("1", prompt);
+    await until(() => h.events.some(e => e.kind === "turn-end"));
+    const { turn, outcome, origin } = h.events.find(e => e.kind === "turn-end")!;
+    assert.equal(outcome, "completed");
+    assert.equal(turn.completedTools, 1);
+    assert.equal(turn.replayRisk, mode !== "mounted");
+    const reply = resolveTurnReaction(parseAgentOutput(turnText(turn)), turnReactionContext(turn, origin, outcome));
+    assert.equal(reply.reaction, mode === "mounted" ? "☕" : undefined);
+  }
 });
 
 test("Empty Pi /new never sends to a fallback provider when its original model disappears, even on retry", async t => {

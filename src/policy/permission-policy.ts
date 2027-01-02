@@ -1,7 +1,7 @@
 // Shared with the directly loaded Pi extension. A guardrail, not an OS sandbox.
 import { isPlainObject as isRecord } from "../core/values.js";
 import { DISCOVERY_TOOL_NAMES, SHELL_TOOL_NAMES, type CapabilityTool } from "./capability-policy.js";
-import { DELETE_TOOL_NAMES, WRITE_TOOL_NAMES } from "./file-tool-names.js";
+import { ACP_WRITE_TOOL_NAMES, DELETE_TOOL_NAMES, WRITE_TOOL_NAMES } from "./file-tool-names.js";
 import { BRAIN_TOOLS, confirmInDefault, isBrainTool, type BrainToolName } from "./brain-tools.js";
 import { SANDBOXED_FS_MCP_SERVER_NAME } from "./sandboxed-fs-tools.js";
 import { isSensitivePath } from "./sensitive-paths.js";
@@ -422,6 +422,7 @@ const COMMAND_KEYS = ["command", "commandline", "cmd"];
 const PATH_KEYS = ["path", "file_path", "filepath", "targetfile", "target_file", "absolutepath", "destination", "dest", "source", "src", "from", "to"];
 
 const shellTools = new Set(SHELL_TOOL_NAMES);
+const nativeWrites = new Set(ACP_WRITE_TOOL_NAMES);
 const writeTools = new Set(WRITE_TOOL_NAMES);
 const deleteTools = new Set(DELETE_TOOL_NAMES);
 const FILE_READ_TOOL_NAMES = new Set(["read_file", "view_file", "view_file_outline", "view_code_item", "read"]);
@@ -550,7 +551,7 @@ export function acpCapabilityTool(call: Record<string, unknown>): CapabilityTool
   if (shell && !targets.commands.length || file && !targets.paths.length) return;
   const nativeFile = file || ["read", "edit", "move", "delete", "search"].includes(kind) || matches(READ_TOOL_NAMES) ||
     !!targets.paths.length || !!targets.extraPaths.length;
-  const known = [shellTools, FILE_READ_TOOL_NAMES, writeTools, deleteTools, READ_TOOL_NAMES,
+  const known = [shellTools, FILE_READ_TOOL_NAMES, nativeWrites, deleteTools, READ_TOOL_NAMES,
     NETWORK_TOOL_NAMES, dynamicTools].some(names => names.has(name));
   return { name: call.name, shell, nativeFile, dynamicDiscovery: matches(dynamicTools), untrustedExtension: !known };
 }

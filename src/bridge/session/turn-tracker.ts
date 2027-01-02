@@ -118,7 +118,8 @@ export class TurnTracker {
   private agentToolIds = new Set<string>();
   constructor(private changed: (turn: ActiveTurn, start: boolean) => void,
     private completed: (turn: ActiveTurn, outcome: TurnOutcome) => void,
-    private options: { backendKind?: AgentBackendKind; readOnlyTools?: ReadonlySet<string>; maxOutputChars?: number } = {}) {
+    private options: { backendKind?: AgentBackendKind; readOnlyTools?: ReadonlySet<string>;
+      hasSandboxedFsTool?: (sessionId: string, name: string) => boolean; maxOutputChars?: number } = {}) {
     if (options.maxOutputChars !== undefined && (!Number.isSafeInteger(options.maxOutputChars) || options.maxOutputChars < 0))
       throw new Error("invalid_output_limit");
   }
@@ -165,14 +166,16 @@ export class TurnTracker {
     t.currentSegmentText = "";
     this.denialBoundary = t.completedSegments.length;
   }
-  private isReadOnly(tool: Readonly<Record<string, unknown>>): boolean {
-    return classifyReplayRisk(this.options.backendKind ?? DEFAULT_BACKEND, tool, this.options.readOnlyTools) === "readonly";
+  private isReadOnly(turn: ActiveTurn, tool: Readonly<Record<string, unknown>>): boolean {
+    const mounted = typeof tool.name === "string" && tool.name.startsWith("mcp__") &&
+      this.options.hasSandboxedFsTool?.(turn.sessionId, tool.name);
+    return classifyReplayRisk(this.options.backendKind ?? DEFAULT_BACKEND, tool, this.options.readOnlyTools, mounted) === "readonly";
   }
   approvedTool(tool: Readonly<Record<string, unknown>>): void {
     const turn = this.activeTurn;
     if (!turn) return;
     turn.hadToolCalls = true;
-    turn.replayRisk ||= !this.isReadOnly(tool);
+    turn.replayRisk ||= !this.isReadOnly(turn, tool);
   }
   private observeRisk(turn: ActiveTurn, update: SessionUpdate): void {
     turn.hadToolCalls = true;
@@ -184,7 +187,7 @@ export class TurnTracker {
       if (hasWriteSignal(update)) turn.replayRisk = true;
       return;
     }
-    if ((!this.readTools.has(id) && this.readTools.size >= MAX_TOOL_IDS) || !this.isReadOnly(update)) turn.replayRisk = true;
+    if ((!this.readTools.has(id) && this.readTools.size >= MAX_TOOL_IDS) || !this.isReadOnly(turn, update)) turn.replayRisk = true;
     else this.readTools.add(id);
   }
   private appendWrite(turn: ActiveTurn, draft: BrainWriteReceiptDraft): void {

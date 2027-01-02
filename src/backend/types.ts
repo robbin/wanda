@@ -264,6 +264,8 @@ export function providerDefaultsFor(client: AgentBackend, fallback: { model: str
 export interface AgentBackend {
   readonly capabilityPolicy?: NormalizedCapabilityPolicy;
   configureCapabilityPolicy?(policy: CapabilityPolicy): void;
+  /** Reports Wanda's own filesystem registration on the live session, not a matching wire name. */
+  hasSandboxedFs?(sessionId: string): boolean;
   hasBackgroundWork?(sessionId: string, persistentOnly?: boolean): boolean;
   onNotice?(handler: BackendNotice): () => void;
   /** ACP delegates classification to the bridge; native adapters only emit human requests. */

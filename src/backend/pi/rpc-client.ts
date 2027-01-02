@@ -301,6 +301,9 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     for (const [id, tool] of p.tools) this.emit(p, { sessionUpdate: "tool_call_update", toolCallId: id, title: tool.title, name: tool.name, status: "cancelled" });
     p.tools.clear();
   }
+  hasSandboxedFs(sessionId: string): boolean {
+    return this.sessions.get(sessionId)?.servers?.includes(SANDBOXED_FS_MCP_SERVER_NAME) === true;
+  }
   hasBackgroundWork(sessionId: string): boolean { return !!this.sessions.get(sessionId)?.compacting; }
   private resetUsage(p: ProcessSession, estimate?: unknown, compacted = false): void {
     p.usageRevision++;

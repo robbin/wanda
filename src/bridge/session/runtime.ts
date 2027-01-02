@@ -62,6 +62,7 @@ export interface SessionEnvironment {
   readonly controls: ChatControl;
   now(): number;
   client(): AgentBackend;
+  hasSandboxedFsTool(sessionId: string, name: string): boolean;
   checkedClient(client?: AgentBackend): AgentBackend;
   emit(event: BridgeEvent): void;
   isStopping(): boolean;
@@ -143,7 +144,7 @@ export class SessionRuntimes {
         this.env.emit({ kind: start ? "turn-start" : "turn-update", chatKey, turn });
       }, (turn, outcome) => {
         this.completed(chatKey, r!, turn, outcome);
-      }, { backendKind: caps.kind, readOnlyTools: this.readOnlyTools }) };
+      }, { backendKind: caps.kind, readOnlyTools: this.readOnlyTools, hasSandboxedFsTool: this.env.hasSandboxedFsTool }) };
       this.byChat.set(chatKey, r);
     }
     return r;

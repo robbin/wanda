@@ -350,6 +350,7 @@ test("Claude preserves the same restricted surface through compact, resume and b
   const { sessionId: id } = await h.client.newSession(h.cwd);
   h.client.onPermissionRequest(() => assert.fail("hard denials must not prompt"));
   async function verify(plan = false) {
+    assert.equal(h.client.hasSandboxedFs(id), true);
     const args = h.launches.at(-1)!;
     assert.ok(args.includes("--strict-mcp-config"));
     assert.equal(arg(args, "--setting-sources"), "");
@@ -379,6 +380,7 @@ test("Claude preserves the same restricted surface through compact, resume and b
   assert.equal(h.launches.length, 4);
   for (const args of h.launches.slice(1)) assert.equal(arg(args, "--resume"), id);
   await h.client.closeSession(id);
+  assert.equal(h.client.hasSandboxedFs(id), false);
   for (const args of h.launches) assert.ok(!existsSync(arg(args, "--mcp-config")));
 });
 
@@ -407,6 +409,7 @@ test("Claude supports filesystem-only state protection, disabled MCP and a shell
   await fs.client.prompt(sessionId, "ok").promise;
   const none = setup(t, "normal", { capabilityPolicy: { filesystem, allowedMcpServers: [], allowedTools: ["Read"] } });
   const opened = await none.client.newSession(none.cwd);
+  assert.equal(none.client.hasSandboxedFs(opened.sessionId), false);
   assert.equal(arg(none.launches[0]!, "--tools"), "");
   assert.ok(!none.launches[0]!.includes("--mcp-config") && none.launches[0]!.includes("--strict-mcp-config"));
   await none.client.prompt(opened.sessionId, "ok").promise;
@@ -425,6 +428,7 @@ test("Claude refuses a required unavailable filesystem before spawning, and neve
   for (const scenario of ["normal", "phantom-tool"]) {
     const h = setup(t, scenario, { capabilityPolicy: { ...policy, failClosed: false } });
     const { sessionId } = await h.client.newSession(h.cwd);
+    assert.equal(h.client.hasSandboxedFs(sessionId), false);
     assert.deepEqual(Object.keys(mounted(h.launches[0]!)), ["wanda-brain"]);
     assert.ok(!arg(h.launches[0]!, "--tools").includes("Read"));
     const result = h.client.prompt(sessionId, "test").promise;

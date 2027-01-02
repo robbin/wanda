@@ -146,10 +146,13 @@ test("Pi restricts native discovery, enforces both MCP mounts and re-verifies af
   const idle = idleClock(h.manager);
   await h.manager.ensureSession("1");
   const id = h.manager.snapshot("1").state.activeSessionId!;
+  assert.equal(h.client.hasSandboxedFs(id), true);
   await h.manager.setConfig("1", "mode", "plan");
   await h.manager.compact("1", undefined, { skipFlush: true });
   await idle(); assert.equal(h.manager.snapshot("1").sessionStatus, "hibernated");
+  assert.equal(h.client.hasSandboxedFs(id), false);
   await h.manager.ensureSession("1"); assert.equal(h.manager.snapshot("1").state.activeSessionId, id);
+  assert.equal(h.client.hasSandboxedFs(id), true);
   assert.equal(h.manager.snapshot("1").options.find(o => o.id === "mode")?.currentValue, "plan");
   const background = await h.client.newSession(h.cwd, { ephemeral: true, interactive: true, approvalMode: "auto" });
   await h.client.closeSession(background.sessionId);
@@ -177,10 +180,23 @@ test("Pi restricts native discovery, enforces both MCP mounts and re-verifies af
   assert.throws(() => h.client.prompt(id, "/wanda-internal-policy"), BackendRpcError);
 });
 
+test("Pi revokes the filesystem mount and reports unidentified tool activity on tool ID overflow", async t => {
+  const root = temp(t), h = piSetup(t, { capabilityPolicy: restricted(root) }, root);
+  const { sessionId } = await h.client.newSession(h.cwd);
+  assert.equal(h.client.hasSandboxedFs(sessionId), true);
+  const frames = Array.from({ length: 2049 }, (_, i) => ({ type: "tool_execution_start", toolCallId: String(i),
+    toolName: "mcp__wanda_fs__fs_read", args: { path: `note-${i}` } }));
+  await assert.rejects(h.client.prompt(sessionId, "frames:" + JSON.stringify({ frames })).promise, /backend_closed/);
+  assert.deepEqual(h.disconnects, [{ id: sessionId, reason: "invalid_protocol" }]);
+  assert.deepEqual(h.updates.at(-1)?.update, { sessionUpdate: "tool_call" });
+  assert.equal(h.client.hasSandboxedFs(sessionId), false);
+});
+
 test("Pi clears inherited private mounts and disables MCP when no servers are allowed", async t => {
   for (const capabilityPolicy of [undefined, { allowedMcpServers: [] }, { allowedTools: ["web_search"] }]) {
     const h = piSetup(t, { capabilityPolicy, env: { WANDA_PI_CAPABILITY_POLICY: "bad", WANDA_PI_SANDBOXED_FS_MCP: "bad", WANDA_FS_POLICY: "bad" } });
-    await h.client.newSession(h.cwd);
+    const { sessionId } = await h.client.newSession(h.cwd);
+    assert.equal(h.client.hasSandboxedFs(sessionId), false);
     const { env, args } = h.launches[0]!;
     assert.equal(env.WANDA_PI_SANDBOXED_FS_MCP, undefined); assert.equal(env.WANDA_FS_POLICY, undefined);
     assert.equal(env.WANDA_PI_CAPABILITY_POLICY, serializeCapabilityPolicy(capabilityPolicy));

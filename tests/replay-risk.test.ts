@@ -16,8 +16,13 @@ test("only exact, backend-specific Wanda MCP registrations can attest to reads",
         const risk = readOnly ? "readonly" : "side_effect";
         for (const segment of [server, server.replace("-", "_")]) {
           const name = `mcp__${segment}__${tool}`;
-          const mounted = segment === server ? backend === "claude" || backend === "codex" && server === "wanda-brain" : backend === "pi";
-          assert.equal(classifyReplayRisk(backend, { name }, new Set([name])), mounted ? risk : "unknown", `${backend}: ${name}`);
+          const supported = segment === server ? backend === "claude" || backend === "codex" && server === "wanda-brain" : backend === "pi";
+          const declared = new Set([name]);
+          assert.equal(classifyReplayRisk(backend, { name }, declared, true), supported ? risk : "unknown", `${backend}: ${name}`);
+          if (server === "wanda-fs") {
+            assert.equal(classifyReplayRisk(backend, { name }, declared), "unknown");
+            assert.equal(classifyReplayRisk(backend, { name }, declared, false), "unknown");
+          }
         }
         const rawInput = { ServerName: server, ToolName: tool };
         assert.equal(classifyReplayRisk(backend, { name: "call_mcp_tool", rawInput }),
@@ -26,7 +31,7 @@ test("only exact, backend-specific Wanda MCP registrations can attest to reads",
     }
     for (const name of ["mcpToolCall", "dynamicToolCall", "CALL_MCP_TOOL", "mcp__wanda_fs__FS_READ", "mcp__wanda-fs__fs_list_more",
       "MCP__WANDA_BRAIN__memory_list", "mcp__other__fs_read", "mcp__wanda_fs__constructor", "mcp__wanda_brain__memory_read_extra"]) {
-      assert.equal(classifyReplayRisk(backend, { name, title: "Read", kind: "read" }, new Set([name])), "unknown");
+      assert.equal(classifyReplayRisk(backend, { name, title: "Read", kind: "read" }, new Set([name]), true), "unknown");
     }
   }
 });
@@ -34,7 +39,7 @@ test("only exact, backend-specific Wanda MCP registrations can attest to reads",
 test("declarations require exact identities and cannot override reserved names, even with an unfiltered set", () => {
   const blocked = [...SHELL_TOOL_NAMES, ...DISCOVERY_TOOL_NAMES, ...Object.keys(BRAIN_TOOLS), ...Object.keys(SANDBOXED_FS_TOOLS),
     "commandExecution", "fileChange", "collabAgentToolCall", "imageGeneration", "Task", "Agent", "send_command_input", "invoke_subagent",
-    "mcpToolCall", "call_mcp_tool", "mcp__foreign__lookup", "", " lookup", "lookup\n", "a/b", "a b", "a".repeat(129)]
+    "mcp", "mcpToolCall", "call_mcp_tool", "mcp__foreign__lookup", "", " lookup", "lookup\n", "a/b", "a b", "a".repeat(129)]
     .flatMap(name => [name, name.toUpperCase()]);
   assert.equal(normalizeDeclaredReadOnlyTools(blocked).size, 0);
   const name = "catalog:Lookup.v1-beta_2", declared = new Set([...blocked, name]);
@@ -49,6 +54,21 @@ test("declarations require exact identities and cannot override reserved names, 
       assert.equal(classifyReplayRisk(backend, { name: tool, title: name, kind: "read" }, declared), "unknown");
   }
   assert.equal(classifyReplayRisk("pi", { name: "tool_search" }), "readonly");
+});
+
+test("Pi deletion patterns and background actions are never declarable reads", () => {
+  for (const alias of ["batch_delete_items", "project_remove", "unlink_all", "delete", "remove", "unlink",
+    "schedule", "swarm_wait", "post_message"]) {
+    for (const name of [alias, alias.toUpperCase()]) {
+      assert.equal(normalizeDeclaredReadOnlyTools([name], { allowedTools: [name] }).size, 0);
+      for (const backend of AGENT_BACKENDS) {
+        const declared = new Set([name, "lookup"]);
+        assert.equal(classifyReplayRisk(backend, { name }, declared), "side_effect");
+        assert.notEqual(classifyReplayRisk(backend, { name: "lookup", title: name }, declared), "readonly");
+      }
+    }
+  }
+  assert.equal(classifyReplayRisk("pi", { name: "undeleted_items" }, new Set(["undeleted_items"])), "readonly");
 });
 
 test("Pi isolation, ACP approvals and replay risk share file mutation aliases", () => {
@@ -81,17 +101,28 @@ test("declarations snapshot only own string data entries without invoking access
 
 const conflicts = [{ kind: "edit" }, { kind: "WRITE" }, { kind: "execute" }, { kind: "delete" }, { kind: "move" },
   { title: "memory_write" }, { title: "mcp__wanda_fs__fs_edit" }, { title: "Apply_Patch" }, { title: "run_command" }, { title: "fs_trash" }, { command: "run" }, { cmd: "run" },
-  { rawInput: { CommandLine: "run" } }, { args: { CMD: "run" } }];
+  { title: "Run command" }, { title: "Write file" }, { title: "Edit file" }, { title: "Delete file" }, { title: "Move file" },
+  { title: "MCP Tool knowledge_capture" }, { title: "MCP Tool foreign_lookup" }, { title: "MCP Tool MEMORY_READ" },
+  { title: "wanda-brain: memory_write" }, { title: "wanda_fs: fs_write" }, { title: "Write file: note" },
+  { mcp: { server: "other" } }, { rawInput: { mcp: true } }, { args: { mcp: { server: "other" } } },
+  { rawInput: { CommandLine: "run" } }, { args: { CMD: "run" } }, { rawInput: { commands: ["run"] } },
+  { args: { Commands: ["run"] } }, { commands: ["run"] }, { title: "schedule" }, { title: "batch_delete_items" }];
 
 test("agy rejects conflicting MCP identities and write evidence on either input", () => {
   const name = "call_mcp_tool", rawInput = { ServerName: "wanda-brain", ToolName: "memory_list" };
   for (const input of [{ rawInput }, { args: rawInput }, { rawInput, args: rawInput }])
     assert.equal(classifyReplayRisk("agy", { name, ...input }), "readonly");
+  assert.equal(classifyReplayRisk("agy", { name, rawInput, title: "MCP Tool memory_list" }), "readonly");
+  assert.equal(classifyReplayRisk("agy", { title: "MCP Tool memory_list", kind: "read" }), "unknown");
+  assert.equal(classifyReplayRisk("agy", { name, title: "MCP Tool memory_list" }), "unknown");
   for (const args of [{}, { ...rawInput, ServerName: "other" }, { ...rawInput, ToolName: "memory_read" }])
     assert.equal(classifyReplayRisk("agy", { name, rawInput, args }), "unknown");
   for (const conflict of conflicts) {
     assert.equal(classifyReplayRisk("agy", { name: "view_file", ...conflict }), "side_effect");
-    assert.equal(classifyReplayRisk("pi", { name: "lookup", ...conflict }, new Set(["lookup"])), "unknown");
+    for (const backend of AGENT_BACKENDS)
+      assert.equal(classifyReplayRisk(backend, { name: "lookup", ...conflict }, new Set(["lookup"])), "unknown");
+    assert.notEqual(classifyReplayRisk("pi", { name: "read", ...conflict }), "readonly");
+    assert.notEqual(classifyReplayRisk("claude", { name: "mcp__wanda-fs__fs_read", ...conflict }, undefined, true), "readonly");
     assert.equal(classifyReplayRisk("agy", { name, ...conflict,
       rawInput: { ...rawInput, ...conflict.rawInput }, args: { ...rawInput, ...conflict.args } }), "side_effect");
   }
