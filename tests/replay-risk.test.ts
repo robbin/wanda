@@ -131,6 +131,52 @@ test("agy rejects conflicting MCP identities and write evidence on either input"
   assert.equal(classifyReplayRisk("agy", { name: "lookup", args: rawInput }, new Set(["lookup"])), "unknown");
 });
 
+test("anonymous MCP identities cannot borrow a declared read's tool ID", () => {
+  const tracker = new TurnTracker(() => {}, () => {}, { backendKind: "agy", readOnlyTools: new Set(["lookup"]) });
+  const read = { ServerName: "wanda-brain", ToolName: "memory_list" };
+  for (const frame of [
+    { rawInput: { ServerName: "paseo", ToolName: "create_agent" } },
+    { args: { ServerName: "other", ToolName: "memory_list" } },
+    { rawInput: { ServerName: "wanda-brain" } }, { args: { ToolName: "memory_list" } },
+    { rawInput: { ...read, ToolName: "unknown" } }, { args: { ...read, ToolName: "knowledge_capture" } },
+    { rawInput: read, args: {} }, { rawInput: {}, args: read },
+    { rawInput: read, args: { ...read, ToolName: "memory_read" } },
+    { rawInput: read, args: { ...read, ServerName: "other" } },
+    { rawInput: read, args: { ...read, Arguments: { topic: "different" } } },
+    { rawInput: read, args: { ...read, Arguments: { commands: ["run"] } } },
+    { rawInput: read, title: "Launch subagent" },
+  ]) {
+    const turn = tracker.register("s", 1);
+    tracker.update({ sessionUpdate: "tool_call", toolCallId: "1", name: "lookup" });
+    assert.equal(turn.replayRisk, false);
+    tracker.update({ sessionUpdate: "tool_call_update", toolCallId: "1", ...frame, status: "completed" });
+    assert.equal(turn.replayRisk, true, JSON.stringify(frame));
+    tracker.settle(1);
+  }
+});
+
+test("anonymous agy continuations may repeat a consistent read-only brain identity", () => {
+  const tracker = new TurnTracker(() => {}, () => {}, { backendKind: "agy" });
+  const rawInput = { ServerName: "wanda-brain", ToolName: "memory_read", Arguments: { topic: "notes" } };
+  for (const frame of [{ rawInput }, { args: rawInput }, { rawInput, args: structuredClone(rawInput) }]) {
+    const turn = tracker.register("s", 1);
+    tracker.update({ sessionUpdate: "tool_call", toolCallId: "1", name: "call_mcp_tool", rawInput });
+    tracker.update({ sessionUpdate: "tool_call_update", toolCallId: "1", ...frame, status: "completed" });
+    assert.equal(turn.replayRisk, false);
+    assert.equal(turn.completedTools, 1);
+    tracker.settle(1);
+  }
+});
+
+test("a subagent approval alone vetoes a declared read without waiting for a tool frame", () => {
+  const tracker = new TurnTracker(() => {}, () => {}, { backendKind: "agy", readOnlyTools: new Set(["lookup"]) });
+  const turn = tracker.register("s", 1);
+  tracker.approvedTool({ name: "lookup", title: "Launch subagent" });
+  assert.equal(turn.replayRisk, true);
+  assert.equal(turn.hadToolCalls, true);
+  tracker.settle(1);
+});
+
 test("anonymous continuations cannot erase write evidence or borrow another tool's identity", () => {
   const tracker = new TurnTracker(() => {}, () => {}, { backendKind: "pi", readOnlyTools: new Set(["lookup"]) });
   const search = tracker.register("s", 1);

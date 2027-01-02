@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { BRAIN_TOOLS, isBrainTool } from "../policy/brain-tools.js";
 import { DISCOVERY_TOOL_NAMES, SHELL_TOOL_NAMES, type CapabilityPolicy } from "../policy/capability-policy.js";
 import { DELETE_TOOL_NAMES, isDeleteToolName, WRITE_TOOL_NAMES } from "../policy/file-tool-names.js";
@@ -62,15 +63,28 @@ function writeLabel(value: unknown): boolean {
     isSandboxedFsTool(label) && !SANDBOXED_FS_TOOLS[label].readOnly;
 }
 
+function brainMcpTool({ rawInput, args }: Readonly<Record<string, unknown>>) {
+  const name = "call_mcp_tool";
+  const mcp = unwrapMcpTool({ name, rawInput, args });
+  if (mcp?.server !== "wanda-brain" || !isBrainTool(mcp.tool)) return;
+  if (args != null && rawInput != null) {
+    const other = unwrapMcpTool({ name, args });
+    if (other?.server !== mcp.server || other.tool !== mcp.tool || !isDeepStrictEqual(other.arguments, mcp.arguments)) return;
+  }
+  return BRAIN_TOOLS[mcp.tool];
+}
+
 /** Negative evidence can veto a read, but cannot establish a tool's identity. */
 export function hasWriteSignal(update: Readonly<Record<string, unknown>>): boolean {
   if ("mcp" in update || writeLabel(update.title) || writeLabel(update.kind) || hasCommand(update)) return true;
+  let anonymousMcp = false;
   for (const input of [update.rawInput, update.args]) {
     if (!input || typeof input !== "object") continue;
     if ("mcp" in input || hasCommand(input) || "Arguments" in input && hasCommand(input.Arguments)) return true;
-    if (update.name == null && "ToolName" in input && writeLabel(input.ToolName)) return true;
+    if (update.name == null && ("ServerName" in input || "ToolName" in input)) anonymousMcp = true;
   }
-  return false;
+  // A sparse continuation may omit identity, but not contradict it or introduce an unverified server.
+  return anonymousMcp && !brainMcpTool(update)?.readOnly;
 }
 
 function knownToolRisk(readOnly: boolean, update: Readonly<Record<string, unknown>>): ReplayRisk {
@@ -84,13 +98,8 @@ export function classifyReplayRisk(backendKind: AgentBackendKind, update: Readon
   if (typeof name !== "string") return "unknown";
   if (backendKind === "agy") {
     if (name === "call_mcp_tool") {
-      const mcp = unwrapMcpTool(update);
-      if (mcp?.server !== "wanda-brain" || !isBrainTool(mcp.tool)) return "unknown";
-      if (update.args != null && update.rawInput != null) {
-        const other = unwrapMcpTool({ name, args: update.args });
-        if (other?.server !== mcp.server || other.tool !== mcp.tool) return "unknown";
-      }
-      return knownToolRisk(BRAIN_TOOLS[mcp.tool].readOnly, update);
+      const tool = brainMcpTool(update);
+      return tool ? knownToolRisk(tool.readOnly, update) : "unknown";
     }
     for (const input of [update.rawInput, update.args]) {
       if (input && typeof input === "object" && ("ServerName" in input || "ToolName" in input)) return "unknown";

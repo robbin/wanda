@@ -22,7 +22,7 @@ function concreteToolTitle(value: unknown): string | undefined {
 }
 const collaborationTool = /(?:^|[^a-z0-9_])(?:invoke_subagent|swarm|run_workflow|send_message|manage_subagents|mcp_paseo_create_agent|mcp_paseo_send_agent_prompt)(?=$|[^a-z0-9_])/i;
 const collaborationTitle = /^(?:(?:invoke|launch|spawn|run|start|manage|send(?: message)? to)[\s:_-]+)?(?:sub[-_ ]?agents?|swarm|workflows?)\b/i;
-function isAgentTool(update: SessionUpdate): boolean {
+function isAgentTool(update: Readonly<Record<string, unknown>>): boolean {
   const mcp = unwrapMcpTool(update);
   if (mcp?.server === "paseo" && ["create_agent", "send_agent_prompt"].includes(mcp.tool)) return true;
   return [update.name, update.kind, update.title].some(value => typeof value === "string" &&
@@ -175,7 +175,7 @@ export class TurnTracker {
     const turn = this.activeTurn;
     if (!turn) return;
     turn.hadToolCalls = true;
-    turn.replayRisk ||= !this.isReadOnly(turn, tool);
+    turn.replayRisk ||= isAgentTool(tool) || !this.isReadOnly(turn, tool);
   }
   private observeRisk(turn: ActiveTurn, update: SessionUpdate): void {
     turn.hadToolCalls = true;
