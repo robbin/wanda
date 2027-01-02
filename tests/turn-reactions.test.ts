@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import type { PromptResult } from "../src/backend/types.js";
 import { scanHistory, syncHistoryIndex } from "../src/bridge/memory/history.js";
 import { MEMORY_FLUSH_PROMPT, parseAgentOutput, queryHistory, resolveTurnReaction, turnReactionContext, turnText } from "../src/core-runtime.js";
+import { normalizeCapabilityPolicy } from "../src/policy/capability-policy.js";
 import { formatFinalReply } from "../src/telegram/progress-format.js";
 import { busySetup } from "./busy-helpers.js";
 import { deferred, until } from "./fixture-helpers.js";
@@ -282,6 +283,47 @@ for (const scenario of ["completed", "unsettled", "approval only", "write"] as c
     assert.deepEqual(rows.map(row => row.text.trim()), [before.displayText.trim()]);
     assert.equal(rows[0]!.reaction, before.reaction);
   });
+
+test("read-only declarations intersect the inherited backend policy before the first chat opens", async t => {
+  const readOnlyTools = ["lookup", "excluded"];
+  const clientPolicy = normalizeCapabilityPolicy({ allowedTools: ["lookup", "late"] });
+  const h = busySetup(t, "pi", { readOnlyTools, clientPolicy });
+  readOnlyTools.splice(0, 2, "late");
+  assert.equal(h.client.capabilityPolicy, clientPolicy);
+  for (const name of ["lookup", "excluded", "late"]) {
+    await h.manager.prompt("1", name);
+    const prompt = h.prompts.at(-1)!;
+    h.update(prompt.id, { sessionUpdate: "tool_call", name, toolCallId: name });
+    h.update(prompt.id, { sessionUpdate: "tool_call_update", status: "completed", toolCallId: name });
+    h.update(prompt.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Found it!\n[[react:☕]]" } });
+    prompt.resolve({ stopReason: "end_turn" });
+    await until(() => h.events.filter(e => e.kind === "turn-end").length === h.prompts.length);
+    const end = h.events.findLast(e => e.kind === "turn-end")!;
+    assert.equal(end.turn.replayRisk, name !== "lookup");
+    assert.equal(formatFinalReply(end.turn, end.outcome, "en", undefined, end.origin).reaction, name === "lookup" ? "☕" : undefined);
+    assert.equal(scanHistory(h.manager.memoryOptions()).rows.find(r => r.id === end.archiveId)!.reaction, name === "lookup" ? "☕" : undefined);
+  }
+});
+
+for (const backend of ["pi", "claude"] as const) test(`${backend}: only settled, successful reads admit mixed replies`, async t => {
+  const h = busySetup(t, backend, { readOnlyTools: ["lookup"] });
+  await h.manager.newSession("1");
+  const { tracker, state } = h.manager["runtimes"].get("1")!;
+  const prefix = backend === "pi" ? "mcp__wanda_fs__" : "mcp__wanda-fs__";
+  for (const status of ["completed", "failed", "cancelled", "pending", "write", "conflict"]) {
+    const turn = tracker.register(state.activeSessionId!, 1);
+    tracker.approvedTool({ name: "lookup" });
+    tracker.update({ sessionUpdate: "tool_call", toolCallId: "extension", name: "lookup", status: "completed" });
+    tracker.update({ sessionUpdate: "tool_call", toolCallId: "file", name: prefix + (status === "write" ? "fs_edit" : "fs_search") });
+    tracker.update({ sessionUpdate: "tool_call_update", toolCallId: "file",
+      status: ["write", "conflict"].includes(status) ? "completed" : status, ...(status === "conflict" && { kind: "execute" }) });
+    tracker.settle(1);
+    assert.equal(turn.replayRisk, status === "write" || status === "conflict");
+    const context = turnReactionContext(turn, "interactive", "completed");
+    assert.equal(resolveTurnReaction(parseAgentOutput("Found it!\n[[react:☕]]"), context).reaction, status === "completed" ? "☕" : undefined);
+    assert.equal(resolveTurnReaction(parseAgentOutput("[[react:☕]]"), context).reaction, undefined);
+  }
+});
 
 test("internal, interrupted and tool-using turns never archive a pure reaction", async t => {
   const h = busySetup(t);

@@ -1,7 +1,7 @@
 import { joinOutputSegments, parseAgentOutput } from "../agent-output.js";
 import { SKILL_NAME_PATTERN } from "../skills/skills.js";
 import { brainWriteCall, type BrainWriteReceipt, type BrainWriteReceiptDraft } from "../../backend/brain-receipt.js";
-import { classifyReplayRisk } from "../../backend/replay-risk.js";
+import { classifyReplayRisk, hasWriteSignal } from "../../backend/replay-risk.js";
 import { DEFAULT_BACKEND, unwrapMcpTool, type AgentBackendKind } from "../../backend/types.js";
 import { getSecretRegistryRevision, redactSecrets, redactTurnSegments } from "../../core/secrets.js";
 import { UiError, UiErrorCode } from "../../i18n.js";
@@ -118,7 +118,7 @@ export class TurnTracker {
   private agentToolIds = new Set<string>();
   constructor(private changed: (turn: ActiveTurn, start: boolean) => void,
     private completed: (turn: ActiveTurn, outcome: TurnOutcome) => void,
-    private options: { backendKind?: AgentBackendKind; maxOutputChars?: number } = {}) {
+    private options: { backendKind?: AgentBackendKind; readOnlyTools?: ReadonlySet<string>; maxOutputChars?: number } = {}) {
     if (options.maxOutputChars !== undefined && (!Number.isSafeInteger(options.maxOutputChars) || options.maxOutputChars < 0))
       throw new Error("invalid_output_limit");
   }
@@ -165,11 +165,14 @@ export class TurnTracker {
     t.currentSegmentText = "";
     this.denialBoundary = t.completedSegments.length;
   }
+  private isReadOnly(tool: Readonly<Record<string, unknown>>): boolean {
+    return classifyReplayRisk(this.options.backendKind ?? DEFAULT_BACKEND, tool, this.options.readOnlyTools) === "readonly";
+  }
   approvedTool(tool: Readonly<Record<string, unknown>>): void {
     const turn = this.activeTurn;
     if (!turn) return;
     turn.hadToolCalls = true;
-    turn.replayRisk ||= classifyReplayRisk(this.options.backendKind ?? DEFAULT_BACKEND, tool) !== "readonly";
+    turn.replayRisk ||= !this.isReadOnly(tool);
   }
   private observeRisk(turn: ActiveTurn, update: SessionUpdate): void {
     turn.hadToolCalls = true;
@@ -177,9 +180,11 @@ export class TurnTracker {
     const id = update.toolCallId;
     if (!id?.trim() || isAgentTool(update)) { turn.replayRisk = true; return; }
     // Only a continuation may omit its identity. Never evict a known id and then assume safety.
-    if (update.sessionUpdate === "tool_call_update" && update.name == null && this.readTools.has(id)) return;
-    if ((!this.readTools.has(id) && this.readTools.size >= MAX_TOOL_IDS) ||
-      classifyReplayRisk(this.options.backendKind ?? DEFAULT_BACKEND, update) !== "readonly") turn.replayRisk = true;
+    if (update.sessionUpdate === "tool_call_update" && update.name == null && this.readTools.has(id)) {
+      if (hasWriteSignal(update)) turn.replayRisk = true;
+      return;
+    }
+    if ((!this.readTools.has(id) && this.readTools.size >= MAX_TOOL_IDS) || !this.isReadOnly(update)) turn.replayRisk = true;
     else this.readTools.add(id);
   }
   private appendWrite(turn: ActiveTurn, draft: BrainWriteReceiptDraft): void {

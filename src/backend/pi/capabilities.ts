@@ -1,5 +1,6 @@
 // Shared by the RPC launcher and the directly loaded extension.
 import { capabilityDenial, mcpServerAllowed, type CapabilityPolicy, type CapabilityTool, type NormalizedCapabilityPolicy } from "../../policy/capability-policy.js";
+import { DELETE_TOOL_NAMES, WRITE_TOOL_NAMES } from "../../policy/file-tool-names.js";
 import { isBrainTool } from "../../policy/brain-tools.js";
 import { isSandboxedFsTool, sandboxedFsToolEnabled, SANDBOXED_FS_MCP_SERVER_NAME } from "../../policy/sandboxed-fs-tools.js";
 
@@ -9,10 +10,8 @@ export const POLICY_REPORT = "[WANDA_POLICY_V1] ";
 const shell = ["bash", "powershell"], dynamic = ["codemode", "tool_search"];
 const files = ["read", "write", "edit", "grep", "find", "ls"];
 const builtins = new Set([...shell, ...dynamic, ...files]);
-const aliases = new Set(["read_file", "write_file", "edit_file", "view_file", "view_file_outline", "view_code_item", "patch_file",
-  "move_file", "rename_file", "create_file", "write_to_file", "replace_file_content", "multi_replace_file_content",
-  "list_dir", "list_directory", "find_by_name", "grep_search", "rm_file", "delete_file", "remove_file", "unlink_file",
-  "apply_patch", "multiedit", "multi_edit", "glob", "notebookedit"]);
+const aliases = new Set([...WRITE_TOOL_NAMES, ...DELETE_TOOL_NAMES, "read_file", "view_file", "view_file_outline",
+  "view_code_item", "list_dir", "list_directory", "find_by_name", "grep_search", "glob"]);
 
 function directPrefix(server: string) {
   return `mcp__${server.replaceAll("-", "_")}__`;

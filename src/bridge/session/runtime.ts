@@ -26,6 +26,8 @@ export type SessionManagerOptions = ProviderSettings & CronToolOptions & Pick<Co
     "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "claudeApprovalMode" | "codexApprovalMode" | "piApprovalMode" |
     "sessionIdleTimeoutMs" | "sessionAutoResetIdleMs" | "sessionRolloverHandoff">>
   & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; idleTickMs?: number; now?: () => number;
+    /** Exact extension names for replay and reaction checks only. Does not authorize tools. */
+    readOnlyTools?: readonly string[];
     channel?: string; channelInstructions?: ChannelInstructions; uploadDirName?: UploadDirName };
 
 export function mountedCron(config: SessionManagerOptions, unattended = false) {
@@ -74,6 +76,7 @@ export class SessionRuntimes {
     private readonly defaults: ProviderControl["defaults"],
     private readonly watch: Pick<Watch, "track" | "setBusy">,
     private readonly userInput: (key: string) => void,
+    private readonly readOnlyTools: ReadonlySet<string>,
     private readonly completed: (key: string, r: Runtime, turn: ActiveTurn, outcome: TurnOutcome) => void) {}
 
   get all(): ReadonlyMap<string, Runtime> { return this.byChat; }
@@ -140,7 +143,7 @@ export class SessionRuntimes {
         this.env.emit({ kind: start ? "turn-start" : "turn-update", chatKey, turn });
       }, (turn, outcome) => {
         this.completed(chatKey, r!, turn, outcome);
-      }, { backendKind: caps.kind }) };
+      }, { backendKind: caps.kind, readOnlyTools: this.readOnlyTools }) };
       this.byChat.set(chatKey, r);
     }
     return r;

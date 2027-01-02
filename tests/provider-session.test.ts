@@ -623,6 +623,26 @@ for (const status of ["completed", "failed", "in_progress", "cancelled"] as cons
   await assert.rejects(h.manager.retryLastFailed("1"), ui(UiErrorCode.ProviderChanged)); assert.equal(h.apis.length, 0);
 });
 
+test("a failed declared read suppresses the warning but blocks cross-provider retry for that turn only", async t => {
+  const h = fixture(t, { readOnlyTools: ["lookup"] });
+  await h.manager.prompt("1", "find a note");
+  const { sessionId } = h.subscription.last;
+  h.subscription.update(sessionId, { sessionUpdate: "tool_call", toolCallId: "query", name: "lookup" });
+  h.subscription.update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: "query", status: "failed" });
+  h.subscription.last.reject(new BackendRpcError(429, "rate_limited")); await flush();
+  const event = h.rateEvents()[0]!;
+  assert.equal(event.retryOffer?.replayRisk, false);
+  assert.equal(event.hadToolCalls, true);
+  await assert.rejects(h.manager.retryLastFailed("1"), ui(UiErrorCode.ProviderChanged));
+  assert.equal(h.apis.length, 0);
+
+  const next = await h.fail("1", "new request");
+  assert.equal(next.hadToolCalls, false);
+  await h.manager.retryLastFailed("1");
+  assert.ok(text(h.api().last.content).endsWith("new request"));
+  await h.finish(h.api());
+});
+
 test("new input immediately invalidates old rate-limit revision and retry before queued acquisition", async t => {
   const h = fixture(t), event = await h.fail(); const gate = deferred<void>(); h.subscription.ensureGate = gate.promise;
   const next = h.manager.prompt("1", "new input");

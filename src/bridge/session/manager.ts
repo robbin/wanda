@@ -1,4 +1,5 @@
 import { CapabilityPolicyError, normalizeCapabilityPolicy, requiredSecurityCapabilities, serializeCapabilityPolicy, validateCapabilityPolicy } from "../../policy/capability-policy.js";
+import { normalizeDeclaredReadOnlyTools } from "../../backend/replay-risk.js";
 import { BackendEvents } from "./backend-events.js";
 import { SessionRuntimes, sessionManagerOptions, type SessionEnvironment, type SessionManagerOptions } from "./runtime.js";
 export { sessionManagerOptions, type SessionManagerOptions } from "./runtime.js";
@@ -81,6 +82,7 @@ export class SessionManager {
     // Headless callers may pass a structurally wider object than the production launcher.
     const config = this.config = sessionManagerOptions(options);
     config.capabilityPolicy ??= normalizeCapabilityPolicy(subscriptionClient.capabilityPolicy);
+    const readOnlyTools = normalizeDeclaredReadOnlyTools(options.readOnlyTools, config.capabilityPolicy);
     const policy = config.capabilityPolicy, expected = serializeCapabilityPolicy(policy);
     const checkedClient = (client = this.client) => {
       if (policy) validateCapabilityPolicy(client.capabilities, policy);
@@ -123,7 +125,7 @@ export class SessionManager {
     };
     const userInput = (key: string) => this.userInput(key);
     const defaults = providerDefaultsFor(subscriptionClient, providerFallback(options));
-    const runtimes = this.runtimes = new SessionRuntimes(env, subscriptionClient, defaults, this.watch, userInput,
+    const runtimes = this.runtimes = new SessionRuntimes(env, subscriptionClient, defaults, this.watch, userInput, readOnlyTools,
       (key, r, turn, outcome) => this.completion.complete(key, r, turn, outcome));
     const interactions = this.interactions = new InteractionCoordinator(env, {
       runtimes, watch: this.watch, isolatedRun: (client, id) => this.isolatedRunner.getRun(client, id),

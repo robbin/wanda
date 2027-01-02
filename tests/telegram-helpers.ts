@@ -31,6 +31,7 @@ export function cardMessageId(h: { calls: TelegramCall[] }, card?: { token: stri
 }
 
 export interface TelegramMockOptions {
+  readOnlyTools?: readonly string[];
   cwdBookmarks?: CwdBookmark[];
   hasTopicsEnabled?: boolean;
   allowsUsersToCreateTopics?: boolean;

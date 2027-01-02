@@ -416,12 +416,13 @@ test("Telegram: payment required allows manual resend without a quota probe or a
   assert.equal(h.sent.filter(f => f.method === "session/prompt").length, 2);
 });
 
-for (const status of ["available", "exhausted", "unknown", "readonly", "write", "steered"]) test(`429 one merged recovery card: ${status}`, async t => {
+for (const status of ["available", "exhausted", "unknown", "readonly", "declared", "write", "steered"]) test(`429 one merged recovery card: ${status}`, async t => {
   const h = mockTelegram(t, { queryUsage: async () => status === "unknown" ? { kind: "error", code: "timeout" } :
     { kind: "success", groups: [{ id: "gemini", buckets: [{ id: "gemini-weekly", window: "weekly", remaining: status === "available" ? 0.4 : 0, disabled: false }] }] } },
-    "phase2", { geminiFallbackApiKey: "offline", locale: "en" });
+    "phase2", { geminiFallbackApiKey: "offline", locale: "en", readOnlyTools: ["lookup", "write_file"] });
   if (status === "steered") await h.manager.prompt("1", "silent-hold");
-  await h.manager.prompt("1", status === "write" ? "error:tool:write_file:429" : status === "readonly" ? "error:tool:view_file:429" : "error:429");
+  const tool = status === "write" ? "write_file" : status === "readonly" ? "view_file" : status === "declared" ? "lookup" : undefined;
+  await h.manager.prompt("1", tool ? `error:tool:${tool}:429` : "error:429");
   if (status === "steered") await h.transports[0]!.send({ jsonrpc: "2.0", id: "done", method: "test/finish", params: { sessionId: h.manager.snapshot("1").turn!.sessionId } });
   await until(() => cards(h).length); await flush();
   assert.equal(cards(h).length, 1);
@@ -430,7 +431,8 @@ for (const status of ["available", "exhausted", "unknown", "readonly", "write", 
   assert.equal(buttons.includes("may repeat"), status === "write");
   assert.equal(buttons.includes("Switch to Gemini API only"), status !== "available");
   assert.equal(buttons.includes("Switch to API and retry"), status === "exhausted" || status === "unknown");
-  assert.equal(h.manager.canRetryLastFailed("1"), !["readonly", "write", "steered"].includes(status));
+  assert.equal(texts(h).includes(text("en", "retryWarning")), status === "write");
+  assert.equal(h.manager.canRetryLastFailed("1"), !tool && status !== "steered");
   assert.equal(h.calls.filter(c => c.method === "sendMessage" && /weekly quota/.test(String(c.payload.text))).length, 1);
   if (status === "exhausted") {
     const api = t.mock.method(h.manager, "switchProvider", async () => true);

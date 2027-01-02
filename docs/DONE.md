@@ -304,3 +304,6 @@ Delivered the three core loops (automatic memory review, Cron enhancements, and 
 - [x] Expressive emoji and two-way reaction history (v3.5.0)
   - [x] Defaulted `wanda/core` to one standard emoji with an optional allowlist. Mixed replies can react after completed read-only tools. Telegram maps to 68 native reactions or falls back to text for a pure reaction.
   - [x] Added `turn-end` archive anchors and optional v2 assistant reaction metadata. Preserved ZWJ sequences through SQLite rebuilds. Added user reaction APIs backed by a locked, append-only `history/reactions.jsonl` with read-only snapshots capped at 8 MiB.
+- [x] Restored reactions after controlled file lookups and declared read-only extensions (v3.5.1)
+  - [x] Recognize exact Pi and Claude `wanda-fs` identities. Snapshot `SessionManagerOptions.readOnlyTools` against the effective tool allowlist without changing capability negotiation or MCP mounts.
+  - [x] Share file mutation aliases and reject conflicting write signals on ACP calls and unnamed updates. Read-only failures no longer trigger a duplicate-action warning; any tool use still blocks cross-provider retry.

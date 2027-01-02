@@ -5,7 +5,8 @@ import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.
 import { StateStore } from "../src/bridge/state-store.js";
 import { capabilitiesFor, type AgentBackendKind, type BackendCapabilities, type AgentBackend } from "../src/backend/types.js";
 import type { PermissionRequest, PromptResult, SessionUpdate } from "../src/backend/types.js";
-export function busySetup(t: TestContext, backend: AgentBackendKind | BackendCapabilities = "agy") {
+export function busySetup(t: TestContext, backend: AgentBackendKind | BackendCapabilities = "agy",
+  options: { readOnlyTools?: readonly string[]; clientPolicy?: AgentBackend["capabilityPolicy"] } = {}) {
   const capabilities = capabilitiesFor(backend);
   const { root, cwd, stateFile } = workspaceFixture(t);
   const events: BridgeEvent[] = [], closed: string[] = [], cancelled: string[] = [], compacts: string[] = [], steers: string[] = [];
@@ -15,7 +16,7 @@ export function busySetup(t: TestContext, backend: AgentBackendKind | BackendCap
   const prompts: Array<{ id: string; text: string; resolve(r: PromptResult): void; reject(e: unknown): void }> = [];
   const piModel = { provider: "test", id: "model" };
   const client: AgentBackend = {
-    capabilities,
+    capabilities, capabilityPolicy: options.clientPolicy,
     ensureConnected: async () => {}, newSession: async (_cwd, options) => {
       const id = `s${sessions.length + 1}`; sessions.push({ id, options }); return { sessionId: id,
         configOptions: options?.approvalMode ? [{ id: "mode", name: "Mode", type: "select", currentValue: options.approvalMode,
@@ -37,7 +38,7 @@ export function busySetup(t: TestContext, backend: AgentBackendKind | BackendCap
   };
   const agy = agyFixture(client);
   const store = new StateStore(stateFile);
-  const manager = new SessionManager(client, store, { defaultCwd: cwd, allowedCwdRoots: [root], stateFile, cancelTimeoutMs: 10, quietNoticeMs: 0 });
+  const manager = new SessionManager(client, store, { readOnlyTools: options.readOnlyTools, defaultCwd: cwd, allowedCwdRoots: [root], stateFile, cancelTimeoutMs: 10, quietNoticeMs: 0 });
   manager.onEvent(e => events.push(e));
   const alive = setInterval(() => {}, 1000);
   t.after(async () => { await manager.dispose(); clearInterval(alive); });

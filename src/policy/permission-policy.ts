@@ -1,6 +1,7 @@
 // Shared with the directly loaded Pi extension. A guardrail, not an OS sandbox.
 import { isPlainObject as isRecord } from "../core/values.js";
 import { DISCOVERY_TOOL_NAMES, SHELL_TOOL_NAMES, type CapabilityTool } from "./capability-policy.js";
+import { DELETE_TOOL_NAMES, WRITE_TOOL_NAMES } from "./file-tool-names.js";
 import { BRAIN_TOOLS, confirmInDefault, isBrainTool, type BrainToolName } from "./brain-tools.js";
 import { SANDBOXED_FS_MCP_SERVER_NAME } from "./sandboxed-fs-tools.js";
 import { isSensitivePath } from "./sensitive-paths.js";
@@ -421,11 +422,8 @@ const COMMAND_KEYS = ["command", "commandline", "cmd"];
 const PATH_KEYS = ["path", "file_path", "filepath", "targetfile", "target_file", "absolutepath", "destination", "dest", "source", "src", "from", "to"];
 
 const shellTools = new Set(SHELL_TOOL_NAMES);
-const WRITE_TOOL_NAMES = new Set([
-  "write_file", "edit_file", "write", "edit", "write_to_file", "replace_file_content",
-  "multi_replace_file_content", "move_file", "rename_file", "create_file", "patch_file",
-]);
-const DELETE_TOOL_NAMES = new Set(["delete_file", "remove_file", "rm_file", "unlink_file"]);
+const writeTools = new Set(WRITE_TOOL_NAMES);
+const deleteTools = new Set(DELETE_TOOL_NAMES);
 const FILE_READ_TOOL_NAMES = new Set(["read_file", "view_file", "view_file_outline", "view_code_item", "read"]);
 const READ_TOOL_NAMES = new Set(["list_dir", "find_by_name", "grep_search", "grep", "find", "ls",
   "read_resource", "list_resources"]);
@@ -516,7 +514,7 @@ export function acpScheduleWrite(call: Record<string, unknown>, isSchedule: (pat
   const name = lower(call.name), kind = lower(call.kind);
   if (FILE_READ_TOOL_NAMES.has(name) && !["delete", "edit", "move"].includes(kind)) return false;
   const targets = acpTargets(call);
-  if (typeof targets === "string") return WRITE_TOOL_NAMES.has(name) || DELETE_TOOL_NAMES.has(name);
+  if (typeof targets === "string") return writeTools.has(name) || deleteTools.has(name);
   return targets.commands.some(({ value }) => targetsSchedule(value)) ||
     [...targets.paths, ...targets.extraPaths].some(({ value }) => isSchedule(value));
 }
@@ -548,11 +546,11 @@ export function acpCapabilityTool(call: Record<string, unknown>): CapabilityTool
   if (typeof targets === "string") return;
   const matches = (names: Set<string>) => names.has(name) || names.has(title);
   const shell = kind === "execute" || matches(shellTools) || !!targets.commands.length;
-  const file = matches(FILE_READ_TOOL_NAMES) || matches(WRITE_TOOL_NAMES) || matches(DELETE_TOOL_NAMES);
+  const file = matches(FILE_READ_TOOL_NAMES) || matches(writeTools) || matches(deleteTools);
   if (shell && !targets.commands.length || file && !targets.paths.length) return;
   const nativeFile = file || ["read", "edit", "move", "delete", "search"].includes(kind) || matches(READ_TOOL_NAMES) ||
     !!targets.paths.length || !!targets.extraPaths.length;
-  const known = [shellTools, FILE_READ_TOOL_NAMES, WRITE_TOOL_NAMES, DELETE_TOOL_NAMES, READ_TOOL_NAMES,
+  const known = [shellTools, FILE_READ_TOOL_NAMES, writeTools, deleteTools, READ_TOOL_NAMES,
     NETWORK_TOOL_NAMES, dynamicTools].some(names => names.has(name));
   return { name: call.name, shell, nativeFile, dynamicDiscovery: matches(dynamicTools), untrustedExtension: !known };
 }
@@ -563,7 +561,7 @@ export function classifyAcpPermissionToolCall(call: Record<string, unknown>): To
   const matches = (set: Set<string>) => set.has(name) || set.has(title);
   if (name === "call_mcp_tool" || title.startsWith("mcp tool ") || mcpShaped(call.rawInput) || mcpShaped(call.args))
     return classifyMcp(call);
-  if (kind === "delete" || matches(DELETE_TOOL_NAMES) || /\b(?:delete|remove)_file\b/.test(label)) return gate("delete_tool", DELETE_TOOL_RISK);
+  if (kind === "delete" || matches(deleteTools) || /\b(?:delete|remove)_file\b/.test(label)) return gate("delete_tool", DELETE_TOOL_RISK);
 
   const targets = acpTargets(call);
   if (targets === "malformed_args") return gate("malformed_input", { category: "malformed_request", subreason: "conflicting_input" });
@@ -573,7 +571,7 @@ export function classifyAcpPermissionToolCall(call: Record<string, unknown>): To
   const gated = (reason: string, target: { value: string; conflict: boolean }, risk = pathRisk(target.value)) =>
     gate(reason, target.conflict ? { category: risk.category, subreason: "conflicting_input",
       ...(risk.operation ? { operation: risk.operation } : {}) } : risk);
-  const write = ["edit", "move"].includes(kind) || matches(WRITE_TOOL_NAMES);
+  const write = ["edit", "move"].includes(kind) || matches(writeTools);
   const sensitive = ({ value }: { value: string }) => write ? isSensitiveWritePath(value) : isSensitiveReadPath(value);
   const extra = extraPaths.find(sensitive);
   if (extra) return gated("sensitive_path", extra);
